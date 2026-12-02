@@ -133,3 +133,41 @@ class PdfOnlyRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextlayerPartialMismatch(unittest.TestCase):
+    setUp, run_cli = PdfOnlyRun.setUp, PdfOnlyRun.run_cli              # the same two-page book, not its tests
+
+    def test_a_page_that_does_not_read_back_is_left_out_and_the_rest_is_saved(self):
+        real = textlayer.own_text
+        calls = {"page2": 0}
+
+        def flaky(doc, pno):
+            lines = real(doc, pno)
+            if pno == 2 and calls["page2"] == 0:                   # the first build's page 2 reads back wrong
+                calls["page2"] += 1
+                return [line.replace(line[:1], "X", 1) for line in lines]
+            return lines
+        with mock.patch.object(textlayer, "own_text", flaky):
+            rc, log = self.run_cli()
+        self.assertEqual(rc, 0, log)
+        self.assertIn("2쪽에는 이 글자층을 넣지 않았습니다", log)
+        with pymupdf.open(self.out) as done:
+            self.assertEqual([c["text"] for c in text_layer(done, 1, own=True).vertical_columns], VCOLS)
+            self.assertEqual(textlayer.own_text(done, 2), [])         # left as in the original
+            self.assertTrue(done[1].get_text().strip())               # with the original's own hidden text
+        reports = list((self.work / "textlayer").glob("verification-*.json"))
+        self.assertEqual(len(reports), 1)
+        import json
+        data = json.loads(reports[0].read_text(encoding="utf-8"))
+        self.assertEqual(data["pages_without_new_layer"], [2])
+        problem = data["pages"]["2"][0]
+        self.assertEqual(problem["kind"], "characters")
+        self.assertEqual(problem["read"][0], "X")
+
+    def test_a_whole_book_that_fails_is_still_an_error(self):
+        with mock.patch.object(textlayer, "own_text", lambda doc, pno: ["X"]):
+            rc, log = self.run_cli()
+        self.assertEqual(rc, 1, log)
+        self.assertIn("쪽별 원인", log)
+        self.assertFalse(self.out.exists())

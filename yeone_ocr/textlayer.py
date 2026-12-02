@@ -66,7 +66,23 @@ class TextlayerCancelled(Exception):
 
 
 class TextlayerVerificationError(ValueError):
-    """Extraction failed; do not replace a previously generated PDF."""
+    """Extraction failed; do not replace a previously generated PDF.
+
+    ``pages`` lists the pages whose text read back differently and ``details`` says how, page by page
+    (both empty when the whole file failed, e.g. a damaged font or page count)."""
+
+    def __init__(self, message, *, pages=(), details=None):
+        super().__init__(message)
+        self.pages = list(pages)
+        self.details = dict(details or {})
+
+
+def _first_difference(want: str, got: str) -> dict:
+    """Where the written and the re-extracted text (both without whitespace) part, with some context."""
+    index = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
+    return {"index": index, "written": want[max(0, index - 15):index + 25], "read": got[max(0, index - 15):index + 25],
+            "written_char": f"U+{ord(want[index]):04X}" if index < len(want) else None,
+            "read_char": f"U+{ord(got[index]):04X}" if index < len(got) else None}
 
 
 @dataclass
@@ -558,13 +574,18 @@ def _u16(c: str) -> str:
     return c.encode("utf-16-be").hex().upper()
 
 
-def drop_bad_chars(lines: list[Line]) -> int:
+def _unwritable(c: str) -> bool:
     """홀로 남은 UTF-16 대리 코드(U+D800~U+DFFF: 판독 JSON 에서 반 쪽만 남은 이모지 등)는 utf-16 으로 적을 수 없어 글꼴에 못 넣는다.
-    판독불명처럼 자리(상자)만 두고 글자는 None 으로 바꾼다. 돌려주는 값: 바꾼 글자 수."""
+    제어 문자(U+0000~U+001F·U+007F~U+009F, 빈칸류 제외)는 PDF 글자층에서 다른 글자로 다시 읽혀(예: U+007F→U+0001) 검색·복사가 어긋난다."""
+    return "\ud800" <= c <= "\udfff" or (unicodedata.category(c) == "Cc" and not c.isspace())
+
+
+def drop_bad_chars(lines: list[Line]) -> int:
+    """글자층에 적을 수 없는 글자(_unwritable)는 판독불명처럼 자리(상자)만 두고 글자는 None 으로 바꾼다. 돌려주는 값: 바꾼 글자 수."""
     bad = 0
     for ln in lines:
         for k, (c, b) in enumerate(ln.chars):
-            if c and "\ud800" <= c <= "\udfff":
+            if c and _unwritable(c):
                 ln.chars[k] = (None, b); bad += 1
     return bad
 
@@ -629,6 +650,13 @@ def _em(spans, chars) -> float:
     mids = [(s + e) / 2 for s, e in full]
     d = [b - a for a, b in zip(mids, mids[1:]) if 0.6 * size < b - a < 1.6 * size]
     return float(np.median(d)) if d else size
+
+
+def _nearby(read: str, words: str) -> str:
+    """The re-extracted text around the first word of a Latin phrase that did not read back intact."""
+    first = words.split(" ", 1)[0]
+    at = read.find(first)
+    return read[max(0, at - 20):at + len(words) + 20] if at >= 0 else ""
 
 
 def _latin_phrases(text: str):
@@ -947,22 +975,30 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
                 check_stop()
                 want = "".join(c for ln in lines for c, _ in ln.chars if c)
                 extracted = "\n".join(own_text(check, n))
-                bad = re.sub(r"\s", "", extracted) != re.sub(r"\s", "", want)
+                compact_want, compact_read = re.sub(r"\s", "", want), re.sub(r"\s", "", extracted)
+                problems = []
+                if compact_read != compact_want:
+                    problems.append({"kind": "characters", "written_length": len(compact_want),
+                                     "read_length": len(compact_read), **_first_difference(compact_want, compact_read)})
                 # Also check semantic Latin word boundaries. Removing all
                 # spaces alone would miss an English 'quickbrownfox' defect.
                 normalized = re.sub(r"\s+", " ", extracted)
                 for line in lines:
                     text = "".join(c for c,_ in line.chars if c)
                     if line.how == "protected-table-line" and " " in text and text not in normalized:
-                        bad = True
+                        problems.append({"kind": "table-line", "line": text[:120]})
                     if " " in text:
                         for phrase in _latin_phrases(text):
-                            if re.sub(r" +", " ", text[phrase.start():phrase.end()]) not in normalized:
-                                bad = True
-                if bad:
+                            words = re.sub(r" +", " ", text[phrase.start():phrase.end()])
+                            if words not in normalized:
+                                problems.append({"kind": "latin-words", "line_method": line.how, "written": words[:120],
+                                                 "read_nearby": _nearby(normalized, words)})
+                if problems:
                     stats["mismatch"].append(n)
+                    stats.setdefault("mismatch_details", {})[n] = problems[:8]
         if stats['mismatch']:
-            raise TextlayerVerificationError('문자 PDF 재추출 검증 불일치: ' + ', '.join(map(str, stats['mismatch'])))
+            raise TextlayerVerificationError('문자 PDF 재추출 검증 불일치: ' + ', '.join(map(str, stats['mismatch'])),
+                                             pages=stats['mismatch'], details=stats.get('mismatch_details'))
         check_stop()
 
     write_atomic_with(out, save_and_check)

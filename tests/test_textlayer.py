@@ -475,3 +475,13 @@ class Window(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlCharacters(unittest.TestCase):
+    def test_control_characters_keep_their_place_but_are_not_written(self):
+        """PDF text extraction reads most control characters back as other characters (U+007F as U+0001),
+        which failed the whole searchable PDF. They are left out like broken surrogates."""
+        line = TL.Line(dir="h", chars=[("天", [0, 0, 1, 1]), ("\x7f", [1, 0, 2, 1]), ("\x00", [2, 0, 3, 1]), ("\t", [3, 0, 4, 1]),
+                              ("\ud800", [4, 0, 5, 1]), ("地", [5, 0, 6, 1])], how="ink")
+        self.assertEqual(TL.drop_bad_chars([line]), 3)
+        self.assertEqual([c for c, _ in line.chars], ["天", None, None, "\t", None, "地"])

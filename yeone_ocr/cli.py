@@ -2471,6 +2471,19 @@ def cmd_build(args, work: Work | None = None, doc=None):
 
 
 # ---------- textlayer ----------
+def _save_textlayer_diagnostics(work, pdf, out, pages, details):
+    """What was written and what was read back on the pages that failed the text-layer check (JSON)."""
+    try:
+        target = work.textlayer_dir / f"verification-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        write_atomic(target, json.dumps({"source": Path(pdf).name, "output": Path(out).name,
+                                         "pages_without_new_layer": sorted(pages), "pages": details,
+                                         "note": "written/read: 넣은 글과 다시 읽은 글(빈칸 제외)의 처음 다른 자리 주변"},
+                                        ensure_ascii=False, indent=1))
+        return target
+    except OSError:
+        return None
+
+
 def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = None, report: bool = True, *, output_records=None) -> int:
     """검색 가능한 PDF: 판독 기록(merged)의 글을 원본 PDF 쪽 위에 보이지 않는 글자층으로 넣어 새 PDF 로 저장한다(원본은 그대로, 모델 호출 없음).
     글자 자리는 판독에 쓴 쪽 이미지에서 잰다(textlayer.plan_page). 판독 기록이 있는 쪽만 넣고, 그 쪽에 있던 다른 OCR 의 숨은 글자층은
@@ -2522,19 +2535,38 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 frame = page_frame(doc, n)
             return PageReading.model_validate(rec["merged"]), img, frame, mode != "horizontal_zh"
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
-        try:
-            st = searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
-                                step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set,
-                                save_already_searchable=not report and getattr(args, 'textlayer_pdf', False))
-        except TextlayerCancelled:
-            log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다."); return 130
-        except TextlayerVerificationError as exc:
-            log(f'오류: {exc} — 기존 출력 PDF와 OCR·교정 기록은 보존했습니다.'); return 1
-        except PermissionError:
-            log(f"오류: {out.name} 을(를) 저장하지 못했습니다 — PDF 뷰어에서 열려 있으면 닫고 다시 실행하십시오."); return 1
-        except (OSError, RuntimeError) as exc:
-            log(f"오류: 문자 PDF 저장 실패: {exc}")
-            return 1
+        excluded, diagnostics = [], {}
+        while True:
+            try:
+                st = searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
+                                    step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set,
+                                    save_already_searchable=not report and getattr(args, 'textlayer_pdf', False))
+                break
+            except TextlayerCancelled:
+                log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다."); return 130
+            except TextlayerVerificationError as exc:
+                failed = [n for n in exc.pages if n in todo]
+                diagnostics.update({str(n): exc.details.get(n, []) for n in failed})
+                report_path = _save_textlayer_diagnostics(work, args.pdf, out, excluded + failed, diagnostics)
+                # A few pages whose text does not read back exactly must not cost the whole book its
+                # searchable PDF: build it again from the untouched original without those pages,
+                # which keep the original's own content (and any earlier OCR layer). Every page that
+                # gets this layer is still verified; a whole-file failure is not retried.
+                if not failed or len(failed) == len(todo) or len(excluded) + len(failed) > max(20, len(todo) // 20):
+                    log(f'오류: {exc} — 기존 출력 PDF와 OCR·교정 기록은 보존했습니다.'
+                        + (f" 쪽별 원인: {report_path}" if report_path else ""))
+                    return 1
+                excluded += failed
+                todo = [n for n in todo if n not in failed]
+                log(f"  주의: {', '.join(map(str, failed))}쪽은 넣은 글이 그대로 다시 읽히지 않아 이 쪽들을 빼고 다시 만듭니다"
+                    f"(그 쪽은 원본 그대로 · 쪽별 원인: {report_path}).")
+                doc.close()
+                doc = open_pdf(args.pdf)                      # an untouched copy: page_data reads this one too
+            except PermissionError:
+                log(f"오류: {out.name} 을(를) 저장하지 못했습니다 — PDF 뷰어에서 열려 있으면 닫고 다시 실행하십시오."); return 1
+            except (OSError, RuntimeError) as exc:
+                log(f"오류: 문자 PDF 저장 실패: {exc}")
+                return 1
     finally:
         doc.close()
     names = {"ink": "먹 실측", "ink/group": "먹 실측(획 묶음)", "ink/split": "먹 실측(붙은 글자 가름)", "layer": "기존 글자층 자리",
@@ -2546,7 +2578,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         + (f" · 이전에 넣은 이 글자층을 지운 쪽 {st['own_stripped']}개" if st.get("own_stripped") else "")
         + (f" · 지우면서 다시 넣은 링크 {st['links_kept']}개" if st.get("links_kept") else ""))
     if st.get("bad_chars"):
-        log(f"  주의: 글꼴에 넣을 수 없는 글자(깨진 유니코드 대리 코드) {st['bad_chars']}자는 자리만 두고 글은 넣지 않았습니다 — 판독 기록을 확인하십시오.")
+        log(f"  주의: 글자층에 넣을 수 없는 글자(깨진 유니코드 대리 코드·제어 문자) {st['bad_chars']}자는 자리만 두고 글은 넣지 않았습니다 — 판독 기록을 확인하십시오.")
     if st["skipped"]:
         log(f"  건너뛴 쪽: {', '.join(f'{n}쪽({why})' for n, why in sorted(st['skipped'].items()))}")
     if st.get('already_searchable'):
@@ -2559,6 +2591,9 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         log(f"주의: 다시 읽은 글이 넣은 글과 다른 쪽: {', '.join(map(str, st['mismatch']))} — 그 쪽의 검색·복사 결과를 확인하십시오.")
     else:
         log("  확인: 저장한 PDF 를 다시 열어 넣은 글이 그대로 읽히는지 보았습니다(모든 쪽 같음).")
+    if excluded:
+        log(f"  주의: {', '.join(map(str, sorted(excluded)))}쪽에는 이 글자층을 넣지 않았습니다(원본 그대로). "
+            "HWPX와 판독 기록에는 그 쪽 글이 있습니다. 쪽별 원인은 작업자료의 textlayer 폴더에 남겼습니다.")
     log(("끝. " if report else "  ") + f"검색 가능한 PDF: {out}")
     return 0 if not st["mismatch"] else 1
 
