@@ -168,6 +168,20 @@ class LocalFirstTests(unittest.TestCase):
         self.assertEqual(json.loads(copies[0].read_text(encoding="utf-8"))["local_first"]["resume_key"],
                          "earlier-conditions")
 
+    def test_a_page_finished_with_review_off_is_not_processed_again(self):
+        self.confidence = 20                                       # a page the review would have to check
+        self.assertEqual(command(self.args("--no-local-ai-review", "--local-ai-page", "off")), 0)
+        first = self.record()
+        self.assertEqual(first["local_first"]["review"]["status"], "pending")
+        with patch.object(Work, "save_record") as save:
+            self.assertEqual(command(self.args("--no-local-ai-review", "--local-ai-page", "off")), 0)
+            save.assert_not_called()                               # same conditions: nothing to redo
+        saves = []
+        original = Work.save_record
+        with patch.object(Work, "save_record", lambda work, page, record: (saves.append(page), original(work, page, record))):
+            self.assertEqual(command(self.args("--local-ai-page", "off")), 0)   # review on: a new condition
+        self.assertTrue(saves)
+
     def test_page_status_not_overwritten_by_individual_proposal_review(self):
         from yeone_ocr.local_first import _record
         import time

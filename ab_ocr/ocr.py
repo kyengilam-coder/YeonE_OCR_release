@@ -280,7 +280,7 @@ def render_page(path: str | Path, page_number: int = 1, dpi: int = 150, *, shoul
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise OCRError("원본 파일을 찾을 수 없습니다.")
-    with tempfile.TemporaryDirectory(prefix="abocr-preview-") as folder:
+    with tempfile.TemporaryDirectory(prefix="abocr-preview-", ignore_cleanup_errors=True) as folder:
         temporary = Path(folder) / "page.png"
         details = {}
         _render(source, temporary, page_number, dpi, details=details)
@@ -289,6 +289,47 @@ def render_page(path: str | Path, page_number: int = 1, dpi: int = 150, *, shoul
             result = image.convert("RGB")
             result.info["ab_ocr_preprocessing"] = details
             return result
+
+
+def render_page_png(path: str | Path, page_number: int, dpi: int, destination, *, should_stop=None) -> dict:
+    """Write the page as an RGB PNG at ``destination``: the same pixels as render_page, but the
+    rendered (or render-cached) PNG file is copied instead of decoded and encoded again.
+
+    Returns {"size", "details", "exact"}; ``exact`` means the file is byte-identical to the render
+    (no colour conversion was needed), so it can be handed to remember_render()."""
+    from PIL import Image
+    _cancelled(should_stop)
+    source = Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise OCRError("원본 파일을 찾을 수 없습니다.")
+    with tempfile.TemporaryDirectory(prefix="abocr-page-", ignore_cleanup_errors=True) as folder:
+        rendered = Path(folder) / "page.png"
+        details = {}
+        size = _render(source, rendered, page_number, dpi, details=details)
+        _cancelled(should_stop)
+        with Image.open(rendered) as image:
+            ready = image.format == "PNG" and image.mode == "RGB"
+            converted = None if ready else image.convert("RGB")
+        if converted is not None:                         # grayscale or alpha sources: what render_page returns
+            converted.save(rendered, "PNG")
+            converted.close()
+        shutil.copyfile(rendered, destination)
+    return {"size": size, "details": details, "exact": converted is None}
+
+
+def remember_render(path: str | Path, page_number: int, dpi: int, png, size, details) -> None:
+    """Inside a render_cache block, serve later renders of this page from ``png``, a saved file that is
+    byte-identical to its render (render_page_png(...)["exact"]). Nothing is copied and nothing is
+    evicted: the work folder already keeps that file. A file changed or removed since is not used."""
+    with _RENDER_LOCK:
+        if not _RENDER_CACHE["depth"]:
+            return
+        source = Path(path).expanduser().resolve()
+        png = Path(png)
+        stat = png.stat()
+        key = (stable_file_sha256(source), source.suffix.lower(), page_number, dpi, _ENHANCEMENT["mode"])
+        _RENDER_CACHE["kept"][key] = {"path": png, "details": json.dumps(details), "size": tuple(size),
+                                      "stat": (stat.st_size, stat.st_mtime_ns)}
 
 
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
@@ -365,23 +406,26 @@ def _enhance(destination: Path, details: dict) -> None:
     details["enhancement"] = {"mode": mode, "method": "PIL.ImageOps.autocontrast", "cutoff_percent": 0.5}
 
 
-_RENDER_CACHE = {"depth": 0, "folder": None, "items": {}}
+_RENDER_CACHE = {"depth": 0, "folder": None, "items": {}, "kept": {}, "pages": 3}
 _RENDER_LOCK = threading.RLock()
 RENDER_CACHE_PAGES = 3
 
 
 @contextmanager
-def render_cache():
+def render_cache(pages: int | None = None):
     """Reuse identical page renders inside the block (same bytes, page, DPI).
 
     Every engine, the preview and the review crops otherwise rasterize and
     PNG-encode the same page again. Entries are keyed on the source digest,
     so a changed source is rendered afresh; files are removed on exit.
+    ``pages`` (outermost block only) is how many pages are kept: a run whose AI
+    review trails the engines by several pages needs more than the default.
     """
     with _RENDER_LOCK:
         if _RENDER_CACHE["depth"] == 0:
-            _RENDER_CACHE["folder"] = tempfile.TemporaryDirectory(prefix="abocr-render-cache-")
-            _RENDER_CACHE["items"] = {}
+            _RENDER_CACHE["folder"] = tempfile.TemporaryDirectory(prefix="abocr-render-cache-", ignore_cleanup_errors=True)
+            _RENDER_CACHE["items"], _RENDER_CACHE["kept"] = {}, {}
+            _RENDER_CACHE["pages"] = max(RENDER_CACHE_PAGES, int(pages or 0))
         _RENDER_CACHE["depth"] += 1
     try:
         yield
@@ -390,6 +434,7 @@ def render_cache():
             _RENDER_CACHE["depth"] -= 1
             if _RENDER_CACHE["depth"] == 0:
                 folder, _RENDER_CACHE["folder"], _RENDER_CACHE["items"] = _RENDER_CACHE["folder"], None, {}
+                _RENDER_CACHE["kept"] = {}
                 folder.cleanup()
 
 
@@ -400,6 +445,17 @@ def _render(source: Path, destination: Path, page_number: int, dpi: int, *, deta
             return _render_uncached(source, destination, page_number, dpi, details=details)
         items, folder = _RENDER_CACHE["items"], Path(_RENDER_CACHE["folder"].name)
         key = (stable_file_sha256(source), source.suffix.lower(), page_number, dpi, _ENHANCEMENT["mode"])
+        kept = _RENDER_CACHE["kept"].get(key)
+        if kept is not None:
+            try:
+                stat = kept["path"].stat()
+                if (stat.st_size, stat.st_mtime_ns) == kept["stat"]:
+                    shutil.copyfile(kept["path"], destination)
+                    details.update(json.loads(kept["details"]))
+                    return kept["size"]
+            except OSError:
+                pass
+            _RENDER_CACHE["kept"].pop(key, None)          # changed or removed: render again
         entry = items.get(key)
         if entry is not None and entry["path"].is_file():
             shutil.copyfile(entry["path"], destination)
@@ -410,7 +466,7 @@ def _render(source: Path, destination: Path, page_number: int, dpi: int, *, deta
         details.update(fresh)
         if stable_file_sha256(source) != key[0]:
             return size
-        while len(items) >= RENDER_CACHE_PAGES:
+        while len(items) >= _RENDER_CACHE["pages"]:
             items.pop(next(iter(items)))["path"].unlink(missing_ok=True)
         stored = folder / (hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:32] + ".png")
         shutil.copyfile(destination, stored)
@@ -566,7 +622,7 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
     original_hash = stable_file_sha256(source)
     supplement = {}
     _cancelled(should_stop)
-    with tempfile.TemporaryDirectory(prefix="abocr-") as folder:
+    with tempfile.TemporaryDirectory(prefix="abocr-", ignore_cleanup_errors=True) as folder:
         temporary = Path(folder)
         image_path, output_base = temporary / "input.png", temporary / "reading"
         preprocessing = {}

@@ -633,7 +633,7 @@ def run_region(project, plan, *, session=None, should_stop=None, on_result=None)
         if any(proof[k] != plan[k] for k in proof):
             raise core.ComparisonError("영역 이미지 지문이 계획과 다릅니다.")
         conditions = plan["engine_conditions"]
-        with tempfile.TemporaryDirectory(prefix="yeone-region-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="yeone-region-", ignore_cleanup_errors=True) as temporary:
             input_path = Path(temporary) / "region.png";input_path.write_bytes(png)
             if getattr(session, "engine", None) != conditions["engine"] or getattr(session, "languages", None) != conditions["languages"]:
                 raise core.ComparisonError("영역 요청과 재사용 세션의 엔진·언어가 다릅니다.")

@@ -16,11 +16,15 @@ def set_windows_app_id():
 
 
 def apply_window_icon(window):
+    """Title bar and taskbar icon for this window and every later window.
+
+    On Windows the ICO is set as the default first, then the PNG images: `wm iconphoto -default`
+    overrides it with images Tk decodes itself, so an ICO that Tk cannot read never leaves the
+    shell's generic file icon (a blank document) on the title bar or taskbar."""
     import tkinter as tk
     if sys.platform == "win32":
         try:
             window.iconbitmap(default=str(ASSETS / "YeonE_OCR.ico"))
-            return
         except tk.TclError:
             pass
     try:

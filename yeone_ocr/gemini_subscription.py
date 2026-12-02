@@ -267,7 +267,7 @@ class SubscriptionClient:
 
     def request(self, *, model_name, system, prompt, images, schema):
         """-> (text, complete, finish_reason, usage dict, actual model). Images are PNG bytes."""
-        with tempfile.TemporaryDirectory(prefix="yeone-ocr-gemini-") as folder:
+        with tempfile.TemporaryDirectory(prefix="yeone-ocr-gemini-", ignore_cleanup_errors=True) as folder:
             root = Path(folder)
             system_md = root / "system.md"
             system_md.write_text(system, encoding="utf-8")

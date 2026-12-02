@@ -155,7 +155,7 @@ def review_records(work, doc, records, args, *, saved, protected, should_stop, s
     gpu = gpu_engines_enabled() if gpu is None else gpu
     excluded = set(getattr(args, 'local_exclude_engines', None) or ())
     gpu_language = None
-    with ExitStack() as references, TemporaryDirectory(prefix='source-review-', dir=work.dir) as temp, EnginePool(should_stop=should_stop, log=log) as pool:
+    with ExitStack() as references, TemporaryDirectory(prefix='source-review-', dir=work.dir, ignore_cleanup_errors=True) as temp, EnginePool(should_stop=should_stop, log=log) as pool:
         reference = find_scan_copy(work.pdf_path, doc, references)
         if reference:
             log(f'원본 대조 참고 OCR: {reference[0]} · 쪽 이미지가 일치하는 곳에 사용')

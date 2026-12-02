@@ -85,7 +85,7 @@ def preview_document(pdf, work_dir, output_options, preferred=(), *, analysis=No
     from .state import Work
 
     source = Work(pdf, work_dir, initialize=False)
-    with open_pdf(pdf) as doc, tempfile.TemporaryDirectory(prefix="yeone-preview-") as temporary:
+    with open_pdf(pdf) as doc, tempfile.TemporaryDirectory(prefix="yeone-preview-", ignore_cleanup_errors=True) as temporary:
         args = build_parser().parse_args(["build", str(pdf), *output_options, "--no-context-model"])
         if analysis:
             from .rule_generation import verify_inputs

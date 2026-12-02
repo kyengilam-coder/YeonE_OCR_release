@@ -533,7 +533,7 @@ class SubscriptionClient:
         return _catalog_cache
 
     def _request_once(self, model_name, system, prompt, images, schema):
-        with tempfile.TemporaryDirectory(prefix="yeone-ocr-codex-") as folder:
+        with tempfile.TemporaryDirectory(prefix="yeone-ocr-codex-", ignore_cleanup_errors=True) as folder:
             root = Path(folder)
             (root / "instructions.md").write_text(system, encoding="utf-8")
             (root / "schema.json").write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")

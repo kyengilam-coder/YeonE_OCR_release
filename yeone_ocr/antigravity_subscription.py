@@ -396,7 +396,7 @@ class SubscriptionClient:
 
     def _request_once(self, *, model_name, system, prompt, images, schema):
         """-> (text, complete, finish_reason, usage dict, actual model). Images are PNG bytes."""
-        with tempfile.TemporaryDirectory(prefix="yeone-ocr-agy-") as folder:
+        with tempfile.TemporaryDirectory(prefix="yeone-ocr-agy-", ignore_cleanup_errors=True) as folder:
             root = Path(folder).resolve()
             names = []
             for index, data in enumerate(images, 1):

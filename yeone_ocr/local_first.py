@@ -265,6 +265,7 @@ def _local_grades(project, number, run, current, witness=None, marks=()):
 
 # Review states a page can be left in when nothing more is to be done for it under the same conditions.
 RESUME_DONE = {"no-api-needed", "reviewed", "needs-local-review", "blank-page"}
+REVIEW_OFF_REASON = "AI 검증 꺼짐"          # pending only because the review is switched off: done when it stays off
 
 
 def _human_review_only(review):
@@ -302,7 +303,9 @@ def _resume_done(old, args, key, review_enabled):
         return False  # Re-plan unresolved geometry using saved readings, without re-recognition.
     if first.get("resume_key") != key:
         return False
-    if status not in RESUME_DONE and not (status == "local-complete" and not review_enabled):
+    review_off = not review_enabled and (status == "local-complete" or (
+        status == "pending" and (first.get("review") or {}).get("reason") == REVIEW_OFF_REASON))
+    if status not in RESUME_DONE and not review_off:
         return False                                    # pending, failed, cancelled, or stopped before the review
     mode = getattr(args, "local_ai_page", "off") or "off"
     return mode == "off" or ("ai_page" in first and not (first.get("ai_page") or {}).get("empty"))
@@ -491,15 +494,23 @@ def _save_record(project, number, args, work, started, review, *, render=True, e
         _backup_once(work, number, work.load_record(number), record, extras)
         work.save_record(number, record)
         return
-    from ab_ocr.ocr import render_page
+    from ab_ocr.ocr import remember_render, render_page_png
     from . import cli
+    from .state import write_atomic_with
     existing = work.load_record(number)
     # The preview must use the same pixels and frame as local recognition.
     if render and (not work.page_image_path(number).is_file() or getattr(args, "local_enhance", "none") not in (None, "none")
                    or not (existing or {}).get("local_first")):
         # The page image of an earlier local-first run is the same pixels (same source, same DPI): keep it.
-        with render_page(project.source_path, number, args.dpi, should_stop=cli.CANCEL.is_set) as image:
-            cli._save_png_atomic(image, work.page_image_path(number))
+        # The rendered PNG is copied as it is (no decode and re-encode of the same pixels).
+        rendered = {}
+        write_atomic_with(work.page_image_path(number),
+                          lambda target: rendered.update(render_page_png(project.source_path, number, args.dpi, target,
+                                                                         should_stop=cli.CANCEL.is_set)))
+        if rendered.get("exact"):
+            # The AI stage of this page may run many pages later: it copies this file, not a new render.
+            remember_render(project.source_path, number, args.dpi, work.page_image_path(number),
+                            rendered["size"], rendered["details"])
         write_atomic(work.pages_dir / f"p{number:03d}.src.txt", "로컬 OCR 전체 쪽 렌더링")
     record = _record(project, number, args, work, started, review, extras)
     _backup_once(work, number, existing, record, extras)
@@ -1006,7 +1017,10 @@ def command(args, *, work=None, doc=None):
     enhancement = None if enhancement in (None, "none") else enhancement
     verify = getattr(args, "local_line_verification", False)
     fast = getattr(args, "ocr_strategy", None) in FAST_STRATEGIES and not getattr(args, "local_review_only", False)
-    with render_cache(), input_enhancement(enhancement), line_verification(verify), fast_horizontal_ocr(fast and not verify), \
+    # Pages wait for the AI while the engines read on: keep their renders for the AI stage too
+    # (3 for the engines plus about two per AI page slot) instead of rasterizing them again.
+    ai_pages = max(1, min(4, int(getattr(args, "local_ai_pages", 2) or 2)))
+    with render_cache(pages=3 + 2 * ai_pages), input_enhancement(enhancement), line_verification(verify), fast_horizontal_ocr(fast and not verify), \
             easyocr_runtime(getattr(args, "local_easyocr_threads", 2) or 2, getattr(args, "local_easyocr_batch", 1) or 1), \
             EnginePool(should_stop=cli.CANCEL.is_set, log=cli.log) as pool:
         return _command(args, work=work, doc=doc, pool=pool)
@@ -1230,7 +1244,7 @@ def _command(args, *, work=None, doc=None, pool=None):
                 elif not review_enabled or not key or (
                         stage_session is not None and not stage_session.available):
                     review["status"] = "pending"
-                    review["reason"] = ("AI 검증 꺼짐" if not review_enabled else "API 키 없음" if not key else
+                    review["reason"] = (REVIEW_OFF_REASON if not review_enabled else "API 키 없음" if not key else
                                         stage_session.stop_reason() if stage_session is not None and not stage_session.available
                                         else "이번 실행 호출 상한 도달")
                     if review_enabled:

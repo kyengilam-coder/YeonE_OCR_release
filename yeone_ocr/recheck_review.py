@@ -197,7 +197,7 @@ class Review:
         self.save()
         name = '확정-' + uuid.uuid4().hex[:12]
         destination = self.root.parent / name
-        with tempfile.TemporaryDirectory(dir=self.root.parent, prefix='.yeone-review-') as container:
+        with tempfile.TemporaryDirectory(dir=self.root.parent, prefix='.yeone-review-', ignore_cleanup_errors=True) as container:
             staged = Path(container) / name
             work = Work(self.pdf, staged / INTERNAL_DIR)
             for record in records:

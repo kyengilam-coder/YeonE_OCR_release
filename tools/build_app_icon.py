@@ -53,15 +53,35 @@ def pixels(size):
     return _render(size, size, at, ss=4 if size <= 64 else 3)
 
 
+def dib(rows):
+    """32-bit BMP (DIB) icon image: BITMAPINFOHEADER, bottom-up BGRA rows, 1-bit AND mask.
+
+    Tk's `wm iconbitmap` reads only DIB entries. A PNG-compressed entry makes it fall back to
+    the shell's generic file icon (a blank document on the title bar and taskbar)."""
+    size = len(rows)
+    header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
+    color = b"".join(bytes((b, g, r, a)) for row in reversed(rows) for r, g, b, a in row)
+    stride = (size + 31) // 32 * 4
+    mask = bytearray()
+    for row in reversed(rows):
+        bits = bytearray(stride)
+        for x, (_, _, _, a) in enumerate(row):
+            if a == 0:
+                bits[x // 8] |= 0x80 >> (x % 8)
+        mask += bits
+    return header + color + bytes(mask)
+
+
 def main():
     DEST.mkdir(parents=True, exist_ok=True)
     (DEST / "app-icon.svg").write_text(SVG, encoding="utf-8")
     frames = []
     for size in SIZES:
-        data = base64.b64decode(png_b64(size, size, pixels(size)))
-        (DEST / f"app-icon-{size}.png").write_bytes(data)
-        frames.append((size, data))
-    # Vista 이후 Windows가 지원하는 PNG 포함 ICO. 해상도별 원본을 직접 넣는다.
+        rows = pixels(size)
+        (DEST / f"app-icon-{size}.png").write_bytes(base64.b64decode(png_b64(size, size, rows)))
+        frames.append((size, dib(rows)))
+    # Every size as a BMP entry: the window and taskbar icon set through Tk's iconbitmap and the
+    # PyInstaller executable resource both read it (PNG entries break the Tk path).
     offset = 6 + 16 * len(frames)
     directory = []
     for size, data in frames:

@@ -284,7 +284,7 @@ def refine_records(records, doc, work, *, engine_root=None, should_stop=None, pr
     states = work.load_state().get("pages", {})
     output = []
     total = 0
-    with ExitStack() as stack, TemporaryDirectory(prefix="mixed-lines-", dir=work.dir) as temporary:
+    with ExitStack() as stack, TemporaryDirectory(prefix="mixed-lines-", dir=work.dir, ignore_cleanup_errors=True) as temporary:
         sessions = {}
         path = Path(temporary) / "page.png"
 

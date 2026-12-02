@@ -296,7 +296,7 @@ def _recognize_local_file_once(path, *, engine, languages, page_number, dpi, tim
     if direction == "vertical":
         info = _vertical_model_info(info, engine, languages)
     original_hash = stable_file_sha256(source)
-    with tempfile.TemporaryDirectory(prefix=f"abocr-{engine}-") as folder:
+    with tempfile.TemporaryDirectory(prefix=f"abocr-{engine}-", ignore_cleanup_errors=True) as folder:
         image_path, output = Path(folder) / "input.png", Path(folder) / "reading.json"
         preprocessing = {}
         width, height = _render(source, image_path, page_number, dpi, details=preprocessing)

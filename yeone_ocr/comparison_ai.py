@@ -1623,6 +1623,17 @@ def run_plan(project, plan, *, api_key, should_stop=None, on_result=None, client
     if any(batch["phase"] == "editorial" for batch in plan.batches):
         parallel = 1        # editorial batches read the visual proposals recorded before them
 
+    decoded = {}
+
+    def page_image(number, dpi):
+        """Batches of one page share one decoded render (main thread only); the previous page's is freed."""
+        if (number, dpi) not in decoded:
+            for image in decoded.values():
+                image.close()
+            decoded.clear()
+            decoded[(number, dpi)] = ocr.render_page(project.source_path, number, dpi=dpi, should_stop=should_stop)
+        return decoded[(number, dpi)]
+
     def prepare(batch):
         """Main thread, in plan order: the exact images and prompt of one batch, and its record."""
         _cancel(should_stop)
@@ -1630,18 +1641,15 @@ def run_plan(project, plan, *, api_key, should_stop=None, on_result=None, client
         batch = copy.deepcopy(batch)  # An in-flight caller cannot alter the response's original request evidence.
         if outcome["calls"] >= plan.settings.max_calls or (outcome["calls"] + 1) * plan.settings.max_output_tokens > plan.settings.max_total_output_tokens:
             raise AIReviewError("승인한 AI 호출·토큰 상한에 도달했습니다.")
-        image = ocr.render_page(project.source_path, batch["page_number"], dpi=batch["dpi"], should_stop=should_stop)
+        image = page_image(batch["page_number"], batch["dpi"])
         contents = []
-        try:
-            if image.size != (batch["source_width"], batch["source_height"]):
-                raise AIReviewError("전송할 원본 이미지 크기가 계획과 달라졌습니다.")
-            for descriptor in batch["images"]:
-                content, width, height = _image_bytes(image, descriptor["source_bbox"], plan.policy)
-                if hashlib.sha256(content).hexdigest() != descriptor["sha256"] or (width, height) != (descriptor["width"], descriptor["height"]):
-                    raise AIReviewError("전송할 이미지가 승인한 계획과 다릅니다.")
-                contents.append(content)
-        finally:
-            image.close()
+        if image.size != (batch["source_width"], batch["source_height"]):
+            raise AIReviewError("전송할 원본 이미지 크기가 계획과 달라졌습니다.")
+        for descriptor in batch["images"]:
+            content, width, height = _image_bytes(image, descriptor["source_bbox"], plan.policy)
+            if hashlib.sha256(content).hexdigest() != descriptor["sha256"] or (width, height) != (descriptor["width"], descriptor["height"]):
+                raise AIReviewError("전송할 이미지가 승인한 계획과 다릅니다.")
+            contents.append(content)
         _cancel(should_stop)
         _assert_scope(project, plan)
         visual = _visual_proposals(project, batch["page_number"], plan.fingerprint, batch, plan.policy) if batch["phase"] == "editorial" else []

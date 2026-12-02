@@ -163,3 +163,54 @@ class TesseractDoctorCache(unittest.TestCase):
                 self.assertIn("jpn", ocr.doctor()["languages"])
                 self.assertEqual(run.call_count, 4)
                 ocr._DOCTOR_CACHE.clear()
+
+
+class PageImageReuse(unittest.TestCase):
+    def setUp(self):
+        from PIL import Image
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.rgb = self.root / "page.png"
+        Image.new("RGB", (60, 40), (250, 240, 230)).save(self.rgb)
+        self.gray = self.root / "gray.png"
+        Image.new("L", (60, 40), 128).save(self.gray)
+
+    def test_saved_page_png_has_the_render_page_pixels_and_says_whether_it_is_the_render_itself(self):
+        from PIL import Image
+        for source in (self.rgb, self.gray):                 # the renderer returns grayscale pages as RGB too
+            target = self.root / f"out-{source.stem}.png"
+            result = ocr.render_page_png(source, 1, 300, target)
+            self.assertTrue(result["exact"])
+            with ocr.render_page(source, 1, 300) as expected, Image.open(target) as saved:
+                self.assertEqual(saved.mode, "RGB")
+                self.assertEqual(saved.tobytes(), expected.tobytes())
+
+    def test_a_remembered_page_file_is_copied_instead_of_rendered_again_until_it_changes(self):
+        renders = []
+        original = ocr._render_uncached
+        def counting(*args, **kwargs):
+            renders.append(1)
+            return original(*args, **kwargs)
+        with patch.object(ocr, "_render_uncached", counting), ocr.render_cache(pages=3):
+            kept = self.root / "work-page.png"
+            result = ocr.render_page_png(self.rgb, 1, 300, kept)
+            ocr.remember_render(self.rgb, 1, 300, kept, result["size"], result["details"])
+            ocr._RENDER_CACHE["items"].clear()                    # as if evicted while the AI lagged behind
+            with ocr.render_page(self.rgb, 1, 300):
+                pass
+            self.assertEqual(len(renders), 1)
+            kept.write_bytes(b"changed")                         # a changed file is never served
+            with ocr.render_page(self.rgb, 1, 300):
+                pass
+            self.assertEqual(len(renders), 2)
+
+    def test_a_locked_temporary_file_does_not_fail_the_page(self):
+        real_unlink = os.unlink
+        def locked(path, *args, **kwargs):                       # rmtree passes bare names with dir_fd
+            if Path(str(path)).name == "page.png":
+                raise PermissionError(13, "file in use (WinError 32)")
+            return real_unlink(path, *args, **kwargs)
+        with patch("os.unlink", locked):
+            with ocr.render_page(self.rgb, 1, 300) as image:
+                self.assertEqual(image.size, (60, 40))

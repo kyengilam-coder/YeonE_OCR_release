@@ -1869,7 +1869,7 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
         if any(record.get("mode") == "vertical" for record in records):
             raise ValueError("세로쓰기 판독은 원본 대조용 또는 편집용 HWPX로 출력하세요.")
         target.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix="source-layout-", dir=work.dir) as temporary:
+        with TemporaryDirectory(prefix="source-layout-", dir=work.dir, ignore_cleanup_errors=True) as temporary:
             layer = Path(temporary) / "aligned.pdf"
             layer_args = copy(args)
             layer_args.textlayer_pdf = True
@@ -1903,7 +1903,7 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
                    source_records=source_records, bookmark_policy=bookmark_policy, review_letters=review_letters)
     target.parent.mkdir(parents=True, exist_ok=True)
     # Keep the basename for the list reports the writer generates beside the HWPX.
-    with TemporaryDirectory(prefix=".hwpx-", dir=target.parent) as directory:
+    with TemporaryDirectory(prefix=".hwpx-", dir=target.parent, ignore_cleanup_errors=True) as directory:
         staged = Path(directory) / target.name
         if template:
             from .hwpx_template import build_hwpx_template
