@@ -469,3 +469,30 @@ class LastBuild(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BookFileCopies(unittest.TestCase):
+    def test_rule_and_template_copies_replace_missing_originals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rule, template = root / "elsewhere" / "내책.json", root / "elsewhere" / "양식.hwpx"
+            rule.parent.mkdir()
+            rule.write_text('{"schema": 1}', encoding="utf-8")
+            template.write_bytes(b"PK-template")
+            book = root / "결과" / "작업자료"
+            save_book_settings(book, {"preset": str(rule), "template": str(template)}, create=True)
+            self.assertEqual((book / "book_files" / "rule.json").read_text(encoding="utf-8"), '{"schema": 1}')
+            self.assertEqual(load_book_settings(book)["preset"], str(rule))          # original still there
+            rule.unlink(); template.unlink()                                       # moved to another PC
+            notes = []
+            loaded = load_book_settings(book, warn=notes.append)
+            self.assertEqual(Path(loaded["preset"]).read_text(encoding="utf-8"), '{"schema": 1}')
+            self.assertEqual(Path(loaded["template"]).read_bytes(), b"PK-template")
+            self.assertEqual(len(notes), 2)
+
+    def test_builtin_rule_names_are_not_copied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder) / "작업자료"
+            save_book_settings(book, {"preset": "kaibao"}, create=True)
+            self.assertFalse((book / "book_files").exists())
+            self.assertEqual(load_book_settings(book)["preset"], "kaibao")

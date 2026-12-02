@@ -168,10 +168,21 @@ class BookRuleDialog(tk.Toplevel):
         self.rules.pack(side='left')
         self.styles = ttk.Button(row, text='양식 스타일 연결…', command=self.edit_styles)
         self.styles.pack(side='left', padx=(6, 0))
-        self.sample = ttk.Button(frame, text='이 책의 HWPX 미리보기', command=self.build_preview)
-        self.sample.pack(anchor='w', pady=(8, 2))
-        ttk.Label(frame, text='저장된 판독이나 PDF 글자층의 대표 쪽에 현재 규칙과 양식을 적용해 엽니다.',
+        row = ttk.Frame(frame)
+        row.pack(anchor='w', pady=(8, 2))
+        self.sample = ttk.Button(row, text='이 책의 HWPX 미리보기', command=self.build_preview)
+        self.sample.pack(side='left')
+        self.refine = ttk.Button(row, text='AI와 출력 다듬기…', command=self.open_refinement)
+        self.refine.pack(side='left', padx=(6, 0))
+        ttk.Label(frame, text='저장된 판독이나 PDF 글자층의 대표 쪽에 현재 규칙과 양식을 적용해 엽니다. '
+                              '[AI와 출력 다듬기]는 지시를 주고받으며 규칙·출력 설정을 고치고, 적용할 때만 이 책에 저장합니다.',
                   wraplength=560).pack(anchor='w')
+
+    def open_refinement(self):
+        if self.busy or self.app.running:
+            return
+        from .gui_output_refinement import OutputRefinementDialog
+        OutputRefinementDialog(self)
 
     def _select_hwpx_recommendation(self):
         for key, default in HWPX_DEFAULTS.items():
@@ -346,7 +357,7 @@ class BookRuleDialog(tk.Toplevel):
         self.busy = busy
         for button in (self.generate, self.build_both, self.analysis_sample, self.pick, self.manual, self.page_entry, self.template_entry,
                        self.reference_entry, self.reference_pick, self.save, self.rules, self.styles,
-                       self.change_pdf, self.settings, self.recheck, self.sample, self.norm,
+                       self.change_pdf, self.settings, self.recheck, self.sample, self.refine, self.norm,
                        self.recommend_hwpx, self.companion_check, self.review_check, *self.hwpx_controls):
             button.configure(state='disabled' if busy else 'normal')
         self.plan_box.configure(state='disabled' if busy else 'readonly')

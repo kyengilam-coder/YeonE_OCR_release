@@ -134,15 +134,16 @@ def _protected_record(work, number, old):
 
 
 def _selected(project, number):
-    page = project.page(number)
-    return next((r for r in page["runs"] if r["id"] == page["baseline_run_id"]), None)
+    with project.peek(number) as page:            # copy the baseline run only, not the whole page
+        return copy.deepcopy(next((r for r in page["runs"] if r["id"] == page["baseline_run_id"]), None))
 
 
 def _review_summary(project, number):
-    page = project.page(number)
+    with project.peek(number) as page:
+        reviews = copy.deepcopy(page["ai_reviews"])
     views = project.ai_proposals(number, include_decided=True)
     return [{k: item.get(k) for k in ("id", "review_id", "before", "after", "reason", "uncertain",
-                                     "decision", "stale", "blocked_reason")} for item in views], page["ai_reviews"]
+                                     "decision", "stale", "blocked_reason")} for item in views], reviews
 
 
 GRADE_RANK = {"green": 1, "blue": 2, "red": 3}
@@ -444,6 +445,31 @@ def _blank_record(project, number, args, work, started):
                             "review": {"status": "blank-page", "targets": 0, "calls": 0}, "ai_proposals": []}}
 
 
+_VOLATILE_RECORD_FIELDS = ("read_at", "seconds")
+
+
+def _backup_once(work, number, existing, record, extras):
+    """Copy the record found on disk to readings/prev/ once per page per run.
+
+    A page is saved several times while it is processed (before the AI review, while
+    reviewing, after it). Those intermediate saves are this run's own output, so only
+    the record that was there before the page started is worth keeping, and not even
+    that when it differs from the new one only by its timestamps."""
+    if extras is not None:
+        if extras.get("_backed_up"):
+            return
+        extras["_backed_up"] = True
+    if existing is None:
+        return
+    def stable(value):
+        value = {k: v for k, v in value.items() if k not in _VOLATILE_RECORD_FIELDS}
+        first = dict(value.get("local_first") or {})
+        first.pop("revalidated_at", None)
+        return {**value, "local_first": first}
+    if stable(existing) != stable(record):
+        work.backup_record(number)
+
+
 def _save_record(project, number, args, work, started, review, *, render=True, extras=None):
     if getattr(args, 'local_review_only', False):
         record = work.load_record(number)
@@ -462,21 +488,21 @@ def _save_record(project, number, args, work, started, review, *, render=True, e
                 usage[key] += value
         record['usage'] = usage
         record['local_first']['revalidated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
-        work.backup_record(number)
+        _backup_once(work, number, work.load_record(number), record, extras)
         work.save_record(number, record)
         return
     from ab_ocr.ocr import render_page
     from . import cli
+    existing = work.load_record(number)
     # The preview must use the same pixels and frame as local recognition.
     if render and (not work.page_image_path(number).is_file() or getattr(args, "local_enhance", "none") not in (None, "none")
-                   or not (work.load_record(number) or {}).get("local_first")):
+                   or not (existing or {}).get("local_first")):
         # The page image of an earlier local-first run is the same pixels (same source, same DPI): keep it.
         with render_page(project.source_path, number, args.dpi, should_stop=cli.CANCEL.is_set) as image:
             cli._save_png_atomic(image, work.page_image_path(number))
         write_atomic(work.pages_dir / f"p{number:03d}.src.txt", "로컬 OCR 전체 쪽 렌더링")
     record = _record(project, number, args, work, started, review, extras)
-    if work.load_record(number):
-        work.backup_record(number)
+    _backup_once(work, number, existing, record, extras)
     work.save_record(number, record)
     work.set_status(number, "1차 OCR 완료")
     if record["merged"]["uncertain"] or record["local_first"]["ai_proposals"]:
@@ -790,6 +816,13 @@ class _AiWorkers:
         except Exception as exc:                     # the page's own failure, as the inline loop reports it
             self.failed_page(number, exc)
 
+    def abort(self):
+        """Hand no more queued pages to the AI (an interrupted or failed run). Pages already being
+        answered finish; the waiting ones keep their engine reading for the next run."""
+        with self._cond:
+            self.stopped = True
+            self._cond.notify_all()
+
     def finish(self):
         """Wait for every page handed in; 130 when the run was stopped."""
         if self.should_stop():
@@ -890,7 +923,8 @@ def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vot
         voted = apply_votes(project, number)
         if voted:
             cli.log(f"  {number}쪽: 엔진 다수결로 {voted}곳 채택(초록, 비교·교정 창에서 되돌릴 수 있음)")
-    saver.save()
+    if project.dirty:              # a page whose engine readings were all reused changed nothing to save
+        saver.save()
     return outcome
 
 
@@ -930,7 +964,7 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
         state = work.load_state()
         state['local_first_last_run'] = summary
         work.save_state(state)
-    completed = [number for number in pages if work.load_record(number)]
+    completed = [number for number in pages if work.record_path(number).is_file()]
     if not work.source_matches(args.dpi):
         cli.log('원본이 변경되어 문서 출력을 중단했습니다. 완료 기록은 보존했습니다.')
         return 2
@@ -952,8 +986,6 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
     elif getattr(args, 'defer_recheck_hwpx', False):
         rc = 0
     else:
-        if getattr(args, 'source_review', False) and pool is not None:
-            pool.close()
         rc = cli.cmd_build(build_args, work, doc)
     cli.cmd_review(build_args, work, doc)
     cli.cmd_report(build_args, work, doc)
@@ -1132,9 +1164,15 @@ def _command(args, *, work=None, doc=None, pool=None):
             reading = _Side(stage_reader, number) if stage_reader is not None else None
             try:
                 stopped = review_stage(number, started, review, extras, stage_session)
-            finally:
+            except BaseException:
                 if reading is not None:
-                    extras["ai_page"] = reading.result()
+                    try:
+                        extras["ai_page"] = reading.result()
+                    except Exception:
+                        pass                    # the review's own failure is the one to report
+                raise
+            if reading is not None:
+                extras["ai_page"] = reading.result()
             if stopped or cli.CANCEL.is_set():
                 return 130
             if not work.source_matches(args.dpi):
@@ -1413,13 +1451,18 @@ def _command(args, *, work=None, doc=None, pool=None):
                     return 130
                 else:
                     page_finished()
-            except (OCRCancelled, AIReviewCancelled, KeyboardInterrupt):
+            except KeyboardInterrupt:
+                cli.CANCEL.set()                 # queued AI pages and requests in flight stop too
+                return 130
+            except (OCRCancelled, AIReviewCancelled):
                 return 130
             except (OCRError, ComparisonError, AIReviewError, OSError, ValueError) as exc:
                 page_failed(number, exc)
+        if pool is not None:
+            # Engine reading is over: release resident workers and the PC-wide GPU lease
+            # instead of holding them through the AI queue and the document build.
+            pool.close()
         if split is not None:
-            if fast_mode and pool is not None:
-                pool.close()
             if split.waiting():
                 cli.log(f"  엔진 판독을 모두 마쳤습니다. AI 판독·검증을 기다리는 쪽 {split.waiting()} — 끝날 때까지 이어갑니다"
                         "([중지]를 누르면 끝난 쪽까지 저장하고, 남은 쪽은 다음 실행에서 이어 검증).")
@@ -1433,6 +1476,10 @@ def _command(args, *, work=None, doc=None, pool=None):
         cli.CANCEL.set()
         cli.log(str(exc))
         return 3
+    except BaseException:
+        if split is not None:
+            split.abort()                        # do not keep answering queued pages for a failed run
+        raise
     finally:
         if split is not None:
             split.finish()                                   # pages in flight on the plans' workers (they stop at [중지])

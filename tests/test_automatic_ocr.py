@@ -199,3 +199,44 @@ def test_recognition_activity_only_when_engines_actually_run(project):
     second = execute(project, texts, on_recognition=lambda: started.append(True))
     assert second['skipped'] == ['ppocrv6']
     assert len(started) == 1
+
+
+def test_reused_readings_do_not_append_selection_or_mark_project_changed(project):
+    texts = {"rapidocr": "天地玄黃宇宙洪荒", "ppocrv6": "天地玄黃宇宙洪荒"}
+    first = execute(project, texts)
+    assert first["completed"]
+    project._saved_revision = project._revision            # as if the checkpoint had just been saved
+    for _ in range(3):
+        again = execute(project, texts)
+        assert not again["completed"] and sorted(again["skipped"]) == ["ppocrv6", "rapidocr"]
+        assert again["selection"]["id"] == first["selection"]["id"]
+    assert len(project.page(1)["auto_selections"]) == 1
+    assert not project.dirty
+
+
+def test_changed_estimate_after_reuse_is_still_recorded(project):
+    execute(project, {"rapidocr": "天地玄黃宇宙洪荒", "ppocrv6": "天地玄黃宇宙洪荒"})
+    project.choose_baseline(1, "ppocrv6")                   # a person picks another reading
+    outcome = execute(project, {"rapidocr": "天地玄黃宇宙洪荒", "ppocrv6": "天地玄黃宇宙洪荒"})
+    assert len(project.page(1)["auto_selections"]) == 2
+    assert outcome["selection"]["preserved_human_work"]
+
+
+def test_engine_results_are_compared_once_each_without_a_repeat_at_the_end(project):
+    calls = []
+    original = ComparisonProject.compare_page
+    def counting(self, number, baseline=None):
+        calls.append(number)
+        return original(self, number, baseline)
+    with patch.object(ComparisonProject, "compare_page", counting):
+        execute(project, {"rapidocr": "天地玄黃宇宙洪荒", "ppocrv6": "天地玄黄宇宙洪荒"})
+    # one per engine result, plus one when the automatic choice moved the baseline
+    assert len(calls) <= 3
+    assert project.page(1)["suggestions"]
+
+
+def test_peek_reads_the_page_without_copying_and_text_matches(project):
+    execute(project, {"rapidocr": "天地玄黃宇宙洪荒", "ppocrv6": "天地玄黃宇宙洪荒"})
+    with project.peek(1) as stored, patch.object(copy, "deepcopy", side_effect=AssertionError("copied")):
+        assert stored["baseline_run_id"]
+        assert project.text(1) == "天地玄黃宇宙洪荒"

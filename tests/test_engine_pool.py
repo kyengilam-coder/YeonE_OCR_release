@@ -63,21 +63,32 @@ class Pool(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_one_session_per_engine_across_pages_and_one_shot_otherwise(self):
+    def test_one_session_per_engine_and_direction_across_pages_and_one_shot_otherwise(self):
         one_shot = mock.Mock(return_value="one-shot")
         with mock.patch.object(ocr, "recognize_file", one_shot):
             with EnginePool(enabled=True) as pool:
                 for page in (1, 2, 3):
                     self.assertEqual(pool.recognize("a.pdf", engine="ppocrv6", page_number=page, languages="chi_tra",
                                                     direction="horizontal")["page"], page)
+                    self.assertEqual(pool.recognize("a.pdf", engine="ppocrv6", page_number=page, languages="chi_tra",
+                                                    direction="vertical")["page"], page)
                 self.assertEqual(pool.resident(), {"ppocrv6"})
-                self.assertEqual(pool.recognize("a.pdf", engine="ppocrv6", direction="vertical"), "one-shot")
                 self.assertEqual(pool.recognize("a.pdf", engine="tesseract", psm=6, verify_chinese_glyphs=True), "one-shot")
-        self.assertEqual(len(FakeSession.instances), 1)
-        session = FakeSession.instances[0]
-        self.assertEqual((session.calls, session.kwargs["device"], session.closed), (3, "cpu", True))
+        self.assertEqual(len(FakeSession.instances), 2)
+        for session, direction in zip(FakeSession.instances, ("horizontal", "vertical")):
+            self.assertEqual((session.calls, session.kwargs["device"], session.kwargs["direction"], session.closed),
+                             (3, "cpu", direction, True))
+        self.assertEqual(one_shot.call_count, 1)
+        self.assertEqual(one_shot.call_args_list[0].kwargs["verify_chinese_glyphs"], True)
+
+    def test_vertical_sessions_can_be_switched_off(self):
+        one_shot = mock.Mock(return_value="one-shot")
+        with mock.patch.dict("os.environ", {"YEONE_OCR_VERTICAL_SESSIONS": "0"}), \
+                mock.patch.object(ocr, "recognize_file", one_shot):
+            with EnginePool(enabled=True) as pool:
+                self.assertEqual(pool.recognize("a.pdf", engine="ppocrv6", direction="vertical"), "one-shot")
+        self.assertEqual(FakeSession.instances, [])
         self.assertEqual(one_shot.call_args_list[0].kwargs["direction"], "vertical")
-        self.assertEqual(one_shot.call_args_list[1].kwargs["verify_chinese_glyphs"], True)
 
     def test_disabled_pool_never_starts_sessions(self):
         with mock.patch.object(ocr, "recognize_file", return_value="one-shot"):

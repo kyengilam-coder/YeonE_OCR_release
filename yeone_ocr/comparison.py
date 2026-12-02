@@ -7,6 +7,7 @@ compatibility ideographs, variants, punctuation, and whitespace are not normaliz
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import difflib
 import gzip
@@ -389,7 +390,7 @@ def _run_complete(run):
                 and run["raw"].get("engine_metadata", {}).get("generation_complete") is False)
 
 
-def usable_runs(page):
+def usable_runs(page, *, snapshot=True):
     """Known, active, completed readings compatible with the stored baseline.
 
     Both the editor's readiness indicator and AI planning use this same rule.
@@ -408,7 +409,7 @@ def usable_runs(page):
               and _compatible(baseline, latest[engine])}
     if baseline["engine"] not in result or result[baseline["engine"]]["id"] != baseline["id"]:
         return {}
-    return copy.deepcopy(result)
+    return copy.deepcopy(result) if snapshot else result
 
 
 def _han(char):
@@ -1100,6 +1101,14 @@ class ComparisonProject:
                     self._pages.trim()
             return snapshot
 
+    @contextmanager
+    def peek(self, number):
+        """The stored page itself, held under the project lock, without the deep copy page() makes.
+        Read only: callers must not change it or keep references to it after the block."""
+        self._check_page(number)
+        with self._lock:
+            yield self._pages.get(number, _blank(number))
+
     def _touch(self, number):
         self._page_versions[number] = self._page_versions.get(number, 0) + 1
 
@@ -1119,8 +1128,7 @@ class ComparisonProject:
             page["reviewed"] = False
 
     def text(self, number):
-        with self._lock:
-            page = self.page(number)
+        with self.peek(number) as page:
             baseline = self._baseline(page)
             return page["corrected_text"] if page["corrected_text"] is not None else (baseline["raw"]["text"] if baseline else "")
 
@@ -1177,13 +1185,29 @@ class ComparisonProject:
                 self._revision += 1
             return self.text(number)
 
-    def record_auto_selection(self, number, selection):
-        """Record the estimate and choose a whole reading; preserve human work."""
+    _SELECTION_VOLATILE = frozenset({"id", "at", "applied", "preserved_human_work", "memory"})
+
+    def record_auto_selection(self, number, selection, *, reuse_unchanged=False):
+        """Record the estimate and choose a whole reading; preserve human work.
+
+        ``reuse_unchanged``: when no engine ran again and the estimate equals the last
+        recorded one (ignoring its id, time and memory snapshot) and the page still
+        follows it, return that record instead of appending a duplicate on every resume."""
         record = _json_copy(selection)
         with self._lock:
             self.validate_source()
             page = self._page(number)
+            if reuse_unchanged and page.get("auto_selections"):
+                last = page["auto_selections"][-1]
+                same = ({k: v for k, v in last.items() if k not in self._SELECTION_VOLATILE}
+                        == {k: v for k, v in record.items() if k not in self._SELECTION_VOLATILE})
+                followed = (not last.get("applied")
+                            or (page["baseline_run_id"] == last.get("selected_run_id")
+                                and page.get("baseline_choice") == "automatic"))
+                if same and followed:
+                    return copy.deepcopy(last)
             run = next((r for r in page["runs"] if r["id"] == record.get("selected_run_id")), None)
+            before = (page["baseline_run_id"], page.get("baseline_choice"))
             protected = (page["corrected_text"] is not None or bool(page["edits"])
                          or page["reviewed"] or page.get("baseline_choice") == "manual"
                          or record.get("preserve_baseline", False))
@@ -1196,8 +1220,8 @@ class ComparisonProject:
                 if original is not None:
                     page["baseline_engine"], page["baseline_run_id"] = original["engine"], original["id"]
                     page["baseline_choice"] = "manual"
-            if run is not None:
-                self.compare_page(number)
+            if run is not None and (page["baseline_run_id"], page.get("baseline_choice")) != before:
+                self.compare_page(number)       # run_page already compared against an unchanged baseline
             page.setdefault("auto_selections", []).append(record)
             self._revision += 1
             return copy.deepcopy(record)
@@ -1207,6 +1231,11 @@ class ComparisonProject:
             page = self._page(number)
             if not page["runs"]:
                 return []
+            # Unchanged results leave the revision alone, so a resumed page whose
+            # engines were all reused does not force another project save.
+            state = (page["baseline_engine"], page["baseline_run_id"], page.get("baseline_choice"),
+                     page["reviewed"], len(page["comparisons"]))
+            previous = page["suggestions"]
             if baseline is None and number not in self._preserve_baselines:
                 preferred = "tesseract" if page["profile"] == "mixed" else "easyocr"
                 matching = [r for r in _latest_runs(page).values() if _run_complete(r)
@@ -1224,6 +1253,8 @@ class ComparisonProject:
                 self.choose_baseline(number, baseline)
             selected = self._baseline(page)
             if selected is None:
+                if previous:
+                    self._revision += 1
                 page["suggestions"] = []
                 return []
             latest, excluded = {}, []
@@ -1286,7 +1317,10 @@ class ComparisonProject:
                                             "excluded_runs": excluded,
                                             "policy": "exact-codepoint-v1; whitespace classified separately; no normalization",
                                             "suggestions": copy.deepcopy(suggestions)})
-            self._revision += 1
+            if suggestions != previous or state != (page["baseline_engine"], page["baseline_run_id"],
+                                                    page.get("baseline_choice"), page["reviewed"],
+                                                    len(page["comparisons"])):
+                self._revision += 1
             return copy.deepcopy(suggestions)
 
     def _set_text(self, number, text, reason, *, kind="manual", extra=None):
@@ -1981,7 +2015,8 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
                 engine_request["easyocr_runtime"] = easyocr_runtime_changes()
         manifest = resolved_root / "tools" / engine / "installation.json"
         engine_request["installation_sha256"] = ocr.file_sha256(manifest) if manifest.is_file() else None
-        existing = _latest_runs(project.page(number)).get(engine)
+        with project.peek(number) as stored:
+            existing = copy.deepcopy(_latest_runs(stored).get(engine))     # this engine's run, not the page
         if (not force and existing and existing.get("request") == engine_request
                 and (device is None or _effective_device(existing) == device)
                 and _models_unchanged(existing, str(resolved_root))):
@@ -2015,6 +2050,7 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
     #    order, so the project, comparisons and checkpoints are identical to a
     #    sequential run whatever finishes first.
     workers = max(1, min(int(parallel or 1), len(jobs)))
+    compared = False        # True while the last engine result is already compared (nothing changed since)
     pool = None
     if workers > 1:
         from concurrent.futures import ThreadPoolExecutor
@@ -2034,6 +2070,7 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
             except SourceChangedError:
                 raise
             except (ocr.OCRError, OSError, ValueError) as exc:
+                compared = False
                 project.validate_source()
                 # Engine subprocess stderr is deliberately not copied into a project.
                 message = f"{engine} 인식 실패: 엔진 설치·언어·원본 상태를 확인하세요. ({type(exc).__name__})"
@@ -2047,7 +2084,9 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
                 project.record_error(number, engine, message)
                 outcome["errors"][engine] = message
             else:
-                if _run_complete(project.page(number)["runs"][-1]):
+                with project.peek(number) as stored:
+                    complete = _run_complete(stored["runs"][-1])
+                if complete:
                     outcome["completed"].append(engine)
                 else:
                     message = f"{engine} 생성이 완료되지 않아 원시 결과만 보존했습니다. 비교·AI 교정 근거에서는 제외합니다."
@@ -2055,6 +2094,7 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
                     outcome["errors"][engine] = message
                 try:
                     compare()
+                    compared = True
                 finally:
                     if on_result is not None:
                         # Even a comparison failure checkpoints the completed raw OCR.
@@ -2068,7 +2108,9 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
         if pool is not None:
             # Running engines observe should_stop; never abandon their subprocesses.
             pool.shutdown(wait=True, cancel_futures=True)
-    if project.page(number)["runs"]:
+    with project.peek(number) as stored:
+        has_runs = bool(stored["runs"])
+    if has_runs and not compared:
         compare()
     return outcome
 

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import math
+import os
 import tempfile
 import time
 import uuid
@@ -101,6 +102,30 @@ def _read_json(path: Path, limit: int) -> dict:
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         # Do not echo a worker payload or document content into UI/error logs.
         raise OCRError("로컬 OCR 기록이 없거나 올바른 JSON 형식이 아닙니다.") from exc
+
+
+VERTICAL_SESSIONS_ENV = "YEONE_OCR_VERTICAL_SESSIONS"
+
+
+def vertical_sessions_enabled() -> bool:
+    """Vertical pages through resident workers (default). 0 restores a fresh worker per page."""
+    return os.environ.get(VERTICAL_SESSIONS_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _vertical_model_info(info, engine, languages):
+    """Model records of a vertical reading. EasyOCR's traditional vertical reading may call its
+    auxiliary recognizer, part of the ordinary installation: its verified bytes are recorded
+    even if this page needs no auxiliary call."""
+    from .ocr import OCRError
+    if not (engine == "easyocr" and languages == "chi_tra"):
+        return info
+    auxiliary = "zh_sim_g2.pth"
+    if auxiliary not in info["models"]:
+        raise OCRError("EasyOCR 번체 세로쓰기의 보조 인식 모델이 없습니다. EasyOCR 설치를 완료하세요: " + auxiliary)
+    names = list(info.get("used_model_names") or info["language_models"][languages])
+    if auxiliary not in names:
+        names.append(auxiliary)
+    return {**info, "used_model_names": names}
 
 
 def inspect_engine(engine: str, *, should_stop=None, engine_root=None) -> dict:
@@ -268,17 +293,9 @@ def _recognize_local_file_once(path, *, engine, languages, page_number, dpi, tim
         raise OCRError(info["message"])
     if languages not in info["languages"]:
         raise OCRError("선택한 언어의 모델이 설치되지 않았습니다: " + languages)
-    model_names = list(info["language_models"][languages])
-    if engine == "easyocr" and languages == "chi_tra" and direction == "vertical":
-        # The auxiliary recognizer is part of the ordinary EasyOCR installation.
-        # Include its verified bytes even if this page needs no auxiliary call.
-        auxiliary = "zh_sim_g2.pth"
-        if auxiliary not in info["models"]:
-            raise OCRError("EasyOCR 번체 세로쓰기의 보조 인식 모델이 없습니다. EasyOCR 설치를 완료하세요: " + auxiliary)
-        if auxiliary not in model_names:
-            model_names.append(auxiliary)
+    if direction == "vertical":
+        info = _vertical_model_info(info, engine, languages)
     original_hash = stable_file_sha256(source)
-    info["used_model_names"] = model_names
     with tempfile.TemporaryDirectory(prefix=f"abocr-{engine}-") as folder:
         image_path, output = Path(folder) / "input.png", Path(folder) / "reading.json"
         preprocessing = {}
@@ -565,8 +582,10 @@ class RecognitionSession:
             raise OCRError("이전 OCR 세션 정리가 실패해 새 요청을 시작하지 않습니다. "
                            "완료 원시 결과는 보존되며 자동 재시도하지 않습니다.")
         _cancelled(self.should_stop)
-        # Vertical pages need one-shot post-processing (reading order, auxiliary model records).
-        if self.engine == "tesseract" or (self.engine in ("easyocr", "ppocrv6", "rapidocr") and self.direction == "vertical"):
+        # Tesseract always reads one-shot. Vertical pages of the neural engines use the resident
+        # worker (the worker pins the direction at start) unless YEONE_OCR_VERTICAL_SESSIONS=0;
+        # the one-shot reading order and auxiliary model records are applied below either way.
+        if self.engine == "tesseract" or (self.direction == "vertical" and not vertical_sessions_enabled()):
             if self.device == "cuda":
                 raise OCRError("이 엔진은 현재 CPU 환경입니다.")
             before = self.condition_snapshot()
@@ -636,7 +655,13 @@ class RecognitionSession:
             payload["engine_metadata"]["session_conditions"] = self.pin
             if self.lease is not None:
                 payload["engine_metadata"]["gpu_lease"] = self.lease.evidence()
-            result = _recognition_result(payload, self.info, source, original_hash, page_number, dpi, width, height,
+            info = self.info
+            if self.direction == "vertical":
+                # The same post-processing as the one-shot path (_recognize_local_file_once).
+                if self.engine in VERTICAL_RTL_ENGINES:
+                    payload = order_vertical_payload(payload)
+                info = _vertical_model_info(info, self.engine, self.languages)
+            result = _recognition_result(payload, info, source, original_hash, page_number, dpi, width, height,
                 self.languages, preprocessing, time.monotonic() - started)
             self.count += 1
             if (self.count >= self.max_requests or status["status"] != "ok" or response_error is not None

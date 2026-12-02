@@ -185,6 +185,22 @@ def _data_options(tessdata_dir=None, executable=None) -> list[str]:
     return ["--tessdata-dir", str(directory)] if directory else []
 
 
+_DOCTOR_CACHE: dict[tuple, dict] = {}
+_DOCTOR_LOCK = threading.Lock()
+
+
+def _tesseract_key(executable: Path, directory: Path | None):
+    """What `tesseract --version` / `--list-langs` depend on. A replaced program or an added or
+    removed language file changes it, so the cached answer is never older than the installation."""
+    try:
+        program = executable.stat()
+        data = directory.stat() if directory else None
+    except OSError:
+        return None
+    return (str(executable), program.st_size, program.st_mtime_ns, str(directory) if directory else None,
+            data.st_mtime_ns if data else None, os.environ.get("TESSDATA_PREFIX", ""))
+
+
 def doctor(*, engine="tesseract", executable=None, tessdata_dir=None, should_stop=None, engine_root=None) -> dict:
     if engine != "tesseract":
         from .local_engines import inspect_engine
@@ -195,14 +211,25 @@ def doctor(*, engine="tesseract", executable=None, tessdata_dir=None, should_sto
         engine = find_tesseract(executable, engine_root=engine_root)
         if engine is None:
             return {"available": False, "engine": "tesseract", "languages": [], "message": INSTALL_HELP}
-        version = _run([str(engine), "--version"], should_stop=should_stop).splitlines()[0]
         directory = _data_directory(tessdata_dir, engine)
+        key = _tesseract_key(engine, directory)
+        with _DOCTOR_LOCK:
+            cached = _DOCTOR_CACHE.get(key)
+        if cached is not None:
+            return {**cached, "languages": list(cached["languages"])}
+        version = _run([str(engine), "--version"], should_stop=should_stop).splitlines()[0]
         output = _run([str(engine), "--list-langs", *_data_options(tessdata_dir, engine)], should_stop=should_stop)
         languages = [s.strip() for s in output.splitlines() if LANGUAGE.fullmatch(s.strip())]
-        return {"available": True, "engine": "tesseract", "executable": str(engine),
+        info = {"available": True, "engine": "tesseract", "executable": str(engine),
                 "version": version, "languages": sorted(set(languages)),
                 "tessdata_dir": str(directory) if directory else None,
                 "message": "로컬 엔진 사용 가능. 설치 언어 목록을 확인하십시오."}
+        if key is not None and key == _tesseract_key(engine, directory):
+            with _DOCTOR_LOCK:
+                if len(_DOCTOR_CACHE) > 16:
+                    _DOCTOR_CACHE.clear()
+                _DOCTOR_CACHE[key] = {**info, "languages": list(info["languages"])}
+        return info
     except OCRCancelled:
         raise
     except (OCRError, IndexError) as exc:

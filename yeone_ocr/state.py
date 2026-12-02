@@ -170,10 +170,50 @@ def _read_book_file(path: Path, warn=None) -> dict:
     return {}
 
 
+BOOK_FILES_DIR = "book_files"         # 책 설정이 가리키는 규칙·양식 파일의 사본(결과 폴더를 옮겨도 설정이 끊기지 않게)
+BOOK_FILE_COPIES = {"preset": "rule.json", "template": "template.hwpx", "reference_hwpx": "reference.hwpx"}
+
+
+def _book_file(key, value) -> Path | None:
+    """설정 값이 가리키는 실제 파일(내장 규칙 이름·빈 값은 None)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    if key == "preset" and not (value.lower().endswith(".json") or "/" in value or "\\" in value):
+        return None                                                          # 내장 규칙 id(basic·kaibao …)
+    return Path(value)
+
+
+def _keep_book_files(d: Path, values: dict) -> None:
+    """설정이 가리키는 규칙 JSON·양식·참고 HWPX를 결과 폴더의 book_files/ 에 복사해 둔다(내용이 같으면 그대로)."""
+    for key, name in BOOK_FILE_COPIES.items():
+        source = _book_file(key, values.get(key))
+        if source is None or not source.is_file():
+            continue
+        target = d / BOOK_FILES_DIR / name
+        try:
+            if target.resolve() == source.resolve():
+                continue
+            data = source.read_bytes()
+            if target.is_file() and target.read_bytes() == data:
+                continue
+            target.parent.mkdir(exist_ok=True)
+            write_atomic_with(target, lambda t, data=data: Path(t).write_bytes(data))
+        except OSError:
+            pass                                                             # 사본은 보조 장치: 원래 파일과 설정은 그대로 쓴다
+
+
 def load_book_settings(work_dir, *, warn=None) -> dict:
     """결과 폴더의 책별 설정 {열쇠: 값} — 없으면 {}. 꼴이 틀린 값·모르는 열쇠는 빼고 준다(파일은 그대로).
-    쓰다 만 JSON 이면 book_settings.json.broken(free_name) 으로 옮기고 WARN 한 줄, {}. 폴더를 만들지 않는다(고르기·미리 보기에서 불러도 된다)."""
-    return clean_book_values(_read_book_file(Path(work_dir) / BOOK_SETTINGS, warn))
+    쓰다 만 JSON 이면 book_settings.json.broken(free_name) 으로 옮기고 WARN 한 줄, {}. 폴더를 만들지 않는다(고르기·미리 보기에서 불러도 된다).
+    규칙·양식 파일이 원래 자리에 없으면(다른 PC·폴더를 옮김) 저장할 때 남긴 결과 폴더의 사본을 쓴다."""
+    values = clean_book_values(_read_book_file(Path(work_dir) / BOOK_SETTINGS, warn))
+    for key, name in BOOK_FILE_COPIES.items():
+        source = _book_file(key, values.get(key))
+        copy = Path(work_dir) / BOOK_FILES_DIR / name
+        if source is not None and not source.is_file() and copy.is_file():
+            values[key] = str(copy.resolve())
+            (warn or WARN)(f"알림: 책 설정의 {Path(source).name} 이(가) 원래 자리에 없어 결과 폴더의 사본({BOOK_FILES_DIR}/{name})을 씁니다.")
+    return values
 
 
 def clean_book_values(raw: dict) -> dict:
@@ -197,6 +237,7 @@ def save_book_settings(work_dir, new: dict, loaded: dict | None = None, *, creat
     for k, shape in BOOK_KEYS.items():
         if k in new and _book_ok(shape, new[k]) and (k not in disk or not _book_ok(shape, disk[k]) or new[k] != loaded.get(k)):   # 꼴이 틀린 값은 읽을 때 빠지므로 창의 값이 쓰인 것
             out[k] = new[k]
+    _keep_book_files(d, out)
     if out != base:                                          # 바뀐 것이 없으면 쓰지 않는다(책을 바꿀 때마다 시각만 바뀌는 쓰기를 하지 않게)
         from . import __version__
         write_atomic(path, json.dumps({"schema_version": 1, "saved_by": __version__, "updated": time.strftime("%Y-%m-%d %H:%M:%S"), **out},
@@ -312,7 +353,7 @@ class Work:
         for d in (self.pages_dir, self.textlayer_dir, self.readings_dir, self.crops_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
         # 새 작업만 원본 지문을 등록한다. 조회용 Work 생성으로 기존 자료를 옮기지 않는다. 창이 실행 직전에 남긴 책별 설정만 있는 폴더도 새 작업이다
-        entries = [d for d in self.dir.iterdir() if d.name not in (BOOK_SETTINGS, LAST_COST)]
+        entries = [d for d in self.dir.iterdir() if d.name not in (BOOK_SETTINGS, LAST_COST, BOOK_FILES_DIR)]
         if not entries or all(d.is_dir() and not any(d.iterdir()) for d in entries):
             self.ensure_source()
 
@@ -447,6 +488,8 @@ class Work:
         s = [x for x in p["statuses"] if x != "미처리" and x not in (remove or [])]
         if status not in s:
             s.append(status)
+        if s == p["statuses"] and not note:
+            return                      # already recorded: the whole-book state file is not rewritten
         p["statuses"] = s
         if note:
             p["notes"].append(note)

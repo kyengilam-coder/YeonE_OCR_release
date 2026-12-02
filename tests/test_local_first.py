@@ -42,6 +42,29 @@ def test_fast_api_review_workers_process_checkpoints_in_parallel():
     assert not errors
 
 
+def test_aborted_workers_finish_the_page_in_flight_and_leave_queued_pages():
+    from threading import Event
+    from yeone_ocr.local_first import _AiWorkers
+
+    started, release, done = Event(), Event(), []
+
+    def stage(number, _time, _review, _extras, _session, _reader, _saved):
+        started.set()
+        assert release.wait(5)
+        done.append(number)
+
+    fake_cli = SimpleNamespace(CANCEL=Event(), log=lambda _message: None)
+    worker = _AiWorkers.start(SimpleNamespace(local_ai_pages=1), None, None, None, None, fake_cli,
+                              stage, lambda *_: None, True, api_parallel=True)
+    for number in (1, 2, 3):
+        worker.submit(number, 0, {}, {}, saved=True)
+    assert started.wait(5)
+    worker.abort()
+    release.set()
+    assert worker.finish() == 130
+    assert done == [1]
+
+
 def test_automatic_split_uses_weighted_rotation_and_skips_unavailable_account():
     from queue import Queue
     from yeone_ocr.local_first import _AiWorkers
@@ -125,6 +148,26 @@ def test_chatgpt_returns_to_page_distribution_before_local_wait_expires(monkeypa
 
 
 class LocalFirstTests(unittest.TestCase):
+    def test_intermediate_saves_of_a_page_are_not_backed_up(self):
+        self.confidence = 20                                  # review call: several saves of the same page
+        self.assertEqual(command(self.args("--local-ai-page", "off")), 0)
+        self.assertEqual(list(self.work.rglob("prev/*.json")), [])
+        self.assertEqual(command(self.args("--local-ai-page", "off")), 0)
+        self.assertEqual(list(self.work.rglob("prev/*.json")), [])   # finished page: skipped, nothing copied
+
+    def test_rewritten_record_is_backed_up_once_per_run(self):
+        self.assertEqual(command(self.args("--local-ai-page", "off")), 0)
+        work = Work(str(self.source), str(self.work), initialize=False)
+        record = work.load_record(1)
+        record["local_first"]["resume_key"] = "earlier-conditions"   # the page is processed again
+        work.save_record(1, record)
+        self.confidence = 20                                  # with a review call: several saves this run
+        self.assertEqual(command(self.args("--local-ai-page", "off")), 0)
+        copies = list(self.work.rglob("prev/*.json"))
+        self.assertEqual(len(copies), 1)                     # only the record found before this run
+        self.assertEqual(json.loads(copies[0].read_text(encoding="utf-8"))["local_first"]["resume_key"],
+                         "earlier-conditions")
+
     def test_page_status_not_overwritten_by_individual_proposal_review(self):
         from yeone_ocr.local_first import _record
         import time
@@ -1204,3 +1247,17 @@ class LocalFirstTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_recording_an_existing_status_does_not_rewrite_the_state_file(tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (40, 20), "white").save(source)
+    work = Work(str(source), str(tmp_path / "work"))
+    work.set_status(1, "1차 OCR 완료")
+    stamp = work.state_path.stat().st_mtime_ns
+    with patch.object(Work, "save_state") as save:
+        work.set_status(1, "1차 OCR 완료")
+        save.assert_not_called()
+        work.set_status(1, "판독 확인 필요")
+        save.assert_called_once()
+    assert work.state_path.stat().st_mtime_ns == stamp

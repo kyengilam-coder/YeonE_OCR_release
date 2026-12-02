@@ -244,10 +244,6 @@ def _authenticated_evidence(batch, runs, policy):
                                             runs, policy)
 
 
-def _frozen_evidence(batch, runs, policy):
-    return _authenticated_evidence(batch, runs, policy)
-
-
 def assess_source_fidelity(batch, proposals, visual=(), *, runs=None, policy=None, contract=None):
     selected = SOURCE_FIDELITY_CONTRACT if contract is None else contract
     if selected not in SUPPORTED_SOURCE_FIDELITY_CONTRACTS:

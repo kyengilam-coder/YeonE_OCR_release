@@ -5,10 +5,11 @@ re-verifies) its models. A pool keeps one RecognitionSession per engine for a
 whole run: the worker is reused for up to ``max_requests`` pages and then
 restarted, exactly as the existing session protocol bounds it.
 
-Only CPU sessions of the engines whose workers speak the session protocol on
-horizontal pages are pooled. Vertical pages and Tesseract keep the one-shot
-path, whose post-processing those results depend on. Results are the same
-recognitions; only process lifetime changes.
+Only CPU sessions of the engines whose workers speak the session protocol are
+pooled, on horizontal and vertical pages alike (the session applies the one-shot
+vertical reading order and model records; YEONE_OCR_VERTICAL_SESSIONS=0 keeps
+vertical pages one-shot). Tesseract keeps the one-shot path. Results are the
+same recognitions; only process lifetime changes.
 """
 from __future__ import annotations
 
@@ -116,7 +117,9 @@ class EnginePool:
         if engine in GPU_SESSION_ENGINES:
             return self._recognize_gpu(path, engine=engine, page_number=page_number, languages=languages, psm=psm,
                                        dpi=dpi, timeout=timeout, should_stop=should_stop, engine_root=engine_root)
-        if (not self.enabled or engine not in SESSION_ENGINES or direction != "horizontal"
+        from ab_ocr.local_engines import vertical_sessions_enabled
+        pooled_direction = direction == "horizontal" or (direction == "vertical" and vertical_sessions_enabled())
+        if (not self.enabled or engine not in SESSION_ENGINES or not pooled_direction
                 or engine in self._one_shot or options):
             kwargs = dict(options)
             if direction is not None:

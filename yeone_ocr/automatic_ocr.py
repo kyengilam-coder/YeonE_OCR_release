@@ -298,7 +298,7 @@ def run_automatic_page(project, number, profile="traditional", direction="horizo
     selection.update(profile=profile, direction=direction, unavailable=excluded,
                      preserve_baseline=preserve_baseline, memory=memory_status(),
                      preserved_baseline_run_id=previous.get("baseline_run_id") if preserve_baseline else None)
-    outcome["selection"] = project.record_auto_selection(number, selection)
+    outcome["selection"] = project.record_auto_selection(number, selection, reuse_unchanged=not outcome["completed"])
     if selection["selected_engine"] is None:
         outcome["errors"]["automatic"] = "자동 선택에 사용할 텍스트를 인식하지 못했습니다. 원본을 확인하세요."
     return outcome

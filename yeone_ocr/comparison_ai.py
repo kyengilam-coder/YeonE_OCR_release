@@ -142,15 +142,25 @@ def _active(project, number):
 
 
 def _page_scope(project, number, *, include_refinement=True):
-    page, runs, baseline = _active(project, number)
-    snapshot = project.text(number)
-    dpi = baseline.get("request", {}).get("dpi") or baseline["raw"].get("preprocessing", {}).get("render_dpi") or 300
-    scope = {"page_number": number, "source_sha256": project.source_sha256,
-            "snapshot_text": snapshot, "snapshot_sha256": _text_hash(snapshot),
-            "baseline_run_id": baseline["id"], "dpi": dpi,
-            "source_width": baseline["raw"]["image_width"], "source_height": baseline["raw"]["image_height"],
-            "runs": [{"run_id": runs[e]["id"], "engine": e, "raw_sha256": runs[e]["raw_sha256"]} for e in runs]}
-    if include_refinement and (page.get("refinement_reviews") or page.get("region_readings")):
+    from .comparison import usable_runs
+    # Only ids, hashes and sizes are taken from the page, so it is read in place (no deep copy);
+    # checked again before and after every request, this used to copy the whole page each time.
+    with project.peek(number) as page:
+        runs = usable_runs(page, snapshot=False)
+        if not runs:
+            raise AIReviewError(f"{number}쪽에서 같은 조건의 정상 완료된 로컬 엔진 판독을 준비하세요.")
+        baseline = next((run for run in runs.values() if run["id"] == page["baseline_run_id"]), None)
+        if baseline is None:
+            raise AIReviewError("현재 기준 판독을 정상 완료된 로컬 엔진 중에서 선택하세요.")
+        snapshot = project.text(number)
+        dpi = baseline.get("request", {}).get("dpi") or baseline["raw"].get("preprocessing", {}).get("render_dpi") or 300
+        scope = {"page_number": number, "source_sha256": project.source_sha256,
+                "snapshot_text": snapshot, "snapshot_sha256": _text_hash(snapshot),
+                "baseline_run_id": baseline["id"], "dpi": dpi,
+                "source_width": baseline["raw"]["image_width"], "source_height": baseline["raw"]["image_height"],
+                "runs": [{"run_id": runs[e]["id"], "engine": e, "raw_sha256": runs[e]["raw_sha256"]} for e in runs]}
+        refinement = bool(page.get("refinement_reviews") or page.get("region_readings"))
+    if include_refinement and refinement:
         from .comparison_refinement import refinement_context
         evidence = refinement_context(project, number)
         if evidence.get("proposals") or evidence.get("region_readings"):

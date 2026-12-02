@@ -139,3 +139,27 @@ class LocalRuntimeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TesseractDoctorCache(unittest.TestCase):
+    def test_version_and_languages_are_read_once_per_installation_state(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "tesseract.exe"
+            program.write_bytes(b"fake")
+            data = Path(folder) / "tessdata"
+            data.mkdir()
+            outputs = {"--version": "tesseract 5.5.0\n", "--list-langs": "List of available languages (2):\nkor\nchi_tra\n"}
+            run = Mock(side_effect=lambda argv, **_: outputs[argv[1]])
+            with patch.dict(os.environ, {"YEONE_OCR_TESSERACT": str(program)}), patch.object(ocr, "_run", run):
+                ocr._DOCTOR_CACHE.clear()
+                first = ocr.doctor()
+                first["languages"].append("changed by caller")
+                second = ocr.doctor()
+                self.assertEqual(run.call_count, 2)                     # served from the cache
+                self.assertEqual(second["languages"], ["chi_tra", "kor"])
+                (data / "jpn.traineddata").write_bytes(b"model")     # a language file added
+                os.utime(data, ns=(data.stat().st_atime_ns, data.stat().st_mtime_ns + 10**9))
+                outputs["--list-langs"] = "List of available languages (3):\nkor\nchi_tra\njpn\n"
+                self.assertIn("jpn", ocr.doctor()["languages"])
+                self.assertEqual(run.call_count, 4)
+                ocr._DOCTOR_CACHE.clear()

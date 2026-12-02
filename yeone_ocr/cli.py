@@ -17,6 +17,7 @@
            (읽기 모드·인쇄 쪽수 차이 자동 판정, 이전 판 기록 갱신, --checkpoint 쪽마다 '진행중' HWPX 중간 저장)
   collate  책갈피 교정: --hwpx 의 구획(책갈피·제목)마다 PDF 판독(없는 쪽은 판독)과 대조해 보고, --apply 면 고친 사본(<이름>_교정.hwpx)에 저장.
            자형 혼동 자리는 3차 판별로 가림(--no-glyph-check 면 안 함). --list 는 구획 짝 목록만
+  refine   AI와 출력 다듬기: 지시 → AI 변경안(책 규칙·출력 설정) → 미리보기 HWPX 확인 → 다음 지시. 결과 폴더의 책 설정을 읽고 commit 때만 저장(본문 글자는 바꾸지 않음).
   eval     평가: 저장된 판독 기록을 사람이 입력한 원본 HWPX(--hwpx, 교정본은 안 됨)와 맞춰 단계별 CER·표시 밖 오류율·3차 정밀도 (모델 호출 없음)
   textlayer 검색 가능한 PDF: 판독 기록의 글을 원본 PDF 쪽 위에 보이지 않는 글자층으로 넣어 out/<이름> - YYMMDD_HHMMSS.pdf 로 저장
   compare-engines 선택한 로컬 엔진을 같은 쪽에서 비교하고 원시 판독·교정 이력을 별도 프로젝트에 저장 (API 호출 없음)
@@ -3160,7 +3161,9 @@ def build_parser():
         p.add_argument("--no-context-model", action="store_true",
                        help="번체 문맥 교정에 모델을 부르지 않음: 규칙 변환(간체→번체·부호)은 하고, 문맥으로 갈리는 후보(发→發/髮, 云/雲 등)는 원문을 두고 교정 보고에 남김")
         p.add_argument("--layout", choices=["page", "flow", "source", "auto"], default="page",
-                       help="문서 짜임: auto=자료 구조에 맞춰 자동 정리 / source=가로 PDF의 원본 배치 / flow=내용별 문단 / page=쪽별 대조")
+                       help="문서 짜임: auto=자료 구조에 맞춰 자동 정리 / source=가로 PDF의 원본 배치 / flow=내용별 문단 / page=쪽별 대조. "
+                            "명령줄 기본값은 page(예전 스크립트와 같은 결과). 창의 새 설정은 가로 PDF에 source를 쓰고, "
+                            "결과 폴더의 책별 설정(book_settings.json)은 명령줄이 읽지 않으므로 필요하면 --layout·--template·--preset을 함께 주십시오")
         p.add_argument("--template", help="내용별 문서(--layout flow)를 채울 양식 HWPX — 그 스타일(제목-장·제목-절·본경 원문·주석…)과 쪽 설정을 쓴다")
         p.add_argument("--preset", default=None,
                        help="내용별 짜임 규칙: basic(기본 · 제목·문단 스타일) · regions(영역 종류만) · kaibao(本草 조문 — 開寶本草·證類 계열) · 또는 규칙 JSON 파일 경로(README '짜임 규칙 파일 만들기')")
@@ -3369,6 +3372,8 @@ def build_parser():
     p.set_defaults(mode="auto")
     from .collate.run import cmd_collate
     p.set_defaults(fn=cmd_collate)
+    from .refine_cli import add_parser as add_refine
+    add_refine(sub)
     return ap
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timezone
 import html
-import hashlib
 import io
 import json
 import os
@@ -44,14 +43,6 @@ def _escape(value) -> str:
 
 def write_text(text: str, path: str | Path, *, protected_paths=()) -> Path:
     return atomic_write(path, text, protected_paths=protected_paths)
-
-
-def read_utf8_snapshot(path: str | Path, *, max_bytes=8_000_000) -> tuple[str, str]:
-    with Path(path).open("rb") as stream:
-        data = stream.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError("텍스트 파일이 너무 큽니다. 쪽 단위로 나누십시오.")
-    return data.decode("utf-8-sig"), hashlib.sha256(data).hexdigest()
 
 
 def _percentage(value) -> str:
@@ -178,12 +169,3 @@ def write_report(report: dict, path: str | Path, *, protected_paths=()) -> Path:
         raise ValueError("보고서 확장자는 .html, .json 또는 .csv여야 합니다.")
     inputs = list(protected_paths) + list(report.get("protected_input_paths", []))
     return atomic_write(path, content, protected_paths=inputs)
-
-
-def _publish_new(temporary: Path, destination: Path) -> None:
-    if os.name == "nt":
-        # Windows rename fails when the destination exists; unlike replace.
-        os.rename(temporary, destination)
-    else:
-        os.link(temporary, destination)
-

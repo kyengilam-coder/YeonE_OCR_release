@@ -189,3 +189,36 @@ class SessionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VerticalSessionTests(SessionTests):
+    def test_vertical_pages_reuse_the_worker_with_one_shot_post_processing(self):
+        self.info.update(engine="easyocr", installation={},
+                         models={"m": {"sha256": "a" * 64, "bytes": 1}, "zh_sim_g2.pth": {"sha256": "d" * 64, "bytes": 2}})
+        ordered = []
+        def order(payload):
+            ordered.append(payload["text"])
+            return {**payload, "text": "ordered:" + payload["text"]}
+        with patch("ab_ocr.local_engines.order_vertical_payload", order), \
+                RecognitionSession("easyocr", "chi_tra", device="cpu", direction="vertical") as session:
+            first = session.recognize_file(self.source, page_number=1)
+            second = session.recognize_file(self.source, page_number=2)
+        self.assertEqual(len(self.processes), 1)                       # one worker for both pages
+        self.assertEqual(self.processes[0].calls, 2)
+        self.assertEqual(len(ordered), 2)
+        self.assertTrue(first.text.startswith("ordered:") and second.text.startswith("ordered:"))
+        self.assertIn("zh_sim_g2.pth", first.engine_metadata["model_files"])   # the auxiliary model is recorded
+
+    def test_vertical_sessions_switched_off_use_one_shot_workers(self):
+        self.info.update(engine="rapidocr", installation={})
+        from ab_ocr.ocr import RecognitionResult
+        reading = RecognitionResult(text="一", words=[], engine="rapidocr", source_path=str(self.source), source_sha256="e" * 64,
+                                    page_number=1, image_width=1, image_height=1, engine_version="synthetic",
+                                    languages="chi_tra", psm=None, duration_seconds=0.0)
+        with patch.dict("os.environ", {"YEONE_OCR_VERTICAL_SESSIONS": "0"}), \
+                patch("ab_ocr.local_engines._recognize_local_file_once", return_value=reading) as once, \
+                patch.object(RecognitionSession, "condition_snapshot", return_value={"engine_root": "r", "pin": {}}), \
+                RecognitionSession("rapidocr", "chi_tra", device="cpu", direction="vertical") as session:
+            self.assertEqual(session.recognize_file(self.source).text, "一")
+        self.assertEqual(once.call_args.kwargs["direction"], "vertical")
+        self.assertEqual(self.processes, [])

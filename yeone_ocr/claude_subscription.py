@@ -165,12 +165,17 @@ def effort() -> str:
     return value if value in EFFORTS else "medium"
 
 
-def timeout() -> float:
+def env_timeout(variable: str) -> float:
+    """A sign-in CLI's time limit from ``variable``: 300 s by default, kept within 30–1800 s."""
     try:
-        value = float(os.environ.get("YEONE_OCR_CLAUDE_CLI_TIMEOUT", "") or 300)
+        value = float(os.environ.get(variable, "") or 300)
     except ValueError:
         value = 300.0
     return min(max(value, 30.0), 1800.0)
+
+
+def timeout() -> float:
+    return env_timeout("YEONE_OCR_CLAUDE_CLI_TIMEOUT")
 
 
 def find_cli() -> str | None:

@@ -71,11 +71,8 @@ def effort() -> str:
 
 
 def timeout() -> float:
-    try:
-        value = float(os.environ.get("YEONE_OCR_CHATGPT_CLI_TIMEOUT", "") or 300)
-    except ValueError:
-        value = 300.0
-    return min(max(value, 30.0), 1800.0)
+    from .claude_subscription import env_timeout
+    return env_timeout("YEONE_OCR_CHATGPT_CLI_TIMEOUT")
 
 
 _newest: str | None = None             # the newest of several installed Codex CLIs, as the last status found it
