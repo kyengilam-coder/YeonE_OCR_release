@@ -1066,7 +1066,7 @@ class SectionEditorTk(unittest.TestCase):
         self.editor.after(180, lambda: self.root.tk.setvar(finished, True))
         self.root.wait_variable(finished)
         self.assertFalse(self.editor._split_initialized)
-        self.assertEqual(self.editor.panes.winfo_width(), 1)
+        self.assertFalse(self.editor.panes.winfo_viewable())
         with patch.object(self.editor._executor, "submit") as submit:
             self.editor._submit_render()
         submit.assert_not_called()
