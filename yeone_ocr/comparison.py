@@ -61,16 +61,7 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-
-
-def _digest(value):
-    return hashlib.sha256(_canonical(value)).hexdigest()
-
-
-def _text_sha(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+from .digests import canonical as _canonical, digest as _digest, text_sha as _text_sha  # noqa: E402
 
 
 def _ai_label(value, maximum=128):
@@ -297,6 +288,14 @@ def _read(path, *, paged=False):
             or type(value.get("version")) is not int or value["version"] != VERSION):
         raise ComparisonError("지원하지 않는 연어OCR 비교 프로젝트 형식입니다.")
     return value, hashlib.sha256(data).hexdigest()
+
+
+def _stat_key(path):
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return None
+    return (stat.st_size, stat.st_mtime_ns, stat.st_ino)
 
 
 def _file_sha256(path):
@@ -562,6 +561,7 @@ class ComparisonProject:
         self._lock = threading.RLock()
         self._revision = self._saved_revision = 0
         self._disk_sha256 = None  # legacy digest, or SQLite generation/stat token
+        self._disk_stat = None    # (size, mtime_ns, file id) of the JSON file this object last wrote
         # Recovery files this object wrote: path -> digest or generation token.
         # Known files need no full re-parse at every checkpoint.
         self._recovery_sha256 = {}
@@ -1569,8 +1569,11 @@ class ComparisonProject:
 
     def ai_proposals(self, number, include_decided=False):
         from .comparison_image_only import evidence_for as image_evidence, hold_reason as image_hold
+        self._check_page(number)
         with self._lock:
-            page = self.page(number)
+            # Read in place under the lock: nothing below changes the page, and every returned
+            # value is a deep copy, so the whole page is not copied first (it was, on every call).
+            page = self._pages.get(number, _blank(number))
             reviews = page.get("ai_reviews", [])
             latest, visual = self._ai_generations(page)
             current_fidelity = {review["id"]: _source_fidelity_view(page, review)
@@ -1747,6 +1750,8 @@ class ComparisonProject:
             if known is not None and digest != known:
                 raise ComparisonError("다른 창에서 프로젝트가 변경되었습니다. 다른 이름으로 저장하세요.")
             return
+        if known is not None and check_current and self._disk_stat is not None and _stat_key(target) == self._disk_stat:
+            return              # the very file this object wrote (a replace by anyone else gives a new file id)
         if known is not None and _file_sha256(target) == known:
             return
         previous, digest = _read(target)
@@ -1792,6 +1797,7 @@ class ComparisonProject:
             _atomic_write(target, content, protected=[self.source_path], before_replace=verify)
             self.project_path = target
             self._disk_sha256 = hashlib.sha256(content).hexdigest()
+            self._disk_stat = _stat_key(target)
             self._saved_revision = self._revision
             return target
 
@@ -1900,6 +1906,33 @@ def _effective_device(run):
     return {"CPUExecutionProvider": "cpu", "CUDAExecutionProvider": "cuda"}.get(provider)
 
 
+def _check_request(profile, direction, dpi, timeout):
+    """The reading conditions run_page and run_pages accept (same messages as before)."""
+    if profile not in PROFILES or direction not in ("horizontal", "vertical"):
+        raise ComparisonError("문서 종류 또는 읽기 방향을 확인하세요.")
+    if type(dpi) is not int or not 72 <= dpi <= 600:
+        raise ComparisonError("렌더링 DPI는 72~600이어야 합니다.")
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ComparisonError("엔진 제한 시간은 양수여야 합니다.")
+
+
+def _recognition_policy(engine, profile, direction):
+    """(module, constant, whether glyph font fingerprints join the request) of an engine's recognition
+    policy for this kind of page, or None. Part of every stored request: a change re-reads cached runs."""
+    chinese = profile in ("traditional", "simplified")
+    if engine == "easyocr":
+        if direction == "vertical":
+            return "ab_ocr.easyocr_worker", "VERTICAL_RECOGNITION_POLICY", profile == "traditional"
+        return ("ab_ocr.easyocr_worker", "HORIZONTAL_RECOGNITION_POLICY", True) if chinese else None
+    if engine == "rapidocr" and chinese:
+        return "ab_ocr.rapidocr_worker", "RECOGNITION_POLICY", True
+    if engine == "tesseract" and chinese:
+        return "ab_ocr.tesseract_glyph", "RECOGNITION_POLICY", True
+    if engine == "ppocrv6" and profile == "traditional" and direction == "horizontal":
+        return "ab_ocr.ppocrv6_worker", "HORIZONTAL_RECOGNITION_POLICY", True
+    return None
+
+
 def run_page(project, number, profile="traditional", direction="horizontal", dpi=300,
              should_stop=None, on_result=None, timeout=300.0, engine_root=None, *, force=False,
               engines=None, primary_engine=None, recognizer=None, device=None, parallel=1, input_enhancement=None,
@@ -1911,12 +1944,7 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
     Vertical comparison remains experimental; existing YeonE vertical OCR remains
     independently available, and no external AI is called from this function.
     """
-    if profile not in PROFILES or direction not in ("horizontal", "vertical"):
-        raise ComparisonError("문서 종류 또는 읽기 방향을 확인하세요.")
-    if type(dpi) is not int or not 72 <= dpi <= 600:
-        raise ComparisonError("렌더링 DPI는 72~600이어야 합니다.")
-    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
-        raise ComparisonError("엔진 제한 시간은 양수여야 합니다.")
+    _check_request(profile, direction, dpi, timeout)
     if device not in (None, "cpu", "cuda"):
         raise ComparisonError("판독 장치는 cpu 또는 cuda로 명시하세요.")
     if engines is None:
@@ -1978,32 +2006,14 @@ def run_page(project, number, profile="traditional", direction="horizontal", dpi
         engine_request["engine_root"] = str(resolved_root)
         if engine in VERTICAL_RTL_ENGINES and direction == "vertical":
             engine_request["reading_order_policy"] = VERTICAL_RTL_POLICY
-            if engine == "easyocr":
-                from ab_ocr.easyocr_worker import VERTICAL_RECOGNITION_POLICY
-                engine_request["recognition_policy"] = VERTICAL_RECOGNITION_POLICY
-                if profile == "traditional":
-                    from ab_ocr.glyph_verifier import font_sources
-                    engine_request["glyph_font_sources"] = font_sources()
-        if engine == "easyocr" and direction == "horizontal" and profile in ("traditional", "simplified"):
-            from ab_ocr.easyocr_worker import HORIZONTAL_RECOGNITION_POLICY
-            from ab_ocr.glyph_verifier import font_sources
-            engine_request["recognition_policy"] = HORIZONTAL_RECOGNITION_POLICY
-            engine_request["glyph_font_sources"] = font_sources()
-        if engine == "rapidocr" and profile in ("traditional", "simplified"):
-            from ab_ocr.rapidocr_worker import RECOGNITION_POLICY
-            from ab_ocr.glyph_verifier import font_sources
-            engine_request["recognition_policy"] = RECOGNITION_POLICY
-            engine_request["glyph_font_sources"] = font_sources()
-        if engine == "tesseract" and profile in ("traditional", "simplified"):
-            from ab_ocr.tesseract_glyph import RECOGNITION_POLICY
-            from ab_ocr.glyph_verifier import font_sources
-            engine_request["recognition_policy"] = RECOGNITION_POLICY
-            engine_request["glyph_font_sources"] = font_sources()
-        if engine == "ppocrv6" and profile == "traditional" and direction == "horizontal":
-            from ab_ocr.ppocrv6_worker import HORIZONTAL_RECOGNITION_POLICY
-            from ab_ocr.glyph_verifier import font_sources
-            engine_request["recognition_policy"] = HORIZONTAL_RECOGNITION_POLICY
-            engine_request["glyph_font_sources"] = font_sources()
+        policy = _recognition_policy(engine, profile, direction)
+        if policy is not None:
+            import importlib
+            module, name, glyph_fonts = policy
+            engine_request["recognition_policy"] = getattr(importlib.import_module(module), name)
+            if glyph_fonts:
+                from ab_ocr.glyph_verifier import font_sources
+                engine_request["glyph_font_sources"] = font_sources()
         from ab_ocr.local_engines import VERIFYING_ENGINES, fast_horizontal_enabled, line_verification_enabled
         if fast_horizontal_enabled(engine, direction):
             engine_request["recognition_policy"] = "ppocrv5-native-horizontal-lines-v1"
@@ -2128,12 +2138,7 @@ def run_pages(project, numbers, profile="traditional", direction="horizontal", d
     pages = tuple(numbers)
     if (not pages or any(type(n) is not int for n in pages) or len(pages) != len(set(pages))):
         raise ComparisonError("판독할 쪽을 중복 없이 선택하세요.")
-    if profile not in PROFILES or direction not in ("horizontal", "vertical"):
-        raise ComparisonError("문서 종류 또는 읽기 방향을 확인하세요.")
-    if type(dpi) is not int or not 72 <= dpi <= 600:
-        raise ComparisonError("렌더링 DPI는 72~600이어야 합니다.")
-    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
-        raise ComparisonError("엔진 제한 시간은 양수여야 합니다.")
+    _check_request(profile, direction, dpi, timeout)
     if engines is not None and not isinstance(engines, (tuple, list)):
         raise ComparisonError("판독할 로컬 엔진 목록을 명시하세요.")
     selected = tuple(LEGACY_ENGINES if engines is None else engines)

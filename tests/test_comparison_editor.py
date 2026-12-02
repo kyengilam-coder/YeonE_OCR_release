@@ -234,7 +234,7 @@ class HostedComparisonEditor(unittest.TestCase):
         threads = []
         selected = self.folder / "local-engines"
         self.editor.engine_root = selected
-        def doctor(*, engine, engine_root, should_stop):
+        def doctor(*, engine, engine_root, should_stop, reuse=False):
             threads.append(threading.get_ident())
             self.assertEqual(engine_root, selected)
             return {"engine": engine, "available": True, "languages": ["chi_tra"], "message": "verified"}

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import math
 import unicodedata
 from pathlib import Path
@@ -30,12 +29,7 @@ def _sha(path):
     return digest.hexdigest()
 
 
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
-def _text_sha(text):
-    return hashlib.sha256(text.encode()).hexdigest()
+from .digests import digest as _digest, text_sha as _text_sha  # noqa: E402
 
 
 def _hex(value):

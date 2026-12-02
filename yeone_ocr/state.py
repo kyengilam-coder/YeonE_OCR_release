@@ -130,7 +130,20 @@ def write_atomic_with(path: Path, writer) -> None:
 
 
 def write_atomic(path: Path, data: str | bytes) -> None:
-    write_atomic_with(path, (lambda t: t.write_bytes(data)) if isinstance(data, bytes) else (lambda t: t.write_text(data, encoding="utf-8")))
+    """Small records and state files: the new bytes reach the disk before the name moves to them, so a
+    power cut leaves either the old or the new file, never an empty one."""
+    binary = isinstance(data, bytes)
+
+    def write(target):
+        # Text keeps the platform's line endings exactly as Path.write_text wrote them before.
+        with (open(target, "wb") if binary else open(target, "w", encoding="utf-8")) as stream:
+            stream.write(data)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass                                   # file systems without fsync still get the atomic rename
+    write_atomic_with(path, write)
 
 
 def free_name(path: Path) -> Path:

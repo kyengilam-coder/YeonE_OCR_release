@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, call, patch
 from types import SimpleNamespace
@@ -214,3 +215,30 @@ class PageImageReuse(unittest.TestCase):
         with patch("os.unlink", locked):
             with ocr.render_page(self.rgb, 1, 300) as image:
                 self.assertEqual(image.size, (60, 40))
+
+
+class InspectReuse(unittest.TestCase):
+    def test_selection_reuses_a_recent_check_of_an_unchanged_install_and_explicit_checks_never_do(self):
+        calls = []
+        def uncached(engine, *, should_stop=None, engine_root=None):
+            calls.append(engine)
+            return {"available": True, "engine": engine, "languages": ["chi_tra"]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(local_engines, "_inspect_engine_uncached", uncached):
+            manifest = Path(folder) / "tools" / "rapidocr" / "installation.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("{}", encoding="utf-8")
+            local_engines._INSPECT_CACHE.clear()
+            for _ in range(3):
+                result = local_engines.inspect_engine("rapidocr", engine_root=folder, reuse=True)
+            result["languages"].append("caller change")                  # callers get their own copy
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(local_engines.inspect_engine("rapidocr", engine_root=folder, reuse=True)["languages"], ["chi_tra"])
+            local_engines.inspect_engine("rapidocr", engine_root=folder)  # explicit check: always fresh
+            self.assertEqual(len(calls), 2)
+            manifest.write_text('{"changed": true}', encoding="utf-8")   # a changed manifest is seen at once
+            local_engines.inspect_engine("rapidocr", engine_root=folder, reuse=True)
+            self.assertEqual(len(calls), 3)
+            with patch.object(local_engines.time, "monotonic", return_value=time.monotonic() + 60):
+                local_engines.inspect_engine("rapidocr", engine_root=folder, reuse=True)   # older than the window
+            self.assertEqual(len(calls), 4)
+            local_engines._INSPECT_CACHE.clear()

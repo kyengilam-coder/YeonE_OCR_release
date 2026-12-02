@@ -1275,3 +1275,15 @@ def test_recording_an_existing_status_does_not_rewrite_the_state_file(tmp_path):
         work.set_status(1, "판독 확인 필요")
         save.assert_called_once()
     assert work.state_path.stat().st_mtime_ns == stamp
+
+
+def test_small_files_are_flushed_to_disk_before_they_replace_the_old_file(tmp_path):
+    from yeone_ocr.state import write_atomic
+    synced = []
+    real = os.fsync
+    with patch("os.fsync", side_effect=lambda fd: (synced.append(fd), real(fd))):
+        write_atomic(tmp_path / "p001.json", "{\"text\": \"天地\"}")
+        write_atomic(tmp_path / "raw.bin", b"\x00\x01")
+    assert len(synced) == 2
+    assert (tmp_path / "p001.json").read_text(encoding="utf-8") == "{\"text\": \"天地\"}"
+    assert (tmp_path / "raw.bin").read_bytes() == b"\x00\x01"

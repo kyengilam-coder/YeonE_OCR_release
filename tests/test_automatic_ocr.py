@@ -240,3 +240,46 @@ def test_peek_reads_the_page_without_copying_and_text_matches(project):
     with project.peek(1) as stored, patch.object(copy, "deepcopy", side_effect=AssertionError("copied")):
         assert stored["baseline_run_id"]
         assert project.text(1) == "天地玄黃宇宙洪荒"
+
+
+def test_a_save_skips_rehashing_its_own_file_but_still_notices_another_writer(project, tmp_path):
+    from yeone_ocr import comparison
+    path = tmp_path / "book.yeone-compare.json"
+    execute(project, {"rapidocr": "天地玄黃", "ppocrv6": "天地玄黃"})
+    project.save(path)
+    with patch.object(comparison, "_file_sha256", side_effect=AssertionError("re-hashed its own file")):
+        project.save(path)
+    other = ComparisonProject.load(path)                    # another window changes and saves the project
+    other.choose_baseline(1, "ppocrv6")
+    other.save(path)
+    with pytest.raises(ComparisonError):
+        project.save(path)
+
+
+def test_recognition_policies_in_engine_requests_stay_exactly_as_recorded():
+    """Every stored run's request carries these values; any change would re-read every cached page."""
+    import importlib
+    from ab_ocr.engine_registry import ENGINES
+    from yeone_ocr.comparison import PROFILES, _recognition_policy
+    expected = {(engine, profile, direction): (policy, fonts) for engine, profile, direction, policy, fonts in (
+        ('easyocr', 'mixed', 'vertical', 'easyocr-vertical-dual-chinese-local-glyph-v3', False),
+        ('easyocr', 'simplified', 'horizontal', 'easyocr-horizontal-font-layout-verified-v1', True),
+        ('easyocr', 'simplified', 'vertical', 'easyocr-vertical-dual-chinese-local-glyph-v3', False),
+        ('easyocr', 'traditional', 'horizontal', 'easyocr-horizontal-font-layout-verified-v1', True),
+        ('easyocr', 'traditional', 'vertical', 'easyocr-vertical-dual-chinese-local-glyph-v3', True),
+        ('ppocrv6', 'traditional', 'horizontal', 'ppocrv6-traditional-original-crop-verified-v2', True),
+        ('rapidocr', 'simplified', 'horizontal', 'ppocrv5-local-glyph-verified-v1', True),
+        ('rapidocr', 'simplified', 'vertical', 'ppocrv5-local-glyph-verified-v1', True),
+        ('rapidocr', 'traditional', 'horizontal', 'ppocrv5-local-glyph-verified-v1', True),
+        ('rapidocr', 'traditional', 'vertical', 'ppocrv5-local-glyph-verified-v1', True),
+        ('tesseract', 'simplified', 'horizontal', 'tesseract-chinese-line-glyph-verified-v1', True),
+        ('tesseract', 'simplified', 'vertical', 'tesseract-chinese-line-glyph-verified-v1', True),
+        ('tesseract', 'traditional', 'horizontal', 'tesseract-chinese-line-glyph-verified-v1', True),
+        ('tesseract', 'traditional', 'vertical', 'tesseract-chinese-line-glyph-verified-v1', True),
+    )}
+    for engine in ENGINES:
+        for profile in PROFILES:
+            for direction in ("horizontal", "vertical"):
+                found = _recognition_policy(engine, profile, direction)
+                found = None if found is None else (getattr(importlib.import_module(found[0]), found[1]), found[2])
+                assert found == expected.get((engine, profile, direction)), (engine, profile, direction)

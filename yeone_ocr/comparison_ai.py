@@ -37,13 +37,7 @@ class AIReviewCancelled(AIReviewError):
     pass
 
 
-def _hash(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-                                    separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
-
-
-def _text_hash(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+from .digests import digest as _hash, text_sha as _text_hash  # noqa: E402
 
 
 def _cancel(should_stop):
@@ -829,8 +823,9 @@ def prepare_plan(project, pages, policy=None, *, settings, suggestion_ids=None, 
                             hinted_targets += 1
                     _attach_refinement_images(target, scope, image, policy)
                     if phase == "visual" and policy.detail_tile:
-                        _attach_detail_tiles(target, image, policy,
-                                             vertical=project.page(scope["page_number"]).get("direction") == "vertical")
+                        with project.peek(scope["page_number"]) as stored:
+                            vertical = stored.get("direction") == "vertical"
+                        _attach_detail_tiles(target, image, policy, vertical=vertical)
                     target["context_before"] = scope["snapshot_text"][max(0, target["start"] - policy.context_chars):target["start"]]
                     target["context_after"] = scope["snapshot_text"][target["end"]:target["end"] + policy.context_chars]
                     target_count += 1
@@ -875,9 +870,10 @@ def prepare_plan(project, pages, policy=None, *, settings, suggestion_ids=None, 
                          "response_contract": RESPONSE_CONTRACT,
                          "batch_id": batch_id, "targets": [copy.deepcopy(t) for t, _ in group],
                          "images": list(images.values())}
-                latest = next((r for r in reversed(project.page(scope["page_number"]).get("ai_reviews", []))
-                               if r.get("request", {}).get("scope_fingerprint") == fingerprint
-                               and r.get("request", {}).get("batch_id") == batch_id), None)
+                with project.peek(scope["page_number"]) as stored:     # copy the one matching review, not the page
+                    latest = copy.deepcopy(next((r for r in reversed(stored.get("ai_reviews", []))
+                                                 if r.get("request", {}).get("scope_fingerprint") == fingerprint
+                                                 and r.get("request", {}).get("batch_id") == batch_id), None))
                 completed = latest is not None and latest.get("status") == "completed"
                 if not completed and latest is None and policy.selective and phase == "visual":
                     # New unresolved targets elsewhere must not invalidate an
@@ -885,17 +881,18 @@ def prepare_plan(project, pages, policy=None, *, settings, suggestion_ids=None, 
                     # only scheduling IDs may differ, never evidence or settings.
                     def request_content(value):
                         return {k: v for k, v in value.items() if k not in ('scope_fingerprint', 'batch_id')}
-                    for previous in reversed(project.page(scope['page_number']).get('ai_reviews', [])):
-                        metadata = previous.get('metadata', {})
-                        previous_settings = dict(metadata.get('settings', {}))
-                        previous_settings.pop('max_calls', None)
-                        previous_settings.pop('max_total_output_tokens', None)
-                        if (metadata.get('prompt_version') == PROMPT_VERSION
-                                and previous_settings == fingerprint_settings
-                                and previous.get('policy') == asdict(policy)
-                                and request_content(previous.get('request', {})) == request_content(batch)):
-                            completed = previous.get('status') == 'completed'
-                            break
+                    with project.peek(scope['page_number']) as stored:   # read-only comparison in place
+                        for previous in reversed(stored.get('ai_reviews', [])):
+                            metadata = previous.get('metadata', {})
+                            previous_settings = dict(metadata.get('settings', {}))
+                            previous_settings.pop('max_calls', None)
+                            previous_settings.pop('max_total_output_tokens', None)
+                            if (metadata.get('prompt_version') == PROMPT_VERSION
+                                    and previous_settings == fingerprint_settings
+                                    and previous.get('policy') == asdict(policy)
+                                    and request_content(previous.get('request', {})) == request_content(batch)):
+                                completed = previous.get('status') == 'completed'
+                                break
                 if phase == "editorial" and completed:
                     current_basis = sorted(p["id"] for p in _visual_proposals(project, scope["page_number"], fingerprint, batch, policy))
                     old_basis = sorted(latest.get("metadata", {}).get("provisional_visual_proposal_ids", []))
@@ -1560,9 +1557,20 @@ def _assert_scope(project, plan):
     if plan._integrity != _integrity(plan.settings, plan.policy, plan.pages, plan.fingerprint, plan.batches, plan.summary, plan._scope):
         raise AIReviewError("승인한 검증 계획이 변경됐습니다. 범위를 다시 확인하세요.")
     project.validate_source()
+    # Every change to a page goes through ComparisonProject._page, which bumps its version: pages whose
+    # versions are those of the last successful comparison need no rebuilt scope (checked 4 times per call).
+    versions = getattr(project, "_page_versions", None)
+    stamp = tuple(versions.get(scope["page_number"], 0) for scope in plan._scope["pages"]) \
+        if isinstance(versions, dict) else None
+    verified = getattr(plan, "_verified", None)           # (weak reference to the project, versions)
+    if stamp is not None and verified is not None and verified[0]() is project and verified[1] == stamp:
+        return
     if any(_current_scope(project, scope, plan.policy) != scope
            for scope in plan._scope["pages"]):
         raise AIReviewError("원문·교정문·판독 범위가 변경됐습니다. 전송 계획을 다시 확인하세요.")
+    if stamp is not None:
+        import weakref
+        object.__setattr__(plan, "_verified", (weakref.ref(project), stamp))   # not a plan field: never saved
 
 
 class ApiTransport:

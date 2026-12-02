@@ -220,7 +220,7 @@ def test_cuda_engines_join_automatic_selection_only_when_installed_with_cuda(tmp
     devices = {"surya": "cpu", "glmocr": "cuda", "paddle_server": "cuda"}
     broken = set()
 
-    def doctor(*, engine, engine_root=None, should_stop=None):
+    def doctor(*, engine, engine_root=None, should_stop=None, reuse=False):
         if engine in auto.PREFERENCE or engine in broken:
             return {"available": False, "message": "not installed"}
         return {"available": True, "engine": engine, "languages": ["chi_tra", "kor+chi_tra"],

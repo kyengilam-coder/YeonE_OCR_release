@@ -942,8 +942,9 @@ def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vot
 def _current_baseline(project, number, args, outcome, log):
     from .comparison import ComparisonError, _run_complete, _run_profile
 
-    page = project.page(number)
-    selected = next((run for run in page['runs'] if run['id'] == page['baseline_run_id']), None)
+    with project.peek(number) as page:                      # copy the baseline run and a few flags, not the page
+        selected = copy.deepcopy(next((run for run in page['runs'] if run['id'] == page['baseline_run_id']), None))
+        page = {key: copy.deepcopy(page.get(key)) for key in ('corrected_text', 'edits', 'reviewed', 'baseline_choice')}
     successful = set(outcome.get('completed', [])) | set(outcome.get('skipped', []))
     expected = (args.local_profile, 'horizontal' if args.mode == 'horizontal_zh' else 'vertical')
     # A completed baseline anchoring manual work can remain when its engine is disabled.

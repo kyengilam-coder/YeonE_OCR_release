@@ -106,7 +106,7 @@ def _gpu_candidates(profile, direction, engine_root, should_stop, memory, reside
         if not (root / "tools" / engine / "installation.json").is_file():
             continue
         try:
-            info = ocr.doctor(engine=engine, engine_root=root, should_stop=should_stop)
+            info = ocr.doctor(engine=engine, engine_root=root, should_stop=should_stop, reuse=True)
         except ocr.OCRCancelled:
             raise
         except (ocr.OCRError, OSError, ValueError):
@@ -164,7 +164,7 @@ def available_engines(profile, direction, engine_root=None, should_stop=None, re
             continue
         root = engine_root_for(engine, engine_root)
         try:
-            info = ocr.doctor(engine=engine, engine_root=root, should_stop=should_stop)
+            info = ocr.doctor(engine=engine, engine_root=root, should_stop=should_stop, reuse=True)
         except ocr.OCRCancelled:
             raise
         except (ocr.OCRError, OSError, ValueError):
@@ -263,9 +263,10 @@ def run_automatic_page(project, number, profile="traditional", direction="horizo
         raise ComparisonError("렌더링 DPI와 엔진 제한 시간을 확인하세요.")
     project._check_page(number)
     project.validate_source()
-    previous = project.page(number)
-    preserve_baseline = bool(previous["reviewed"] or previous.get("baseline_choice") == "manual"
-                             or previous["corrected_text"] is not None or previous["edits"])
+    with project.peek(number) as previous:                  # flags only: no copy of the page
+        preserve_baseline = bool(previous["reviewed"] or previous.get("baseline_choice") == "manual"
+                                 or previous["corrected_text"] is not None or previous["edits"])
+        previous_baseline_run_id = previous.get("baseline_run_id")
     try:
         extra = {k: v for k, v in (("resident", resident), ("gpu", gpu_engines), ("exclude", tuple(exclude or ())),
                                   ("quick", quick)) if v}
@@ -291,13 +292,14 @@ def run_automatic_page(project, number, profile="traditional", direction="horizo
     if outcome["cancelled"] or (should_stop and should_stop()):
         outcome["cancelled"] = True
         return outcome
-    current = latest_runs(project.page(number))
+    with project.peek(number) as stored:
+        current = latest_runs(stored)                       # copies the latest runs, not the whole page
     successful = set(outcome["completed"]) | set(outcome["skipped"])
     runs = [current[engine] for engine in engines if engine in successful and engine in current]
     selection = assess_readings(runs, profile)
     selection.update(profile=profile, direction=direction, unavailable=excluded,
                      preserve_baseline=preserve_baseline, memory=memory_status(),
-                     preserved_baseline_run_id=previous.get("baseline_run_id") if preserve_baseline else None)
+                     preserved_baseline_run_id=previous_baseline_run_id if preserve_baseline else None)
     outcome["selection"] = project.record_auto_selection(number, selection, reuse_unchanged=not outcome["completed"])
     if selection["selected_engine"] is None:
         outcome["errors"]["automatic"] = "자동 선택에 사용할 텍스트를 인식하지 못했습니다. 원본을 확인하세요."

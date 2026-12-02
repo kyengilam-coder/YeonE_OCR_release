@@ -201,11 +201,13 @@ def _tesseract_key(executable: Path, directory: Path | None):
             data.st_mtime_ns if data else None, os.environ.get("TESSDATA_PREFIX", ""))
 
 
-def doctor(*, engine="tesseract", executable=None, tessdata_dir=None, should_stop=None, engine_root=None) -> dict:
+def doctor(*, engine="tesseract", executable=None, tessdata_dir=None, should_stop=None, engine_root=None,
+           reuse=False) -> dict:
+    """``reuse``: the per-page engine selection may reuse a recent check of an unchanged installation."""
     if engine != "tesseract":
         from .local_engines import inspect_engine
         _cancelled(should_stop)
-        return inspect_engine(engine, should_stop=should_stop, engine_root=engine_root)
+        return inspect_engine(engine, should_stop=should_stop, engine_root=engine_root, reuse=reuse)
     try:
         _cancelled(should_stop)
         engine = find_tesseract(executable, engine_root=engine_root)
