@@ -56,6 +56,12 @@ def export_menu(app, button):
     menu.add_cascade(label='다른 OCR 작업 폴더에서 내보내기', menu=other)
     menu.add_separator()
     menu.add_command(label='자동 정리 HWPX 만들기', command=lambda: make_auto_hwpx(app))
+    if Path(app.pdf()).suffix.lower() == '.pdf':
+        menu.add_separator()
+        precise = tk.Menu(menu, tearoff=False)
+        precise.add_command(label='원본 배치 HWPX', command=lambda: export_records(app, folder=current, precise=True))
+        precise.add_command(label='문자 PDF', command=lambda: export_records(app, pdf_only=True, folder=current, precise=True))
+        menu.add_cascade(label='정밀 재인식한 후 별도 내보내기', menu=precise, state=state)
     _show(app, menu, button)
 
 
@@ -187,7 +193,7 @@ def _gemini_import(app, *, clipboard=False):
     messagebox.showinfo(APP_NAME, info, parent=app)
 
 
-def export_records(app, pdf_only=False, folder=None):
+def export_records(app, pdf_only=False, folder=None, *, precise=False):
     """Format selected readings using the same options as the main HWPX action."""
     from .gui import APP_NAME, App, template_ok, preset_ok
     if app.running or not app._need_pdf() or not App._result_editors_ready(app, app.pdf()):
@@ -206,12 +212,15 @@ def export_records(app, pdf_only=False, folder=None):
         messagebox.showerror(APP_NAME, '선택한 폴더에서 원본 정보와 OCR 기록을 찾을 수 없습니다.', parent=app)
         return
     out_dir = public_root(folder) / 'out'
+    precision_option = ['--mixed-line-recheck'] if precise else []
     if pdf_only:
         out = next_document_path(out_dir, app.pdf(), '.pdf')
-        app.start(['textlayer', app.pdf(), '--work', str(folder), '--out', str(out)] + app._pages(),
-                  '기존 OCR로 문자 PDF 만들기', open_after=out)
+        app.start(['textlayer', app.pdf(), '--work', str(folder), '--out', str(out)] + app._pages() + precision_option,
+                  '정밀 재인식 문자 PDF 만들기' if precise else '기존 OCR로 문자 PDF 만들기', open_after=out)
         return
     app._env_need_key = False
-    if app._prepare_env() and template_ok(app) and preset_ok(app):
+    if app._prepare_env() and (precise or (template_ok(app) and preset_ok(app))):
+        options = ['--layout', 'source'] + precision_option if precise else app._build_opts()
         app.start(['build', app.pdf(), '--work', str(folder), '--reuse-records', '--no-context-model']
-                  + app._pages() + app._build_opts(), '기존 OCR로 HWPX 만들기', open_after=out_dir)
+                  + app._pages() + options, '정밀 재인식 HWPX 만들기' if precise else '기존 OCR로 HWPX 만들기',
+                  open_after=out_dir)

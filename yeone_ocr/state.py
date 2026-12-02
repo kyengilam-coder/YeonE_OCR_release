@@ -417,6 +417,24 @@ class Work:
     def save_state(self, st: dict) -> None:
         write_atomic(self.state_path, json.dumps(st, ensure_ascii=False, indent=1))
 
+    def record_document_build(self, pages, *, layout, outputs, template="", preset="", review=None) -> None:
+        """Commit verified HWPX output names and page statuses together."""
+        with self._lock:
+            state = self.load_state()
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            state["last_build"] = {
+                "at": stamp, "layout": layout, "template": template, "preset": preset,
+                "outputs": [path.name if path.parent.resolve() == self.out_dir.resolve()
+                            else str(path.resolve()) for path in outputs],
+                "review": review or {},
+            }
+            for number in pages:
+                page = state["pages"].setdefault(str(number), {"statuses": [], "notes": []})
+                statuses = [status for status in page["statuses"] if status != "미처리"]
+                page["statuses"] = list(dict.fromkeys([*statuses, "문서 반영 완료", "파일 구조 검사 완료"]))
+                page["updated"] = stamp
+            self.save_state(state)
+
     def set_status(self, page: int, status: str, note: str | None = None, remove: list[str] | None = None) -> None:
         if status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}. 가능: {STATUSES}")

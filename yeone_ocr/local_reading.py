@@ -11,7 +11,8 @@ import math
 import re
 
 
-def corrected_output_records(records, source, *, protected_pages=None, comparison_runs=None):
+def corrected_output_records(records, source, *, protected_pages=None, comparison_runs=None,
+                             include_automatic=True, should_stop=None):
     """Overlay current comparison edits on a transient output view only."""
     import copy
     from pathlib import Path
@@ -19,8 +20,10 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
     from .punctuation_review import annotate_cosmetic_commas
     from .ai_priority import cached_priority
     from .ocr_disagreement import narrow_saved_grades
+    from ab_ocr.ocr import _cancelled
     projects={};output=[];ai_inventory={}
     for record in records:
+        _cancelled(should_stop)
         reference=(record.get('local_first') or {}).get('project_path')
         if not reference:
             output.append(record);continue
@@ -34,18 +37,20 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
             protected_pages.add(number)
         if comparison_runs is not None and record.get('image_frame') == 'full-page':
             comparison_runs[number] = page['runs']
-        recovered=_cached_catalog_output(record,page,Path(reference))
+        recovered=_cached_catalog_output(record,page,Path(reference)) if include_automatic else None
         if recovered is not None:
             output.append(recovered);continue
         if page.get('corrected_text') is None:
-            preferred=cached_priority(narrow_saved_grades(record,page),page,Path(reference),ai_inventory)
-            output.append(annotate_cosmetic_commas(preferred,page));continue
+            if include_automatic:
+                record=cached_priority(narrow_saved_grades(record,page),page,Path(reference),ai_inventory)
+                record=annotate_cosmetic_commas(record,page)
+            output.append(record);continue
         baseline=next((r for r in page['runs'] if r['id']==page['baseline_run_id']),None)
         if baseline is None or project.source_sha256!=record['local_first'].get('source_sha256'):
             raise ComparisonError('교정 프로젝트와 판독 기록의 원본·기준 판독을 확인하세요.')
         reading=reading_from_run(baseline['raw'],number,'horizontal' if record.get('mode')=='horizontal_zh' else 'vertical',text=page['corrected_text'])
         current=copy.deepcopy(record);current['merged']['regions']=reading.model_dump()['regions']
-        output.append(annotate_cosmetic_commas(current,page))
+        output.append(annotate_cosmetic_commas(current,page) if include_automatic else current)
     return output
 
 

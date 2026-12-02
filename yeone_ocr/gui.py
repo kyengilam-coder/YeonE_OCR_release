@@ -30,7 +30,7 @@ CONFIG_PATH = Path.home() / ".yeone_ocr" / "config.json"
 PACKAGES = [("pymupdf", "pymupdf"), ("PIL", "pillow"), ("numpy", "numpy"), ("cv2", "opencv-python-headless"),
             ("pydantic", "pydantic"), ("google.genai", "google-genai"), ("openai", "openai"), ("anthropic", "anthropic"), ("hwpx", "python-hwpx"), ("docx", "python-docx"), ("opencc", "opencc-python-reimplemented"), ("hanja", "hanja")]
 DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini", "model": "gemini-3.1-pro-preview",
-            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "auto", "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
+            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "source", "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
             "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, "collate_vertical": False,
             "chunk_lines": 8, "media_res": "high", "mode": "auto", "image_mode": "auto", "advanced_open": False, "details_open": False, "auto_update": True,
             "normalize_traditional": True, "normalize_yun": True, "normalize_punctuation": True, "normalize_korean_forms": True, "punctuation_rules": "", "hanja_rules": "",
@@ -108,7 +108,7 @@ def upgrade_config(cfg: dict, raw: dict | None = None) -> dict:
     load_config 는 저장할 때(write_config)도 불리므로 몇 번 돌아도 같아야 한다."""
     raw = cfg if raw is None else raw
     if raw and "layout" not in raw:
-        cfg["layout"] = "page"  # Older saved profiles inherited the page-oriented default.
+        cfg["layout"] = DEFAULTS["layout"]
     if "preset" not in raw:                                   # 0.7.x 의 structure → 짜임 규칙(preset). 내용별로 쓰던 사람은 本草 조문 그대로(약재명 짜임을 잃지 않게)
         legacy = str(raw.get("structure", "auto"))
         used_flow = raw.get("layout") == "flow" or bool(str(raw.get("template") or "").strip()) or legacy == "bencao"   # 지금은 원본 쪽대로여도 양식을 골랐거나 '本草 규칙 늘'을 골랐으면 내용별을 쓴 사람
@@ -6772,13 +6772,18 @@ class App(ResultNavigation, tk.Tk):
     def _build_opts(self) -> list[str]:
         from .hwpx_output_rules import cli_flags
         o = []
-        if self.v_docx.get() and (getattr(self, "v_layout", None) is None or self.layout_key() != "source"):
+        layout = self.layout_key() if getattr(self, "v_layout", None) is not None else None
+        if layout == "source" and (Path(self.pdf()).suffix.lower() != ".pdf"
+                                   or vars(self).get("_active_input") == 2
+                                   or self.mode_key() == "vertical"):
+            layout = "page"
+        if self.v_docx.get() and layout != "source":
             o.append("--docx")
         if App._companion_pdf(self):
             o.append("--textlayer-pdf")
-        if getattr(self, "v_layout", None) is not None:
-            o += ["--layout", self.layout_key()]                         # 늘 넘긴다(명령 쪽 기본값이 바뀌어도 창의 선택 그대로)
-            if self.layout_key() == "flow":
+        if layout is not None:
+            o += ["--layout", layout]
+            if layout == "flow":
                 o += ["--preset", App.preset_ref(self)]
                 tpl = (self.v_template.get() if getattr(self, "v_template", None) is not None else "").strip()
                 if tpl:

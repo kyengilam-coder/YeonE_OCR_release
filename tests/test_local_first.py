@@ -1066,6 +1066,33 @@ class LocalFirstTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.record(2)["local_first"]["review"]["status"], "pending")
 
+    def test_failed_review_checkpoint_releases_call_budget_for_next_page(self):
+        import pymupdf
+        from yeone_ocr import local_first
+
+        self.source = self.root / "review-checkpoint.pdf"
+        with pymupdf.open() as document:
+            document.new_page(width=96, height=48)
+            document.new_page(width=96, height=48)
+            document.save(self.source)
+        self.confidence = 20
+        save_record = local_first._save_record
+
+        def save(project, number, args, work, started, review, **kwargs):
+            if number == 1 and review["status"] == "reviewing":
+                raise OSError("synthetic review checkpoint failure")
+            return save_record(project, number, args, work, started, review, **kwargs)
+
+        with patch.object(local_first, "_save_record", side_effect=save):
+            self.assertEqual(command(self.args("--local-ai-max-calls", "1")), 3)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.record(1)["local_first"]["review"]["status"], "local-complete")
+        self.assertEqual(self.record(2)["local_first"]["review"]["status"], "reviewed")
+        work = Work(str(self.source), str(self.work), initialize=False)
+        summary = work.load_state()["local_first_last_run"]
+        self.assertEqual(summary["calls"], 1)
+        self.assertEqual(summary["failed_pages"], [1])
+
     def test_multiframe_review_resume_and_changed_cap_never_repeat_paid_calls(self):
         import pymupdf
         self.source = self.root / "two-resume.pdf"

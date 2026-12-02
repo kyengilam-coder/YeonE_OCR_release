@@ -112,9 +112,9 @@ def test_new_default_does_not_change_older_saved_layout(tmp_path):
     from yeone_ocr import gui
     config = tmp_path / "config.json"
     with patch.object(gui, "CONFIG_PATH", config):
-        assert gui.load_config()["layout"] == "auto"
+        assert gui.load_config()["layout"] == "source"
         for data, expected in [({"layout": "page"}, "page"), ({"layout": "flow"}, "flow"),
-                               ({"reader": "mock"}, "page")]:
+                               ({"layout": "auto"}, "auto"), ({"reader": "mock"}, "source")]:
             config.write_text(json.dumps(data), encoding="utf-8")
             assert gui.load_config()["layout"] == expected
 

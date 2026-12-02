@@ -1825,36 +1825,54 @@ def _output_records(work, records, source, **review):
     from copy import deepcopy
     from .local_reading import corrected_output_records
 
-    records = deepcopy(corrected_output_records(records, source, **review))
+    records = corrected_output_records(records, source, **review)
     repair_path = work.dir / 'output_repairs.json'
     if repair_path.is_file():
         from .output_recovery import apply_repairs
         from ab_ocr.ocr import file_sha256
         manifest = json.loads(repair_path.read_text(encoding='utf-8-sig'))
-        records = apply_repairs(records, manifest, file_sha256(source))
-    return records
+        return apply_repairs(records, manifest, file_sha256(source))
+    return deepcopy(records)
+
+
+def _refine_output_records(work, doc, records, args, protected_pages, *, reread):
+    from .mixed_line_recheck import refine_records
+
+    return refine_records(records, doc, work, engine_root=getattr(args, "local_engine_root", None),
+                          should_stop=CANCEL.is_set, protected_pages=protected_pages, log=log, reread=reread)
 
 
 def _build_source_output(work, doc, records, args, stem, companion, already_reviewed):
     from copy import copy
     from tempfile import TemporaryDirectory
+    from xml.etree.ElementTree import ParseError
+    from zipfile import BadZipFile
     from ab_ocr.ocr import OCRCancelled
+    from hwpx.opc.package import HwpxPackageError
     from .output_names import next_document_path
     from .source_layout_hwpx import write_source_hwpx
-    from .state import write_atomic_with
-    from .textlayer import TextlayerVerificationError
     import shutil
 
     target = work.out_dir / f"{stem or args.out or next_document_path(work.out_dir, args.pdf, '.hwpx').stem}.hwpx"
     try:
+        if companion is not None and companion.is_file() and companion.samefile(args.pdf):
+            log("오류: 문자 PDF 저장 경로가 원본과 같습니다. 새 파일 이름을 지정하십시오.")
+            return False
+        protected = set()
+        precise = getattr(args, "mixed_line_recheck", False)
         if not already_reviewed:
-            records = _output_records(work, records, args.pdf)
+            review = {"protected_pages": protected} if precise else {}
+            records = _output_records(work, records, args.pdf, **review)
+        if not (precise and already_reviewed):
+            records = _refine_output_records(work, doc, records, args, protected, reread=precise)
         if any(record.get("mode") == "vertical" for record in records):
             raise ValueError("세로쓰기 판독은 원본 대조용 또는 편집용 HWPX로 출력하세요.")
+        target.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="source-layout-", dir=work.dir) as temporary:
             layer = Path(temporary) / "aligned.pdf"
             layer_args = copy(args)
             layer_args.textlayer_pdf = True
+            layer_args.mixed_line_recheck = False
             pages = [record["pdf_page"] for record in records]
             if make_textlayer(layer_args, work, pages, out=layer, report=False, output_records=records):
                 return False
@@ -1864,28 +1882,96 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
                                           step=lambda done, total: progress("build", done, total))
             if companion is not None:
                 write_atomic_with(companion, lambda temporary: shutil.copyfile(layer, temporary))
-        for number in pages:
-            work.set_status(number, "문서 반영 완료")
-            work.set_status(number, "파일 구조 검사 완료")
+        work.record_document_build(pages, layout="source", outputs=[target])
         log(f"원본 배치 HWPX {count}쪽: {target}")
         return True
     except OCRCancelled:
         return False
-    except (OSError, ValueError, KeyError, TypeError, TextlayerVerificationError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, BadZipFile, ParseError, HwpxPackageError) as exc:
         log(f"원본 배치 HWPX 생성 실패: {exc}")
         return False
+
+
+def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited, source_records,
+                      bookmark_policy, review_letters, note_evidence):
+    from tempfile import TemporaryDirectory
+
+    options = dict(min_mm=args.figure_min_mm, large_min_mm=args.figure_large_min_mm,
+                   highlight=not args.no_highlight, memos=getattr(args, "memo", "none") != "inline",
+                   preset=preset, simple=simple, edited=edited, source_pdf=args.pdf if edited else None,
+                   source_records=source_records, bookmark_policy=bookmark_policy, review_letters=review_letters)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the basename for the list reports the writer generates beside the HWPX.
+    with TemporaryDirectory(prefix=".hwpx-", dir=target.parent) as directory:
+        staged = Path(directory) / target.name
+        if template:
+            from .hwpx_template import build_hwpx_template
+
+            stats = build_hwpx_template(blocks, str(staged), template, **options)
+        else:
+            from .hwpx_builder import build_hwpx
+
+            stats = build_hwpx(blocks, str(staged), page_breaks=not args.no_page_breaks and not simple, **options)
+        issues = check_hwpx_file(str(staged), template_numbering=stats.get("template_numbering"))
+        if issues:
+            raise ValueError(" / ".join(f"{item['rule']}: {item.get('msg', '')}" for item in issues[:5]))
+        count = stats.get("validate_issues")
+        if isinstance(count, int) and count > 0:
+            raise ValueError(f"python-hwpx 검증 {count}건: " + " / ".join(stats.get("validate_messages") or [])[:300])
+        expected_images = sum(block.type == "image" for block in blocks)
+        if stats.get("images_in_file") != expected_images:
+            raise ValueError(f"그림 수 불일치 ({stats.get('images_in_file')}/{expected_images})")
+        if note_evidence is not None:
+            from .common_layout import verify_written_note_cues
+
+            verify_written_note_cues(staged, note_evidence)
+        write_atomic_with(target, staged.replace)
+        for key in ("list_review_html", "list_review_json"):
+            if stats.get(key):
+                report = Path(stats[key])
+                destination = target.with_name(report.name)
+                write_atomic_with(destination, report.replace)
+                stats[key] = str(destination)
+    return stats
+
+
+def _write_edited_reports(output, quality, normalization, options):
+    quality_path = output.with_name(f'{output.stem}_quality.json')
+    write_atomic(quality_path, json.dumps(quality, ensure_ascii=False, indent=2))
+    if quality['status'] == 'needs-review':
+        log(f"출력 검수 필요: 문자·출전 이상 {len(quality['findings'])}건 · 미확정 제안 {len(quality['unresolved_history'])}쪽 · {quality_path}")
+    if normalization is None:
+        return
+    from .normalization_report import render_normalization_report
+
+    report = output.with_name(f'{output.stem}_normalization.json')
+    write_atomic(report, json.dumps(normalization, ensure_ascii=False, indent=2))
+    html = report.with_suffix('.html')
+    write_atomic(html, render_normalization_report(normalization))
+    summary = normalization.get('summary', {})
+    complete = normalization.get('complete', True)
+    log((f"번체·문맥 교정: 변경 {summary.get('changes', 0)}건 · 확인 필요 {summary.get('review', 0)}건 · 보고 {html}"
+         + (' — 미확정 후보는 원문을 유지했습니다.' if not complete else ''))
+        if normalization.get('enabled') else '자동 교정: 모든 교정 항목을 꺼서 생략')
+    if (normalization.get('reader') or {}).get('disabled'):
+        unresolved = summary.get('context_unresolved', 0) + summary.get('yun_ambiguous', 0)
+        log(f"  문맥 교정 모델 끔(--no-context-model): 갈리는 후보 {unresolved}건은 원문을 유지했습니다 — 교정 보고 {html}")
+    elif not complete:
+        log('주의: 문맥으로 확정하지 못한 글자는 원문을 유지했습니다. '
+            + ('HWPX 본문의 빨간 글자를 확인하십시오.' if options.mark_pending else '검수 색상이 꺼져 있습니다.'))
 
 
 def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = False, *, document_stem: str | None = None,
                   note_evidence: list | None = None, source_pdf_out: Path | None = None) -> bool:
     """판독 기록들로 HWPX(+DOCX)를 만든다. interim=True 면 '<이름>_진행중.hwpx' 한 파일만 조용히 만든다(중간 저장)."""
-    from .hwpx_builder import build_hwpx
     from .hwpx_output_rules import HwpxOutputRules
     output_rules = HwpxOutputRules.from_args(args)
     if not output_rules.review_colors and not interim:
         args.no_highlight = True
     if not interim and (error := _check_document(args)):
         log(error + ' — 문서를 만들지 않았습니다(판독 기록은 그대로)'); return False
+    if not interim:
+        args._normalization_incomplete = False
     if not interim and getattr(args, "layout", None) == "source":
         return _build_source_output(work, doc, records, args, document_stem, source_pdf_out, note_evidence is not None)
     import copy
@@ -1894,8 +1980,23 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
         log(f'오류: 교정 기록을 적용하지 못했습니다: {exc} — 문서를 만들지 않았습니다.');return False
     bookmark_policy = 'legacy' if interim else getattr(args, 'hwpx_bookmarks', 'legacy')
-    edit_document=not interim and not getattr(args,'no_document_editing',False)
+    edit_document = not interim and not getattr(args, 'no_document_editing', False)
     auto_layout = not interim and getattr(args, 'layout', None) == 'auto'
+    layout = 'flow' if auto_layout else (getattr(args, 'layout', 'page') or 'page')
+    preset = None
+    if layout == 'flow' and not interim:
+        try:
+            preset = resolve_preset('basic' if auto_layout else preset_ref(args))
+        except PresetError as exc:
+            log(f"오류: {exc} — 문서를 만들지 않았습니다. 짜임 규칙을 다시 고르십시오.")
+            return False
+    template = getattr(args, 'template', None) or (preset.template if preset else None)
+    if layout == 'page' and template:
+        log("주의: 양식 HWPX 는 내용별 문서(--layout flow)에만 씁니다 — 원본 쪽대로 만들고 양식은 쓰지 않습니다.")
+        template = None
+    if template and (error := _template_error(template)):
+        log(error)
+        return False
     if edit_document and output_rules.source_typography:
         for record in records:
             if record.get('_output_repairs') or record.get('source_row_layout') == 'measured':
@@ -1916,17 +2017,12 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                         record['_verified_layout']=layout_data.get('pages',{}).get(str(record['pdf_page']),{})
                 except (OSError,ValueError,TypeError,AttributeError) as exc:
                     log(f'주의: 확인된 문서 배치 파일을 적용하지 못했습니다({type(exc).__name__}). 원본 판독은 유지합니다.')
-        try:
-            book_rule = resolve_preset('basic') if auto_layout else (
-                resolve_preset(preset_ref(args)) if getattr(args,'layout','page')=='flow' else None)
-        except PresetError as exc:
-            log(f'오류: {exc}'); return False
         from .template_headings import read_template_headings
         from zipfile import BadZipFile
         from xml.etree.ElementTree import ParseError
-        title_template=getattr(args,'template',None) or (book_rule.template if book_rule else None)
+        title_template = getattr(args, 'template', None) or template
         try:
-            template_titles=read_template_headings(title_template,book_rule) if title_template else None
+            template_titles=read_template_headings(title_template,preset) if title_template else None
         except (OSError,ValueError,KeyError,BadZipFile,ParseError) as exc:
             log(f'오류: 양식의 제목 스타일을 읽을 수 없습니다: {exc}');return False
         page_types = None
@@ -1939,31 +2035,30 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             except OCRCancelled:
                 return False
             log('구조 판정: ' + ' · '.join(f'{kind} {len(numbers)}쪽' for kind, numbers in page_types.items()))
-        if book_rule and book_rule.page_types:
+        if preset and preset.page_types:
             from ab_ocr.ocr import stable_file_sha256
-            if book_rule.page_types['source_sha256'] == stable_file_sha256(args.pdf):
-                page_types = book_rule.page_types['pages']
+            if preset.page_types['source_sha256'] == stable_file_sha256(args.pdf):
+                page_types = preset.page_types['pages']
             else:
                 log('책별 규칙의 쪽 유형은 분석한 PDF의 배열을 사용합니다. 현재 PDF에서 배치를 다시 판별합니다.')
-        if book_rule:
-            effective_fields = book_rule.field_labels
-            if book_rule.source_sha256 and effective_fields is None:
+        if preset:
+            effective_fields = preset.field_labels
+            if preset.source_sha256 and effective_fields is None:
                 from .rule_layout_scan import saved_ocr_fields
                 effective_fields = saved_ocr_fields(records)
                 if effective_fields:
                     log('이 PDF의 판독에서 반복된 문단 표지: ' + ', '.join(effective_fields))
         records,entry_names=prepare_records(records,common_layout=not getattr(args,'no_common_layout',False),
-                                          citation=book_rule.citation if book_rule else None, headings=book_rule.headings if book_rule else None,
+                                          citation=preset.citation if preset else None, headings=preset.headings if preset else None,
                                           template_headings=template_titles, source_pdf=doc, page_types=page_types,
-                                          infer_entries=bool(book_rule and book_rule.entry), output_rules=output_rules,
+                                          infer_entries=bool(preset and preset.entry), output_rules=output_rules,
                                           field_labels=effective_fields,
-                                          adaptive=auto_layout or bool(book_rule and book_rule.source_sha256),
+                                          adaptive=auto_layout or bool(preset and preset.source_sha256),
                                           auto_layout=auto_layout,
                                           source_lines=getattr(args, '_source_layout_lines', None))
     steps = len(records) + 1                                    # 쪽마다 도판 자르기 + 문서 조립 한 번
     if not interim:
         progress("build", 0, steps)
-        args._normalization_incomplete = False
     for k, rec in enumerate(records, 1):
         n = rec["pdf_page"]
         if not interim:
@@ -1993,7 +2088,6 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         if not whole:
             log(f"build: 판독 기록이 있는 {len(records)}쪽만 문서에 넣음 (PDF 전체 {len(doc)}쪽). 전체를 만들려면 쪽 범위를 비우고 HWPX 만들기에서 판독을 이어 가십시오.")
         chunks = [records[i:i + args.split] for i in range(0, len(records), args.split)] if getattr(args, "split", 0) and args.split > 0 else [records]
-    ok = True
     written = []
     review_counts = dict(marks=0, findings=0, pending_proposals=0, missing_styles=0)
     missing_styles = set()
@@ -2003,27 +2097,7 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     if normalize:
         from .normalization import normalize_blocks
         resolver, resolver_meta = _normalization_resolver(work, args)
-    layout = 'flow' if auto_layout else (getattr(args, "layout", "page") or "page")
-    template = getattr(args, "template", None)
-    if not template and layout == 'flow' and not interim:
-        try: template = resolve_preset('basic' if auto_layout else preset_ref(args)).template or None
-        except PresetError as exc:
-            log(f'오류: {exc}'); return False
-    if layout == "page" and template:
-        log("주의: 양식 HWPX 는 내용별 문서(--layout flow)에만 씁니다 — 원본 쪽대로 만들고 양식은 쓰지 않습니다.")
-        template = None
-    if template:
-        error = _template_error(template)
-        if error:
-            log(error)
-            return False
-    preset = None
-    if layout == "flow" and not interim:
-        try:
-            preset = resolve_preset('basic' if auto_layout else preset_ref(args))
-        except PresetError as e:                                        # 시작 때 검사(_check_document)했으나 그 사이 규칙 파일이 없어졌으면 문서를 만들지 않는다
-            log(f"오류: {e} — 문서를 만들지 않았습니다(판독 기록은 그대로). 짜임 규칙을 다시 고르고 문서 만들기를 다시 하십시오.")
-            return False                                                # 다른 규칙으로 만들면 문단이 달라져 문맥 교정을 다시 사고, 원하지 않은 문서가 나온다
+    if preset:
         log(f"짜임 규칙: {preset.label} ({preset.ref})")
     bold = None; bold_measured = False
     want_bold = layout == "flow" and not interim and not getattr(args, "no_bold", False)
@@ -2082,7 +2156,6 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         out_h = work.out_dir / f"{stem}.hwpx"
         if template and out_h.resolve()==Path(template).resolve():
             log('오류: 출력 문서는 양식 파일과 다른 이름으로 저장해야 합니다.');return False
-        out_h.parent.mkdir(parents=True,exist_ok=True)
         t0 = time.time()
         norm_report = None
         if normalize:
@@ -2140,8 +2213,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             if norm_report is not None:
                 norm_report['document_editing']=edit_stats
             log(f"문단·공백 정리: 약재 {edit_stats['entries']}개 · 빈 줄 {edit_stats['blank_paragraphs']}개 · 문단 안 줄바꿈 {edit_stats['removed_line_breaks']}개 제거")
+        chunk_evidence = None
         if not interim:
-            chunk_evidence = None
             if note_evidence is not None:
                 from .common_layout import note_transition_evidence
                 chunk_evidence = note_transition_evidence(blocks, chunk,
@@ -2154,36 +2227,23 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                                                for r in chunk if '_automatic_layout' in r]
             review_counts['findings'] += len(quality['findings'])
             review_counts['pending_proposals'] += sum(item['pending_proposals'] for item in quality['unresolved_history'])
-            quality_path=out_h.with_name(f'{out_h.stem}_quality.json')
-            write_atomic(quality_path,json.dumps(quality,ensure_ascii=False,indent=2))
-            if quality['status']=='needs-review':
-                log(f"출력 검수 필요: 문자·출전 이상 {len(quality['findings'])}건 · 미확정 제안 {len(quality['unresolved_history'])}쪽 · {quality_path}")
-        st = None
+        try:
+            st = _save_edited_hwpx(out_h, blocks, args, template=template if not interim else None,
+                                   preset=preset, simple=simple_display, edited=edit_document, source_records=chunk,
+                                   bookmark_policy=bookmark_policy,
+                                   review_letters=output_rules.review_letters and not interim,
+                                   note_evidence=chunk_evidence)
+        except Exception as exc:
+            template_name = f" (양식 {Path(template).name})" if template and not interim else ""
+            log(f"오류: HWPX 저장·검증 실패: {out_h.name}{template_name} · {type(exc).__name__}: {exc}")
+            return False
         if template and not interim:
-            from .hwpx_template import build_hwpx_template
-            try:
-                st = build_hwpx_template(blocks, str(out_h), template, min_mm=args.figure_min_mm, large_min_mm=args.figure_large_min_mm,
-                                         highlight=not args.no_highlight, memos=getattr(args, "memo", "none") != "inline", preset=preset,
-                                         simple=simple_display,edited=edit_document,
-                                         source_pdf=args.pdf if edit_document else None,source_records=chunk,
-                                         bookmark_policy=bookmark_policy, review_letters=output_rules.review_letters)
-            except Exception as e:
-                log(f"오류: 선택한 양식을 적용하지 못했습니다. {Path(template).name} · {type(e).__name__}: {str(e)[:160]}")
-                return False
-            else:
-                log(f"양식 {Path(template).name}: " + " · ".join(f"{k}→{v}" for k, v in st["styles"].items())
-                    + (f" · 양식에 없어 바탕글로: {', '.join(st['missing'])}" if st["missing"] else "") + f" · 원본 쪽 책갈피 {st['bookmarks']}개")
-                td = st.get("template_dropped") or {}
-                missing_styles.update(st["missing"])
-                if any(td.get(k) for k in ("headers", "footers", "sections")):
-                    log(f"양식에서 뺀 것: 머리말 {td.get('headers', 0)}·꼬리말 {td.get('footers', 0)}·구역 {td.get('sections', 0)}")
-        if st is None:
-            st = build_hwpx(blocks, str(out_h), min_mm=args.figure_min_mm, large_min_mm=args.figure_large_min_mm,
-                            highlight=not args.no_highlight, page_breaks=not args.no_page_breaks and not simple_display,
-                            memos=getattr(args, "memo", "none") != "inline",
-                            preset=preset if layout == "flow" else None, simple=simple_display,edited=edit_document,
-                            source_pdf=args.pdf if edit_document else None,source_records=chunk,
-                            bookmark_policy=bookmark_policy, review_letters=output_rules.review_letters and not interim)
+            log(f"양식 {Path(template).name}: " + " · ".join(f"{k}→{v}" for k, v in st["styles"].items())
+                + (f" · 양식에 없어 바탕글로: {', '.join(st['missing'])}" if st["missing"] else "") + f" · 원본 쪽 책갈피 {st['bookmarks']}개")
+            td = st.get("template_dropped") or {}
+            missing_styles.update(st["missing"])
+            if any(td.get(k) for k in ("headers", "footers", "sections")):
+                log(f"양식에서 뺀 것: 머리말 {td.get('headers', 0)}·꼬리말 {td.get('footers', 0)}·구역 {td.get('sections', 0)}")
         if st.get('source_list_columns'):
             log(f"원본 목록 배치: {st['source_list_columns']}구간의 단 구성 적용 · 문헌·저자 {st.get('source_bibliography_rows',0)}항목을 원본의 채움선 모양에 따라 정렬")
         if st.get('source_contents_rows'):
@@ -2196,39 +2256,18 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             log(f"목록 누락 확인: 원본에 있으나 출력에서 찾지 못한 항목 {st['source_list_missing']}개 — 확인 보고서에 원본 위치를 기록했습니다")
         if st.get('list_review_html'):
             log(f"목록 정렬 확인 보고: {st['list_review_html']}")
-        fissues = check_hwpx_file(str(out_h), template_numbering=st.get("template_numbering"))
-        vi = st.get("validate_issues")
-        if isinstance(vi, int) and vi > 0:                              # python-hwpx 스키마·꾸러미 검증(양식으로 만든 파일만 값이 있음)
-            fissues.append({"level": "error", "rule": "python-hwpx 검증", "where": str(out_h),
-                            "msg": f"{vi}건: " + " / ".join(st.get("validate_messages") or [])[:300]})
-        want_imgs = sum(1 for b in blocks if b.type == "image")
-        this_ok = not fissues and st.get("images_in_file") == want_imgs
-        if this_ok and not interim and chunk_evidence is not None:
-            from .common_layout import verify_written_note_cues
-            verify_written_note_cues(out_h, chunk_evidence)
-        ok = ok and this_ok
         size_mb = out_h.stat().st_size / 1e6
         if interim:
             log(f"  중간 저장: {out_h.name} ({len(chunk)}쪽, {size_mb:.1f}MB, {time.time() - t0:.0f}초)")
             continue
-        written.append(out_h.name if out_h.parent.resolve()==work.out_dir.resolve() else str(out_h.resolve()))
+        written.append(out_h)
         review_counts['marks'] += st['marks']
-        log(f"build: HWPX {out_h} ({size_mb:.1f}MB, {time.time() - t0:.0f}초) · 쪽 {len(chunk)} · 문단 {st['paragraphs']} 제목 {st['headings']} 표 {st['tables']} 그림 {st['images']}(파일 안 {st['images_in_file']}) · 의심 표시 {st['marks']}곳 · 쪽 나누기 {st['page_breaks']} · 구조 검사 {'이상 없음' if this_ok else fissues}")
-        if norm_report is not None:
-            from .normalization_report import render_normalization_report
-            report_path = out_h.with_name(f"{out_h.stem}_normalization.json")
-            write_atomic(report_path, json.dumps(norm_report, ensure_ascii=False, indent=2))
-            report_html = report_path.with_suffix(".html")
-            write_atomic(report_html, render_normalization_report(norm_report))
-            summary = norm_report.get("summary", {})
-            log((f"번체·문맥 교정: 변경 {summary.get('changes', 0)}건 · 확인 필요 {summary.get('review', 0)}건 · 보고 {report_html}"
-                 + (" — 미확정 후보는 원문을 유지했습니다." if not norm_report.get("complete", True) else ""))
-                if norm_report.get("enabled") else "자동 교정: 모든 교정 항목을 꺼서 생략")
-            if (norm_report.get("reader") or {}).get("disabled"):
-                log(f"  문맥 교정 모델 끔(--no-context-model): 갈리는 후보 {summary.get('context_unresolved', 0) + summary.get('yun_ambiguous', 0)}건은 원문을 유지했습니다 — 교정 보고 {report_html}")
-            elif not norm_report.get("complete", True):
-                log("주의: 문맥으로 확정하지 못한 글자는 원문을 유지했습니다. "
-                    + ("HWPX 본문의 빨간 글자를 확인하십시오." if norm_options.mark_pending else "검수 색상이 꺼져 있습니다."))
+        log(f"build: HWPX {out_h} ({size_mb:.1f}MB, {time.time() - t0:.0f}초) · 쪽 {len(chunk)} · 문단 {st['paragraphs']} 제목 {st['headings']} 표 {st['tables']} 그림 {st['images']}(파일 안 {st['images_in_file']}) · 의심 표시 {st['marks']}곳 · 쪽 나누기 {st['page_breaks']} · 구조 검사 이상 없음")
+        try:
+            _write_edited_reports(out_h, quality, norm_report, norm_options)
+        except OSError as exc:
+            log(f"오류: 검증한 HWPX는 저장했으나 편집 보고서를 저장하지 못했습니다: {exc}")
+            return False
         if args.docx:
             from .docx_builder import build_docx
             out_d = work.out_dir / f"{stem}.docx"
@@ -2245,18 +2284,16 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             + (f" · 문맥 바탕 {anyc.get('corpus_chars', 0):,}자/{anyc.get('corpus_pages', 0)}쪽(1차·2차 일치 글)" if ctx else " · 문맥 추정 끔")
             + (" — 검수 등급과 미확정 한자 선택은 본문 색상으로 표시" if not args.no_highlight else " — 검수 색상 끔"))
     if not interim:
-        with Work._lock:                                         # 이 문서를 어떤 짜임·양식·짜임 규칙으로 만들었는지(창의 책별 설정과 달라도 실제로 쓴 것)
-            state = work.load_state()
-            review_counts['missing_styles'] = len(missing_styles)
-            state["last_build"] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "layout": 'auto' if auto_layout else layout, "template": template or "",
-                                   "preset": preset.ref if preset else "", "outputs": written, "review": review_counts}
-            work.save_state(state)
-        for rec in records:
-            work.set_status(rec["pdf_page"], "문서 반영 완료")
-            if ok:
-                work.set_status(rec["pdf_page"], "파일 구조 검사 완료")
+        review_counts['missing_styles'] = len(missing_styles)
+        try:
+            work.record_document_build((rec["pdf_page"] for rec in records), layout='auto' if auto_layout else layout,
+                                       outputs=written, template=template or "", preset=preset.ref if preset else "",
+                                       review=review_counts)
+        except OSError as exc:
+            log(f"오류: 검증한 HWPX는 저장했으나 완료 상태를 기록하지 못했습니다: {exc}")
+            return False
         progress("build", steps, steps)
-    return ok
+    return True
 
 
 def preset_ref(args) -> str:
@@ -2308,6 +2345,8 @@ def _check_document(args) -> str | None:
     원본 쪽대로에서는 짜임 규칙을 보지 않는다(쓰지 않는 규칙 파일이 없어도 막지 않게)."""
     template = getattr(args, "template", None)
     flow = (getattr(args, "layout", "page") or "page") == "flow"
+    if getattr(args, "mixed_line_recheck", False) and getattr(args, "layout", None) != "source":
+        return "혼용 정밀 재인식 HWPX에는 원본 배치(--layout source)를 선택하세요."
     if getattr(args, "layout", None) == "source":
         if Path(args.pdf).suffix.lower() != ".pdf":
             return "원본 배치 HWPX는 PDF 입력에 적용됩니다. 이미지 입력에는 다른 짜임을 선택하세요."
@@ -2360,6 +2399,13 @@ def cmd_build(args, work: Work | None = None, doc=None):
     records = work.records(pages, repair=not reuse)
     if not records:
         log("build: 판독 기록이 없습니다. 먼저 read 를 실행하십시오."); return 2
+    if (getattr(args, "layout", None) == "source" and not getattr(args, "mixed_line_recheck", False)
+            and getattr(args, "mode", "auto") in (None, "auto", "vertical")
+            and any(record.get("mode") == "vertical" for record in records)):
+        from copy import copy
+        args = copy(args)
+        args.layout = "page"
+        log("세로쓰기 판독이 있어 검수용 쪽 배치로 HWPX를 만듭니다.")
     with_pdf = getattr(args, "textlayer_pdf", False)
     source_review = getattr(args, 'source_review', False)
     document_stem = None
@@ -2374,6 +2420,8 @@ def cmd_build(args, work: Work | None = None, doc=None):
         try:
             current = _output_records(work, records, args.pdf, protected_pages=protected, comparison_runs=saved)
             protected.update(r['pdf_page'] for r in current if r.get('_output_repairs'))
+            if getattr(args, "mixed_line_recheck", False):
+                current = _refine_output_records(work, doc, current, args, protected, reread=True)
             records, reviewed = review_records(work, doc, current, args, saved=saved, protected=protected,
                                                should_stop=CANCEL.is_set, log=log,
                                                step=lambda done, total: progress('source-review', done, total))
@@ -2426,37 +2474,22 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
     """검색 가능한 PDF: 판독 기록(merged)의 글을 원본 PDF 쪽 위에 보이지 않는 글자층으로 넣어 새 PDF 로 저장한다(원본은 그대로, 모델 호출 없음).
     글자 자리는 판독에 쓴 쪽 이미지에서 잰다(textlayer.plan_page). 판독 기록이 있는 쪽만 넣고, 그 쪽에 있던 다른 OCR 의 숨은 글자층은
     지운다(--keep-old-layer 면 둠). report=False 면 진행 막대에 알리지 않는다(문서 만들기에 붙어 돌 때)."""
+    from ab_ocr.ocr import OCRCancelled
     from .textlayer import searchable_pdf, TextlayerCancelled, TextlayerVerificationError
-    import copy
     from .pdfio import page_frame
-    records = {r["pdf_page"]: r for r in (work.records(pages, repair=False) if output_records is None else output_records)}
-    # Editing a comparison project does not rewrite immutable OCR records.
-    # Build a transient output view using its current corrections instead.
-    projects = {}
-    for number, record in (records.items() if output_records is None else ()):
-        if CANCEL.is_set():
+    protected = set()
+    precise = getattr(args, "mixed_line_recheck", False)
+    records = output_records
+    if records is None:
+        try:
+            records = _output_records(work, work.records(pages, repair=False), args.pdf,
+                                      protected_pages=protected, include_automatic=precise, should_stop=CANCEL.is_set)
+        except OCRCancelled:
             log("중지: 문자 PDF에 사용할 교정 기록 확인을 멈췄습니다. 기존 파일은 보존했습니다.")
             return 130
-        reference = (record.get('local_first') or {}).get('project_path')
-        if not reference:
-            continue
-        from .comparison import ComparisonProject, ComparisonError
-        from .local_reading import reading_from_run
-        key = str(Path(reference).resolve())
-        if key not in projects:
-            projects[key] = ComparisonProject.load(key, source_path=args.pdf, paged=True, lazy_pages=True)
-        project = projects[key]
-        page = project.page(number, discard_cached=True)
-        if page.get('corrected_text') is None:
-            continue
-        baseline = next((r for r in page['runs'] if r['id'] == page['baseline_run_id']), None)
-        if baseline is None or project.source_sha256 != record['local_first'].get('source_sha256'):
-            raise ComparisonError('교정 프로젝트와 판독 기록의 원본·기준 판독을 확인하세요.')
-        corrected = reading_from_run(baseline['raw'], number,
-                    'horizontal' if record.get('mode') == 'horizontal_zh' else 'vertical', text=page['corrected_text'])
-        record = copy.deepcopy(record)
-        record['merged']['regions'] = corrected.model_dump()['regions']
-        records[number] = record
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            log(f"문자 PDF에 사용할 교정 기록을 읽지 못했습니다: {exc}")
+            return 2
     if not records:
         log("검색 가능한 PDF: 판독 기록이 없습니다. 먼저 [HWPX 만들기](run) 이나 read 를 실행하십시오."); return 2
     from .output_names import next_document_path
@@ -2469,6 +2502,12 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
     dpi = getattr(args, "dpi", 300)
     doc = open_pdf(args.pdf)                                  # 글자층을 넣을 새 사본: 다른 단계가 쓰는 문서 객체는 건드리지 않는다
     try:
+        if precise or output_records is None:
+            try:
+                records = _refine_output_records(work, doc, records, args, protected, reread=precise)
+            except OCRCancelled:
+                return 130
+        records = {record["pdf_page"]: record for record in records}
         todo = [n for n in sorted(records) if n <= len(doc)]
 
         def page_data(n: int):
@@ -2492,9 +2531,13 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
             log(f'오류: {exc} — 기존 출력 PDF와 OCR·교정 기록은 보존했습니다.'); return 1
         except PermissionError:
             log(f"오류: {out.name} 을(를) 저장하지 못했습니다 — PDF 뷰어에서 열려 있으면 닫고 다시 실행하십시오."); return 1
+        except (OSError, RuntimeError) as exc:
+            log(f"오류: 문자 PDF 저장 실패: {exc}")
+            return 1
     finally:
         doc.close()
     names = {"ink": "먹 실측", "ink/group": "먹 실측(획 묶음)", "ink/split": "먹 실측(붙은 글자 가름)", "layer": "기존 글자층 자리",
+             "protected-table-line": "표 셀 좌표 보존", "measured-line": "원본 줄 좌표",
              "ink~": "먹 범위 나눔", "uniform": "영역 균등 분할"}
     how = " · ".join(f"{names.get(k, k)} {v}" for k, v in sorted(st["how"].items(), key=lambda kv: -kv[1]))
     log(f"  글자 {st['chars']:,}자 · {st['pages']}쪽 · 줄 자리: {how or '없음'}"
@@ -3161,8 +3204,12 @@ def build_parser():
     p = sub.add_parser("estimate", help="판독 전 호출·토큰·비용 어림"); common(p); read_opts(p)
     p.add_argument("--price-in", type=float, help="입력 토큰 100만 개당 USD"); p.add_argument("--price-out", type=float, help="출력 토큰 100만 개당 USD")
     p.add_argument("--fx", type=float, help="원/달러 환율(원화 표시)"); p.set_defaults(fn=cmd_estimate)
-    p = sub.add_parser("build"); common(p); build_opts(p); answered_opt(p)
-    p.add_argument("--reuse-records", action="store_true", help="기존 OCR만 재사용해 문서 생성(모델 호출 없음). 원본 불일치 시 기록을 이동하지 않고 중단")
+    def mixed_recheck(p):
+        p.add_argument("--mixed-line-recheck", action="store_true",
+                       help="가로쓰기 한글·한자 혼용 스캔의 줄을 로컬 RapidOCR로 재인식. HWPX는 --layout source 사용")
+
+    p = sub.add_parser("build"); common(p); build_opts(p); answered_opt(p); mixed_recheck(p)
+    p.add_argument("--reuse-records", action="store_true", help="기존 OCR 기록으로 문서 생성. 원본 불일치 시 기록을 이동하지 않고 중단")
     p.add_argument("--reader", choices=PROVIDERS, default="gemini", help="한자 치환 후보의 문맥을 판단할 제공사")
     p.add_argument("--model", help="문맥 판단 모델(기본은 선택한 제공사 기본 모델)")
     max_calls_opt(p); p.set_defaults(fn=cmd_build)
@@ -3201,7 +3248,7 @@ def build_parser():
     p = sub.add_parser("report"); common(p); p.set_defaults(fn=cmd_report)
     p = sub.add_parser("mark"); common(p); p.add_argument("--status", required=True, choices=STATUSES); p.add_argument("--note")
     p.add_argument("--clear-check", action="store_true", help="'판독 확인 필요' 표시를 지움(사람이 확인한 뒤)"); p.set_defaults(fn=cmd_mark)
-    p = sub.add_parser("run"); common(p); read_opts(p); adjudicate_opts(p); build_opts(p); answered_opt(p); p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("run"); common(p); read_opts(p); adjudicate_opts(p); build_opts(p); answered_opt(p); mixed_recheck(p); p.set_defaults(fn=cmd_run)
     p.add_argument('--recheck-from', help='기존 OCR 작업 폴더를 보존하고 새 --work 폴더에서 재판독')
     p.add_argument('--recheck-mode', choices=('suspect', 'all'), default='suspect', help='의심 쪽 우선 또는 전체 재판독')
     from .local_options import FAST_STRATEGIES
@@ -3293,7 +3340,7 @@ def build_parser():
     p.add_argument("--local-ai-max-calls", type=int, choices=range(1, 101), metavar="1-100", default=20,
                    help="이번 실행 유료 API 호출 상한(기본20, --max-calls도 함께 적용). 구독에서 API로 넘어간 쪽 판독도 포함; 구독 한도와 별도")
     p.add_argument("--pdf-only", action="store_true", help="판독·3차 판별 뒤 검색 가능한 PDF만 만듦(문서 조립·자동 교정·HWPX 중간 저장 생략)")
-    p = sub.add_parser("textlayer", help="검색 가능한 PDF: 판독 기록의 글을 원본 PDF 에 보이지 않는 글자층으로 넣어 새 PDF 로 저장(모델 호출 없음)"); common(p)
+    p = sub.add_parser("textlayer", help="검색 가능한 PDF: 판독 기록의 글을 원본 PDF에 보이지 않는 글자층으로 넣어 새 PDF로 저장"); common(p); mixed_recheck(p)
     p.add_argument("--out", help="저장할 PDF 경로(기본 결과 폴더 out/<이름> - YYMMDD_HHMMSS.pdf)")
     p.add_argument("--keep-old-layer", action="store_true",
                    help="원본에 있던 숨은 글자층(다른 OCR)을 지우지 않고 둠. 기본은 판독 기록이 있는 쪽에서 지운다(검색이 두 번 걸리지 않게)")

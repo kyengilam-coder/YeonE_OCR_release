@@ -36,14 +36,38 @@ class PageLayout:
     artwork: list = field(default_factory=list)
 
 
-def measured_rows(page):
+def measured_rows(page, excluded=()):
     """Read editable text from the aligned PDF layer, including physical gaps."""
     import pymupdf
 
     chunks = []
-    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    for block in page.get_text("dict", flags=flags)["blocks"]:
+    kind = "rawdict" if excluded else "dict"
+    flags = (pymupdf.TEXTFLAGS_RAWDICT if excluded else pymupdf.TEXTFLAGS_DICT) & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text(kind, flags=flags)["blocks"]:
         for line in block.get("lines", ()):
+            if excluded:
+                run = []
+
+                def finish_run():
+                    text = "".join(c["c"] for c in run if ord(c["c"][0]) >= 32 or c["c"] == "\t").strip()
+                    if text:
+                        left = min(c["bbox"][0] for c in run)
+                        top = min(c["bbox"][1] for c in run)
+                        right = max(c["bbox"][2] for c in run)
+                        bottom = max(c["bbox"][3] for c in run)
+                        chunks.append((median(c["origin"][1] for c in run),
+                                       Fragment(left, right, max(4, bottom-top), text)))
+                    run.clear()
+
+                for span in line["spans"]:
+                    for char in span["chars"]:
+                        x0,y0,x1,y1 = char["bbox"]
+                        if any(box.contains(((x0+x1)/2,(y0+y1)/2)) for box in excluded):
+                            finish_run()
+                        elif char["c"]:
+                            run.append(char)
+                finish_run()
+                continue
             spans = [s for s in line["spans"] if s["text"].strip()]
             if not spans:
                 continue
@@ -102,11 +126,11 @@ def _printed_rules(dark, width, height):
     return found
 
 
-def _artwork(page, box):
+def _artwork(page, box, *, dpi=180):
     import pymupdf
 
     rect = pymupdf.Rect(box) & page.rect
-    pixmap = page.get_pixmap(dpi=180, clip=rect, alpha=False)
+    pixmap = page.get_pixmap(dpi=dpi, clip=rect, alpha=False)
     return tuple(rect), pixmap.tobytes("jpeg", jpg_quality=91)
 
 
@@ -146,8 +170,28 @@ def _page_layout(source, aligned, *, cover_position, record):
         box = pymupdf.Rect(image["bbox"]) & source.rect
         if .015*w*h < box.get_area() < .55*w*h and not any((box & other).get_area() > .6*box.get_area() for other in boxes):
             boxes.append(box)
+    tables = [pymupdf.Rect(left*w/1000,top*h/1000,right*w/1000,bottom*h/1000)
+              for key in ("_protected_grid_boxes", "_protected_art_boxes")
+              for top,left,bottom,right in record.get(key, ())]
+    if "_protected_grid_boxes" not in record and whole_scan:
+        try:
+            from PIL import Image
+            from .mixed_line_recheck import grid_boxes
+            scan = source.get_pixmap(dpi=150, colorspace=pymupdf.csGRAY, alpha=False)
+            with Image.frombytes("L", (scan.width, scan.height), scan.samples) as page_image:
+                tables.extend(pymupdf.Rect(left*w/1000,top*h/1000,right*w/1000,bottom*h/1000)
+                              for top,left,bottom,right in grid_boxes(page_image))
+        except ImportError:
+            pass
+    if tables:
+        layout.rows = measured_rows(aligned, excluded=tables)
+        boxes = [box for box in boxes if not any((box & table).get_area() >= .88*box.get_area() for table in tables)]
+        layout.artwork.extend(_artwork(source, table, dpi=265) for table in tables)
     layout.artwork.extend(_artwork(source, box) for box in boxes if not box.is_empty)
     layout.rules = _printed_rules(dark, w, h)
+    if tables:
+        layout.rules = [(x0,y0,x1,y1) for x0,y0,x1,y1 in layout.rules if not any(
+            table.intersects(pymupdf.Rect(x0-.5,y0-.5,x1+.5,y1+.5)) for table in tables)]
     return layout
 
 
@@ -160,8 +204,9 @@ def _compatible_units(parent):
 
 
 class Styles:
-    def __init__(self, package, header):
+    def __init__(self, package, header, *, korean_typeface=False):
         from PIL import ImageFont
+        import os
 
         self.package = package
         self.header = header
@@ -172,11 +217,14 @@ class Styles:
         self.runs = {}
         self.fonts = {}
         self.load_font = ImageFont.truetype
+        batang = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "HANBatang.ttf"
+        self.face, self.face_file = (("함초롬바탕", batang) if korean_typeface and os.name == "nt" and batang.is_file()
+                                     else (FONT, FONT_FILE))
 
     def char(self, size, ratio=100, bold=False):
         key = size, ratio, bold
         if key not in self.runs:
-            self.runs[key] = self.package.styles.ensure_run(font=FONT, size=size, ratio=ratio, bold=bold)
+            self.runs[key] = self.package.styles.ensure_run(font=self.face, size=size, ratio=ratio, bold=bold)
         return self.runs[key]
 
     def fit(self, fragment, limit):
@@ -185,7 +233,7 @@ class Styles:
         bold = fragment.height > 12 and width > 60 and bool(re.match(r"^\d{2,4}\s+\D", fragment.text))
         while True:
             if size not in self.fonts:
-                self.fonts[size] = self.load_font(str(FONT_FILE), round(size*8))
+                self.fonts[size] = self.load_font(str(self.face_file), round(size*8))
             advance = max(.01, self.fonts[size].getlength(fragment.text)/8)
             # Leave space for shaping/fallback differences in Hancom, and an
             # extra absolute margin for rows near the physical page edge.
@@ -277,7 +325,7 @@ def _rule(prototype, edges, identity):
     return shape
 
 
-def _write_sections(package, layouts, target, stop):
+def _write_sections(package, layouts, target, stop, *, korean_typeface=False):
     from itertools import count, groupby
 
     groups = [(size, list(pages)) for size, pages in groupby(layouts, key=lambda layout: layout.size)]
@@ -299,7 +347,7 @@ def _write_sections(package, layouts, target, stop):
     package.save_to_stream(data)
     with ZipFile(data) as template:
         header = xml.fromstring(template.read("Contents/header.xml"))
-        styles = Styles(package, header)
+        styles = Styles(package, header, korean_typeface=korean_typeface)
         bodies = {}
         ids = count(1)
         shape_ids = count(120000000)
@@ -381,7 +429,8 @@ def write_source_hwpx(source, aligned, records, target, *, should_stop=None, ste
 
     def build(path):
         with HwpxDocument.new() as package:
-            _write_sections(package, layouts, path, stop)
+            _write_sections(package, layouts, path, stop, korean_typeface=any(
+                "_protected_grid_boxes" in record for record in records))
         with ZipFile(path) as check:
             if check.testzip() is not None:
                 raise ValueError("원본 배치 HWPX의 파일 구조가 손상되었습니다.")

@@ -85,7 +85,7 @@ def out_path(work_dir, pdf) -> Path:
     return latest_document_path(public_root(work_dir)/'out',pdf,'.pdf')
 
 
-def token_positions(text: str) -> list[tuple[str | None, int]]:
+def token_positions(text: str, *, preserve_spaces=False) -> list[tuple[str | None, int]]:
     """줄 글 → 쪽에 찍힌 글자 차례와 각 글자의 글 안 위치(공백 뺌). 〔a/b〕→a(1차), 〔疑: X〕→X, 〔판독불명〕→None(먹은 있으나
     글을 모르는 한 자리), 그 밖의 〔…〕(원본 결락 등 먹이 없는 표시)는 뺀다. 표시에서 나온 글자의 위치는 그 표시의 첫 글자."""
     text = text or ""
@@ -95,9 +95,12 @@ def token_positions(text: str) -> list[tuple[str | None, int]]:
         # are semantic and must survive even when no donor layer is available.
         def latin(c):
             return c.isascii() or 'LATIN' in unicodedata.name(c, '') or '\u2010' <= c <= '\u2027'
-        spaces = {i for m in re.finditer(r'(\S)([ \t]+)(?=\S)', part)
-                  if latin(m.group(1)) and latin(part[m.end()])
-                  for i in range(m.start(2), m.end(2))}
+        if preserve_spaces:
+            spaces = {m.start(2) for m in re.finditer(r'(\S)(\s+)(?=\S)', part)}
+        else:
+            spaces = {i for m in re.finditer(r'(\S)([ \t]+)(?=\S)', part)
+                      if latin(m.group(1)) and latin(part[m.end()])
+                      for i in range(m.start(2), m.end(2))}
         return [((' ' if i in spaces else c), offset+i) for i,c in enumerate(part)
                 if not c.isspace() or i in spaces]
     for m in MARK_RE.finditer(text):
@@ -321,6 +324,30 @@ def by_uniform(chars, frac, li: int, n_lines: int, want: str) -> list[tuple]:
     return [(s, ya, e, yb) for s, e in _grid(chars, x0, x1)]
 
 
+def _protected_table_lines(region):
+    """Use recorded cell bounds and text instead of letting ink search cross a grid line."""
+    x0, y0, x1, y1 = bbox_frac(region.bbox)
+    if region.table_rows:
+        height = (y1-y0)/len(region.table_rows)
+        width = (x1-x0)/max(1, *(len(row.cells) for row in region.table_rows))
+        areas = [(text, (x0+j*width, y0+i*height, x0+(j+1)*width, y0+(i+1)*height))
+                 for i,row in enumerate(region.table_rows) for j,text in enumerate(row.cells)]
+    else:
+        areas = [(text, (x0,y0,x1,y1)) for text in line_texts(region)]
+        if len(areas) > 1:
+            height = (y1-y0)/len(areas)
+            areas = [(text, (x0,y0+i*height,x1,y0+(i+1)*height)) for i,(text,_) in enumerate(areas)]
+    result = []
+    for index,(text,box) in enumerate(areas):
+        rows = text.splitlines()
+        for i,row in enumerate(rows):
+            chars = [char for char,_ in token_positions(row, preserve_spaces=True)]
+            if chars:
+                result.append(Line("h", list(zip(chars, by_uniform(chars, box, i, len(rows), "h"))),
+                                   "protected-table-line", region.id, index))
+    return result
+
+
 def _direction(reg, vertical: bool) -> str:
     d = reg.reading_direction or ""
     if "가로" in d: return "h"
@@ -459,7 +486,11 @@ def plan_page(pr: PageReading, img, frame, layer_lines: list[dict] | None = None
     ink = (np.asarray(img.convert("L")) < INK_THR) if not isinstance(img, np.ndarray) else img
     out: list[Line] = []; used: set = set()
     page_layout = _page_context_layout(pr, ink, frame, layer_lines, vertical)
+    from .mixed_line_recheck import MEASURED_LINE, PRESERVED_TABLE_LINE
     for reg in pr.regions:
+        if reg.note.startswith(PRESERVED_TABLE_LINE) and _direction(reg, vertical) == "h":
+            out.extend(_protected_table_lines(reg))
+            continue
         if reg.kind in SKIP_KINDS:
             texts = [t for t in (line_texts(reg) or [pr.page_label if reg.kind == "쪽번호" else pr.running_header]) if t.strip()]
         elif reg.kind in TEXT_KINDS or reg.kind in TITLE_KINDS or reg.kind == "기타":
@@ -468,6 +499,12 @@ def plan_page(pr: PageReading, img, frame, layer_lines: list[dict] | None = None
             continue                                                    # 도판(글자를 적지 않음)·표(다음 단계)
         want = _direction(reg, vertical)
         frac = bbox_frac(reg.bbox)
+        if reg.note == MEASURED_LINE and want == "h" and len(texts) == 1:
+            chars = list(" ".join(texts[0].split()))
+            if chars:
+                boxes = by_uniform(chars, frac, 0, 1, "h")
+                out.append(Line("h",list(zip(chars,boxes)),"measured-line",reg.id,0))
+            continue
         items = [(k, tk) for k, tk in ((k, tokens(t)) for k, t in enumerate(texts)) if tk]
         toks = [tk for _, tk in items]
         if not toks:
@@ -609,6 +646,21 @@ def line_ops(ln: Line, frame, to_pdf: pymupdf.Matrix, cids: dict) -> str:
     kept = [(c, (fx0 + b[0] * fw, fy0 + b[1] * fh, fx0 + b[2] * fw, fy0 + b[3] * fh)) for c, b in ln.chars if c]
     if not kept:
         return ""
+    if ln.how in ("measured-line", "protected-table-line"):
+        text, boxes = zip(*kept)
+        left = max(fx0 + .02, min(b[0] for b in boxes))
+        right = min(fx0 + fw - .02, max(b[2] for b in boxes))
+        size = max(.7, min(25., .91*float(np.median([b[3]-b[1] for b in boxes]))))
+        baseline = float(np.median([.2*b[1]+.8*b[3] for b in boxes]))
+        baseline = min(fy0+fh-size/2-.02, max(fy0+size/2+.02,baseline))
+        origin = pymupdf.Point(left,baseline)
+        point = origin*to_pdf
+        u = (origin+pymupdf.Point(1,0))*to_pdf-point
+        v = (origin+pymupdf.Point(0,-1))*to_pdf-point
+        advance = sum(_pdf_advance(c) for c in text[:-1]) + max(1, _pdf_advance(text[-1]))
+        scale = 100*max(.02,right-left)/(size*advance)
+        codes = "".join(f"{cids[c]:04X}" for c in text)
+        return f"{u.x*size:.5f} {u.y*size:.5f} {v.x*size:.5f} {v.y*size:.5f} {point.x:.5f} {point.y:.5f} Tm {scale:.7f} Tz <{codes}> Tj"
     cs = [c for c, _ in kept]; bx = [b for _, b in kept]
     v = ln.dir == "v"
     sp = [((b[1], b[3]) if v else (b[0], b[2])) for b in bx]
@@ -901,6 +953,8 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
                 normalized = re.sub(r"\s+", " ", extracted)
                 for line in lines:
                     text = "".join(c for c,_ in line.chars if c)
+                    if line.how == "protected-table-line" and " " in text and text not in normalized:
+                        bad = True
                     if " " in text:
                         for phrase in _latin_phrases(text):
                             if re.sub(r" +", " ", text[phrase.start():phrase.end()]) not in normalized:

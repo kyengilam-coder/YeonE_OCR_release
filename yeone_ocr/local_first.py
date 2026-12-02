@@ -828,6 +828,140 @@ def _settings(args, remaining):
                       max_total_output_tokens=max(1, min(100, remaining)) * 4096)
 
 
+def _engine_options(args, pool, quick, skip):
+    if pool is None:
+        return {}
+    from .automatic_ocr import gpu_engines_enabled, memory_status
+    from .engine_pool import engine_parallelism
+
+    resident = pool.resident()
+    requested = getattr(args, 'local_engine_parallel', 0) or 0
+    excluded = set(getattr(args, 'local_exclude_engines', None) or ()) | set(skip)
+    if quick:
+        excluded.update(pool.failed_gpu_engines())
+    easyocr = getattr(args, 'local_easyocr', None)
+    if not (args.mode != 'horizontal_zh' if easyocr is None else easyocr):
+        excluded.add('easyocr')
+    gpu = getattr(args, 'local_gpu_engines', None)
+    options = {"recognizer": pool.recognize, "resident": resident,
+               "gpu_engines": gpu_engines_enabled() if gpu is None else bool(gpu),
+               "parallel": lambda engines: engine_parallelism(engines, requested, resident=resident,
+                                                               memory=memory_status())}
+    if excluded:
+        options['exclude'] = tuple(sorted(excluded))
+    enhancement = getattr(args, 'local_enhance', 'none')
+    if enhancement not in (None, 'none'):
+        options['input_enhancement'] = enhancement
+    return options
+
+
+def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vote):
+    from . import cli
+    from .automatic_ocr import run_automatic_page
+    from .local_options import FastPlan, apply_votes
+
+    def read(only=None, skip=()):
+        return run_automatic_page(project, number, profile=args.local_profile,
+                                  direction='horizontal' if args.mode == 'horizontal_zh' else 'vertical',
+                                  dpi=args.dpi, engine_root=getattr(args, 'local_engine_root', None),
+                                  force=getattr(args, 'force', False), should_stop=cli.CANCEL.is_set,
+                                  on_result=saver.maybe,
+                                  on_recognition=lambda: cli.page_event(number, 'reocr' if old else 'ocr'),
+                                  **_engine_options(args, pool, quick, skip),
+                                  **({'quick': True} if quick else {}), **({'only': only} if only else {}))
+
+    only = fast.engines() if fast is not None else None
+    outcome = read(only)
+    if quick and not outcome.get('cancelled') and not (outcome.get('selection') or {}).get('selected_engine'):
+        tried = set(outcome.get('errors', ())) | set(outcome.get('completed', ())) | set(outcome.get('skipped', ()))
+        tried.discard('automatic')
+        if tried:
+            cli.log(f"  {number}쪽: {', '.join(sorted(tried))} 판독이 비어 다른 로컬 엔진으로 다시 읽습니다.")
+            outcome = read(skip=tried)
+    if only and not outcome.get('cancelled') and FastPlan.needs_fallback(outcome.get('selection')):
+        cli.log(f"  {number}쪽: 줄인 엔진({', '.join(only)})의 점수가 낮아 모든 엔진으로 다시 읽음")
+        only = None
+        outcome = read()
+    if fast is not None and not outcome.get('cancelled'):
+        fast.observe(outcome.get('selection'), narrowed=bool(only))
+        if fast.seen == fast.sample and not only and fast.engines():
+            cli.log(f"  표본 {fast.sample}쪽 뒤로는 {', '.join(fast.engines())} 엔진만 먼저 읽습니다(--local-engine-plan fast)")
+    if vote and not outcome.get('cancelled'):
+        voted = apply_votes(project, number)
+        if voted:
+            cli.log(f"  {number}쪽: 엔진 다수결로 {voted}곳 채택(초록, 비교·교정 창에서 되돌릴 수 있음)")
+    saver.save()
+    return outcome
+
+
+def _current_baseline(project, number, args, outcome, log):
+    from .comparison import ComparisonError, _run_complete, _run_profile
+
+    page = project.page(number)
+    selected = next((run for run in page['runs'] if run['id'] == page['baseline_run_id']), None)
+    successful = set(outcome.get('completed', [])) | set(outcome.get('skipped', []))
+    expected = (args.local_profile, 'horizontal' if args.mode == 'horizontal_zh' else 'vertical')
+    # A completed baseline anchoring manual work can remain when its engine is disabled.
+    kept = (selected is not None and selected['engine'] not in successful and _run_complete(selected)
+            and (page['corrected_text'] is not None or page['edits'] or page['reviewed']
+                 or page.get('baseline_choice') == 'manual'))
+    if selected is None:
+        reason = '기준 판독이 없음'
+    elif selected['engine'] not in successful and not kept:
+        reason = f"기준 판독 엔진 {selected['engine']}이 이번에 돌지 않았고 고친 내용으로 고정된 판독도 아님"
+    elif (profile := _run_profile(selected)) != expected:
+        reason = f"기준 판독({selected['engine']})의 문서 종류·방향 {'/'.join(map(str, profile))} ≠ 이번 {'/'.join(expected)}"
+    elif (dpi := selected.get('request', {}).get('dpi')) != args.dpi:
+        reason = f"기준 판독({selected['engine']})의 해상도 {dpi} ≠ 이번 {args.dpi}"
+    else:
+        if kept:
+            log(f"  {number}쪽: 기준 판독은 고친 내용을 지키려고 고정한 {selected['engine']} 판독"
+                '(이번에 돌지 않은 엔진 — 저장된 판독을 그대로 씀)')
+        return selected
+    ran = ', '.join(sorted(successful)) or '없음'
+    raise ComparisonError(f'이번 조건에서 성공한 로컬 기준 판독이 없습니다({reason} · 이번에 읽은 엔진: {ran}). '
+                          '이전 판독은 보존했습니다.')
+
+
+def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summary):
+    from . import cli
+
+    with work._lock:
+        state = work.load_state()
+        state['local_first_last_run'] = summary
+        work.save_state(state)
+    completed = [number for number in pages if work.load_record(number)]
+    if not work.source_matches(args.dpi):
+        cli.log('원본이 변경되어 문서 출력을 중단했습니다. 완료 기록은 보존했습니다.')
+        return 2
+    failed = summary['failed_pages']
+    if not completed:
+        return 3 if failed else 2
+    calls, cap = summary['calls'], summary['cap']
+    review_rc = 3 if failed else 4 if summary['incomplete_review_pages'] else 0
+    if getattr(args, 'local_review_only', False):
+        cli.log(f'미완료 검증 끝: 구간 검증 {calls}회 · 상한 {cap or "없음"} · 기존 OCR·교정문·출력 문서 보존')
+        return review_rc
+    # Local review owns the model budget, so document assembly stays offline.
+    build_args = copy.copy(args)
+    build_args.no_context_model = True
+    if layout_lines:
+        build_args._source_layout_lines = layout_lines
+    if getattr(args, 'pdf_only', False):
+        rc = cli.make_textlayer(build_args, work, completed)
+    elif getattr(args, 'defer_recheck_hwpx', False):
+        rc = 0
+    else:
+        if getattr(args, 'source_review', False) and pool is not None:
+            pool.close()
+        rc = cli.cmd_build(build_args, work, doc)
+    cli.cmd_review(build_args, work, doc)
+    cli.cmd_report(build_args, work, doc)
+    cli.log(f"끝: 로컬 우선 인식 · 이번 실행 구간 검증 {calls}회 · 상한 {cap or '없음'} · 비교 프로젝트 {project.project_path}")
+    cli.log('AI 수정 제안은 비교·교정 창에서 채택·기각합니다. 원시 판독과 사람 교정은 보존됩니다.')
+    return rc or review_rc
+
+
 def command(args, *, work=None, doc=None):
     from ab_ocr.ocr import render_cache
     from . import cli
@@ -848,7 +982,6 @@ def command(args, *, work=None, doc=None):
 
 def _command(args, *, work=None, doc=None, pool=None):
     from . import cli
-    from .automatic_ocr import run_automatic_page
     from .comparison import ComparisonError
     from .comparison_storage import ProjectStorageError
     from .comparison_ai import AIReviewError, AIReviewCancelled, ReviewPolicy, prepare_plan, run_plan
@@ -902,9 +1035,10 @@ def _command(args, *, work=None, doc=None, pool=None):
         source = _source(work, doc)
         resume = getattr(args, "local_resume", "unfinished") or "unfinished"
         project = _project(source, work, lazy_pages=resume == "continue" and not getattr(args, "local_review_only", False))
-        state = work.load_state()
-        state["local_first_project"] = str(project.project_path)
-        work.save_state(state)
+        with work._lock:
+            state = work.load_state()
+            state["local_first_project"] = str(project.project_path)
+            work.save_state(state)
         cli.log(f"▶ 로컬 우선 인식: {len(pages)}쪽 · 의심 구간 검증 상한 {str(cap) + '회' if cap else '없음(서비스 한도 적용)'} · "
                 f"쪽 AI 판독 {getattr(args, 'local_ai_page', 'off')} · "
                 f"검증 제안 자동 반영 {'켬' if getattr(args, 'local_ai_accept', False) else '끔'} · 유료 API 상한 {api_cap}회")
@@ -944,43 +1078,14 @@ def _command(args, *, work=None, doc=None, pool=None):
                     key = ""
             if note:
                 cli.log("  " + note + (f" · 모델 {args.model}" if plan else ""))
-        failed, incomplete, completed = [], [], []
+        failed, incomplete = [], []
         import threading
-        tally, tally_lock = {"calls": 0}, threading.Lock()                # AI calls this run (split runs add from workers)
+        tally, tally_lock = {"calls": 0, "reserved": 0}, threading.Lock()  # Shared by the AI workers.
         cli.LOCAL_API_CALLS = 0
         cli.LOCAL_PAGE_CALLS = 0
         summaries = {}
         saver = _Checkpoint(project)
-        def easyocr_wanted():
-            """EasyOCR: off on horizontal pages by default (2026-11 measurements: Han characters more
-            accurate without it on 4 documents, 27-35% faster), kept on vertical pages (not measured)."""
-            choice = getattr(args, "local_easyocr", None)
-            return (args.mode != "horizontal_zh") if choice is None else bool(choice)
-
-        def engine_options(skip=()):
-            """Per page: workers resident so far, and how many engines may run at once."""
-            if pool is None:
-                return {}
-            from .automatic_ocr import memory_status
-            from .engine_pool import engine_parallelism
-            requested = getattr(args, "local_engine_parallel", 0) or 0
-            resident = pool.resident()
-            from .automatic_ocr import gpu_engines_enabled
-            mode = getattr(args, "local_enhance", "none")
-            exclude = set(getattr(args, "local_exclude_engines", None) or ()) | set(skip)
-            if quick:
-                exclude.update(pool.failed_gpu_engines())
-            if not easyocr_wanted():
-                exclude.add("easyocr")
-            exclude = tuple(sorted(exclude))
-            choice = getattr(args, "local_gpu_engines", None)
-            gpu = gpu_engines_enabled() if choice is None else bool(choice)
-            return {"recognizer": pool.recognize, "resident": resident, "gpu_engines": gpu,
-                    **({"exclude": exclude} if exclude else {}),
-                    **({"input_enhancement": mode} if mode not in (None, "none") else {}),
-                    "parallel": lambda engines: engine_parallelism(engines, requested, resident=resident,
-                                                                   memory=memory_status())}
-        from .local_options import FastPlan, apply_votes, is_blank
+        from .local_options import FastPlan, is_blank
         defaults = {"engine_plan": ("local_engine_plan", "all"), "vote": ("local_vote", False),
                     "columns": ("local_columns", True), "textlayer_witness": ("local_textlayer_witness", False),
                     "skip_blank": ("local_skip_blank", False), "enhance": ("local_enhance", "none"),
@@ -1036,7 +1141,6 @@ def _command(args, *, work=None, doc=None, pool=None):
                 raise ComparisonError("처리 중 원본이 변경되어 출력 기록을 갱신하지 않았습니다.")
             _save_record(project, number, args, work, started, review, render=False, extras=extras)
             summaries[str(number)] = review
-            completed.append(number)
             from .state import review_page_mark
             cli.page_event(number, review_page_mark(review))
             cli.log(f"  {number}쪽: {REVIEW_STATUS_LABELS.get(review['status'], review['status'])} · "
@@ -1098,25 +1202,16 @@ def _command(args, *, work=None, doc=None, pool=None):
                 else:
                     from .comparison_ai import review_window
                     with tally_lock:
-                        allowance = _review_allowance(plan.summary['calls'], settings, cap,
-                                                      tally['calls'], tally.get('reserved', 0))
-                        tally['reserved'] = tally.get('reserved', 0) + allowance
+                        used, reserved = tally['calls'], tally['reserved']
+                        allowance = _review_allowance(plan.summary['calls'], settings, cap, used, reserved)
+                        tally['reserved'] += allowance
                     if not allowance:
                         reason = (f"구간 검증 호출 상한 {cap}회 도달 "
-                                  f"(완료 {tally['calls']}회 · 진행 예약 {tally.get('reserved', 0)}회; 쪽 판독 별도)")
+                                  f"(완료 {used}회 · 진행 예약 {reserved}회; 쪽 판독 별도)")
                         review.update(status='pending', reason=reason)
                         incomplete.append(number)
                         cli.log(f'  {number}쪽: AI 검증 보류 — {reason} · 남은 묶음은 보존합니다.')
                         return False
-                    plan = review_window(plan, allowance)
-                    deferred = plan.summary.get('deferred_calls', 0)
-                    if plan.summary.get('automatic_partitions'):
-                        cli.log(f"  {number}쪽: 검증 대상 {plan.summary['targets']}개를 {plan.summary['automatic_partitions']}개 구간으로 자동 분할 · 요청당 최대 {plan.policy.batch_size}개")
-                    cli.log(f"  {number}쪽: 의심 구간 {plan.summary['targets']}개 · "
-                            + (f"AI 호출 최대 {plan.summary['calls']}회({stage_session.short()})" if stage_session is not None
-                               else f"API 최대 {plan.summary['calls']}회"))
-                    review["status"] = "reviewing"
-                    _save_record(project, number, args, work, started, review, render=False, extras=extras)
                     checkpoints = [0]
                     def checkpoint(_value):
                         checkpoints[0] += 1
@@ -1124,6 +1219,15 @@ def _command(args, *, work=None, doc=None, pool=None):
                         saver.save()
                     result = None
                     try:
+                        plan = review_window(plan, allowance)
+                        deferred = plan.summary.get('deferred_calls', 0)
+                        if plan.summary.get('automatic_partitions'):
+                            cli.log(f"  {number}쪽: 검증 대상 {plan.summary['targets']}개를 {plan.summary['automatic_partitions']}개 구간으로 자동 분할 · 요청당 최대 {plan.policy.batch_size}개")
+                        cli.log(f"  {number}쪽: 의심 구간 {plan.summary['targets']}개 · "
+                                + (f"AI 호출 최대 {plan.summary['calls']}회({stage_session.short()})" if stage_session is not None
+                                   else f"API 최대 {plan.summary['calls']}회"))
+                        review["status"] = "reviewing"
+                        _save_record(project, number, args, work, started, review, render=False, extras=extras)
                         result = run_plan(project, plan, api_key=key, should_stop=cli.CANCEL.is_set, on_result=checkpoint,
                                           client_factory=(lambda _settings, _key: stage_session) if stage_session is not None else None,
                                           parallel=(getattr(args, "local_ai_parallel", 3) or 1) if stage_session is not None else 1,
@@ -1212,8 +1316,6 @@ def _command(args, *, work=None, doc=None, pool=None):
                     if not first:
                         incomplete.append(number)
                     summaries[str(number)] = done
-                    if first:
-                        completed.append(number)
                     page_finished()
                     continue
                 if first.get('source_sha256') != project.source_sha256:
@@ -1232,7 +1334,6 @@ def _command(args, *, work=None, doc=None, pool=None):
                 cli.log(f"  {number}쪽: 기존 판독·사람 교정 보존(다시 인식하려면 강제 재판독)")
                 cli.page_event(number, "record")
                 page_finished()
-                completed.append(number)
                 continue
             if (resume == "continue" and old and old.get("pipeline") == POLICY and old.get("local_first")
                     and not getattr(args, "force", False)):
@@ -1241,7 +1342,6 @@ def _command(args, *, work=None, doc=None, pool=None):
                 summaries[str(number)] = done
                 if review_enabled and (done.get("status") not in RESUME_DONE or done.get('status') == 'needs-local-review'):
                     incomplete.append(number)
-                completed.append(number)
                 from .state import review_page_mark
                 cli.page_event(number, review_page_mark(done, success='record'))
                 cli.log(f"  {number}쪽: 앞선 기록 그대로 — 바로 이어가기(점검 안 함) · "
@@ -1267,41 +1367,13 @@ def _command(args, *, work=None, doc=None, pool=None):
                         work.save_record(number, _blank_record(project, number, args, work, started))
                         work.set_status(number, "1차 OCR 완료")
                         summaries[str(number)] = {"status": "blank-page", "targets": 0, "calls": 0}
-                        completed.append(number)
                         cli.page_event(number, "done")
                         cli.log(f"  {number}쪽: 빈 쪽 — 엔진 건너뜀")
                         page_finished()
                         continue
 
-                def read(only=None, skip=()):
-                    return run_automatic_page(project, number, profile=args.local_profile,
-                        direction="horizontal" if args.mode == "horizontal_zh" else "vertical", dpi=args.dpi,
-                        engine_root=getattr(args, "local_engine_root", None), force=getattr(args, "force", False),
-                        should_stop=cli.CANCEL.is_set, on_result=saver.maybe,
-                        on_recognition=lambda: cli.page_event(number, 'reocr' if old else 'ocr'),
-                        **engine_options(skip), **({"quick": True} if quick else {}),
-                        **({"only": only} if only else {}))
-                only = fast.engines() if fast is not None else None
-                outcome = read(only)
-                if quick and not outcome.get("cancelled") and not (outcome.get("selection") or {}).get("selected_engine"):
-                    tried = set(outcome.get("errors", ())) | set(outcome.get("completed", ())) | set(outcome.get("skipped", ()))
-                    tried.discard("automatic")
-                    if tried:
-                        cli.log(f"  {number}쪽: {', '.join(sorted(tried))} 판독이 비어 다른 로컬 엔진으로 다시 읽습니다.")
-                        outcome = read(skip=tried)
-                if only and not outcome.get("cancelled") and FastPlan.needs_fallback(outcome.get("selection")):
-                    cli.log(f"  {number}쪽: 줄인 엔진({', '.join(only)})의 점수가 낮아 모든 엔진으로 다시 읽음")
-                    only = None
-                    outcome = read()
-                if fast is not None and not outcome.get("cancelled"):
-                    fast.observe(outcome.get("selection"), narrowed=bool(only))
-                    if fast.seen == fast.sample and not only and fast.engines():
-                        cli.log(f"  표본 {fast.sample}쪽 뒤로는 {', '.join(fast.engines())} 엔진만 먼저 읽습니다(--local-engine-plan fast)")
-                if options.get("vote") and not outcome.get("cancelled"):
-                    voted = apply_votes(project, number)
-                    if voted:
-                        cli.log(f"  {number}쪽: 엔진 다수결로 {voted}곳 채택(초록, 비교·교정 창에서 되돌릴 수 있음)")
-                saver.save()
+                outcome = _recognize_page(project, number, args, pool, saver, old=old,
+                                          quick=quick, fast=fast, vote=options.get('vote'))
                 if outcome.get("cancelled"):
                     return 130
                 errors = {engine: str(message) for engine, message in (outcome.get("errors") or {}).items()}
@@ -1312,31 +1384,7 @@ def _command(args, *, work=None, doc=None, pool=None):
                                                     if r.get("characters") and r.get("score", 0) > 0]) <= 1
                     cli.log(f"  {number}쪽: 엔진 실패 — " + " · ".join(f"{engine}: {message[:120]}" for engine, message in errors.items())
                             + " (남은 엔진의 판독으로 계속)")
-                from .comparison import _run_complete, _run_profile
-                selected = _selected(project, number)
-                successful = set(outcome.get("completed", [])) | set(outcome.get("skipped", []))
-                expected = (args.local_profile, "horizontal" if args.mode == "horizontal_zh" else "vertical")
-                # A baseline kept to protect human or accepted AI work stays even when its engine did not run
-                # this time (e.g. GLM-OCR read the page, then the GPU engine was switched off): it is a complete
-                # reading stored under the same conditions, checked below.
-                page = project.page(number)
-                kept = (selected is not None and selected["engine"] not in successful and _run_complete(selected)
-                        and (page["corrected_text"] is not None or bool(page["edits"]) or page["reviewed"]
-                             or page.get("baseline_choice") == "manual"))
-                why = ("기준 판독이 없음" if selected is None
-                       else f"기준 판독 엔진 {selected['engine']}이 이번에 돌지 않았고 고친 내용으로 고정된 판독도 아님"
-                       if selected["engine"] not in successful and not kept
-                       else f"기준 판독({selected['engine']})의 문서 종류·방향 {'/'.join(map(str, _run_profile(selected)))} ≠ "
-                            f"이번 {'/'.join(expected)}" if _run_profile(selected) != expected
-                       else f"기준 판독({selected['engine']})의 해상도 {selected.get('request', {}).get('dpi')} ≠ 이번 {args.dpi}"
-                       if selected.get("request", {}).get("dpi") != args.dpi else "")
-                if why:
-                    ran = ", ".join(sorted(successful)) or "없음"
-                    raise ComparisonError(f"이번 조건에서 성공한 로컬 기준 판독이 없습니다({why} · 이번에 읽은 엔진: {ran}). "
-                                          "이전 판독은 보존했습니다.")
-                if kept:
-                    cli.log(f"  {number}쪽: 기준 판독은 고친 내용을 지키려고 고정한 {selected['engine']} 판독"
-                            "(이번에 돌지 않은 엔진 — 저장된 판독을 그대로 씀)")
+                selected = _current_baseline(project, number, args, outcome, cli.log)
                 # A page finished under the same conditions (no engine ran again, same key, review done):
                 # nothing to crop, plan, read or write again.
                 if (resume == "unfinished" and old and not getattr(args, "force", False) and not outcome.get("completed")
@@ -1347,7 +1395,6 @@ def _command(args, *, work=None, doc=None, pool=None):
                     summaries[str(number)] = done
                     if review_enabled and (done.get("status") == "needs-local-review" or done.get("unlocalized_targets")):
                         incomplete.append(number)
-                    completed.append(number)
                     from .state import review_page_mark
                     cli.page_event(number, review_page_mark(done, success='record'))
                     cli.log(f"  {number}쪽: " + ("사람 검수 대기 — 자동 검증 재실행 안 함 · 기존 기록 보존" if _human_review_only(done)
@@ -1378,38 +1425,9 @@ def _command(args, *, work=None, doc=None, pool=None):
                         "([중지]를 누르면 끝난 쪽까지 저장하고, 남은 쪽은 다음 실행에서 이어 검증).")
             if split.finish() == 130:
                 return 3 if storage_fault else 130
-        state = work.load_state()                    # after the workers: their pages' statuses are in it
-        calls = tally["calls"]
-        state["local_first_last_run"] = {"calls": calls, "cap": cap, "failed_pages": failed,
-                                         "incomplete_review_pages": incomplete, "pages": summaries}
-        work.save_state(state)
-        completed = [n for n in pages if work.load_record(n)]
-        if not work.source_matches(args.dpi):
-            cli.log("원본이 변경되어 문서 출력을 중단했습니다. 완료 기록은 보존했습니다.")
-            return 2
-        if not completed:
-            return 3 if failed else 2
-        if getattr(args, 'local_review_only', False):
-            cli.log(f'미완료 검증 끝: 구간 검증 {calls}회 · 상한 {cap or "없음"} · 기존 OCR·교정문·출력 문서 보존')
-            return 3 if failed else 4 if incomplete else 0
-        # Local review is the only model path; document assembly must stay offline.
-        build_args = copy.copy(args)
-        build_args.no_context_model = True
-        if layout_lines:
-            build_args._source_layout_lines = layout_lines
-        if pdf_only:
-            rc = cli.make_textlayer(build_args, work, completed)
-        elif getattr(args, 'defer_recheck_hwpx', False):
-            rc = 0
-        else:
-            if getattr(args, 'source_review', False) and pool is not None:
-                pool.close()
-            rc = cli.cmd_build(build_args, work, doc)
-        cli.cmd_review(build_args, work, doc)
-        cli.cmd_report(build_args, work, doc)
-        cli.log(f"끝: 로컬 우선 인식 · 이번 실행 구간 검증 {calls}회 · 상한 {cap or '없음'} · 비교 프로젝트 {project.project_path}")
-        cli.log("AI 수정 제안은 비교·교정 창에서 채택·기각합니다. 원시 판독과 사람 교정은 보존됩니다.")
-        return rc or (3 if failed else 4 if incomplete else 0)
+        summary = {"calls": tally["calls"], "cap": cap, "failed_pages": failed,
+                   "incomplete_review_pages": incomplete, "pages": summaries}
+        return _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summary)
     except ProjectStorageError as exc:
         storage_fault.append(exc)
         cli.CANCEL.set()

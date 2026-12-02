@@ -501,6 +501,12 @@ def _normal_plain(text: str, start: int, converter: Callable[[str], str], rules:
         result.proposals.append(dict(begin=match.start(), end=match.end(), source=match.group(),
                                      candidates=["云", "雲"], stage="yun_context", rule_ids=[],
                                      reason="어구 참고(확정 아님): " + reason))
+    # An explicit name spelling must survive OpenCC's 岳/嶽 ambiguity and MSR review.
+    if options.korean_forms and (active_hanja is None or any(
+        r['mode'] == 'auto' and (r['find'], r['replace']) == ('景嶽', '景岳') for r in active_hanja
+    )):
+        for match in re.finditer('景岳', result.text):
+            preserved_origins.update(result.origins[match.start():match.end()])
     _semantic_proposals(result, text, start, converted, rules, ambiguous, custom_hanja=active_hanja is not None,
                         preserved_origins=preserved_origins)
     result.proposals.sort(key=lambda p: p["begin"])

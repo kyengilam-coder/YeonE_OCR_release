@@ -38,6 +38,11 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
     try:
         app.withdraw()
         app._use_pdf(str(source))
+        assert app._build_opts()[app._build_opts().index("--layout") + 1] == "source"
+        direction = app.v_mode.get()
+        app.v_mode.set(gui.MODE_LABELS["vertical"])
+        assert app._build_opts()[app._build_opts().index("--layout") + 1] == "page"
+        app.v_mode.set(direction)
         remember(app.cfg, source, ResultVersion(str(active.dir), "재판독"))
         app.use_book_rule(str(rule))
         select_template(app.v_template, app.v_layout, str(template))
@@ -77,6 +82,17 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
             assert Path(parsed.work) == active.dir and Path(parsed.out).parent == active.out_dir
             menu.invoke(2)
             assert Path(cli.build_parser().parse_args(launch.call_args.args[0]).work) == original.dir
+            entry = menu.index("end")
+            assert menu.entrycget(entry, "label") == "정밀 재인식한 후 별도 내보내기"
+            precise_menu = menu.nametowidget(menu.entrycget(entry, "menu"))
+            assert precise_menu.entrycget(0, "label") == "원본 배치 HWPX"
+            precise_menu.invoke(0)
+            precise_hwpx = cli.build_parser().parse_args(launch.call_args.args[0])
+            assert precise_hwpx.mixed_line_recheck and precise_hwpx.layout == "source"
+            assert Path(precise_hwpx.work) == active.dir
+            precise_menu.invoke(1)
+            precise_pdf = cli.build_parser().parse_args(launch.call_args.args[0])
+            assert precise_pdf.mixed_line_recheck and precise_pdf.cmd == "textlayer"
         assert cli.main(args) == 0
         output, = active.out_dir.glob("*.hwpx")
         with ZipFile(output) as package:

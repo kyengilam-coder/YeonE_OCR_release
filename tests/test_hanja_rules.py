@@ -25,6 +25,16 @@ def test_paozhi_is_an_editable_phrase_not_global_zhi_replacement():
     assert normalize_text('炮制',options=NormalizationOptions(hanja_rules=rules)).text=='炮制'
 
 
+def test_jingyue_name_is_automatic_and_cannot_be_reopened_for_review():
+    rule = next(r for r in default_hanja_rules() if r['find'] == '景嶽')
+    assert (rule['replace'], rule['mode']) == ('景岳', 'auto')
+    for rules in (None, default_hanja_rules()):
+        resolver = Mock(batch_size=32)
+        result = normalize_text('五嶽景嶽張景岳', options=NormalizationOptions(hanja_rules=rules), resolver=resolver)
+        assert result.text == '五嶽景岳張景岳'
+        resolver.assert_not_called()
+
+
 def test_dried_ginger_phrase_covers_partial_forms_and_preserves_surname():
     for rules in (None,default_hanja_rules()):
         out=normalize_text('干姜，干薑，姜先生。',options=NormalizationOptions(hanja_rules=rules))

@@ -29,7 +29,7 @@ def fake_app(gui, cfg: dict, **over):
     app = types.SimpleNamespace(cfg=cfg, _cfg_loaded=copy.deepcopy(cfg), _preset_ref=over.get("preset", cfg.get("preset", gui.DEFAULT_PRESET)),
                                 **{"v_" + k: Var(x) for k, x in v.items() if k != "preset"})
     app.check_list_mode = lambda: "none"; app.memo_mode = lambda: "notice"; app.collate_policy = lambda: "sure"; app.collate_memo_mode = lambda: "notice"
-    app.media_res_key = lambda: "high"; app.mode_key = lambda i: "auto"; app.page_think_key = lambda: "auto"; app.page_mres_key = lambda: "auto"
+    app.media_res_key = lambda: "high"; app.mode_key = lambda tab=None: "auto"; app.page_think_key = lambda: "auto"; app.page_mres_key = lambda: "auto"
     app.pdf = lambda: "book.pdf"; app._remember_inputs = lambda: None; app._save_book = mock.Mock()   # 책별 설정은 test_book_settings
     app.layout_key = lambda: next((k for k, lab in gui.LAYOUT_LABELS.items() if lab == app.v_layout.get()), "page")
     return app
@@ -297,6 +297,7 @@ class CostPlanWindow(unittest.TestCase):
             go.assert_called_once_with([])                                                  # 사용자가 [예]를 골랐을 때만
         plan = costplan.count_plan(app._plan_input("run"))
         self.assertEqual(plan["errors"], [])
+        app.v_layout.set(self.gui.LAYOUT_LABELS["flow"])
         with mock.patch.object(cli, "normalization_plan", side_effect=RuntimeError("boom")):
             plan = costplan.count_plan(app._plan_input("run"))                              # 한 단계만 실패: 물을 것이 0 이어도 창을 띄운다
         for choice, want in (("without", ["--no-adjudicate", "--no-context-model"]), ("all", []), (None, None)):
