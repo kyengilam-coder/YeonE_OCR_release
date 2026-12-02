@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import contextlib
+import gc
 import importlib
 import importlib.metadata
 import io
@@ -1419,6 +1420,12 @@ def run(report_path: Path) -> int:
         except Exception as exc:
             report["checks"].append({"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}",
                                      "traceback": traceback.format_exc()})
+        # A section's Tk windows are destroyed but kept alive by reference cycles until the cyclic
+        # garbage collector runs. Left alone, that can happen inside a later section's worker thread
+        # (local OCR, AI review): the last reference to the Tcl interpreter is then dropped on the
+        # wrong thread and Tcl aborts the whole process ("Tcl_AsyncDelete: async handler deleted by
+        # the wrong thread"). Collect here, on the main thread, once the section's frames are gone.
+        gc.collect()
 
     packages = {"pymupdf": "pymupdf", "PIL": "pillow", "numpy": "numpy", "cv2": "opencv-python-headless",
                 "pydantic": "pydantic", "google.genai": "google-genai", "openai": "openai", "anthropic": "anthropic",
