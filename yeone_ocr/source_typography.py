@@ -9,6 +9,7 @@ from .schema import PageReading, TEXT_KINDS, TITLE_KINDS, bbox_frac, paragraph_t
 from .hwpx_output_rules import HwpxOutputRules
 from .source_entry_headings import GENERAL_SECTION_LABELS, source_entry_rows, source_line
 
+_COPYRIGHT = re.compile(r'ISBN|\bCIP\b|판권|版[权權]|copyright|责任编辑|責任編輯|출판등록', re.I)
 _IMPRINT = re.compile(r'ISBN|CIP|版权|版權|판권|原著|资助出版|資助出版', re.I)
 _NUMBERED_SECTION = re.compile(r'(?:[一二三四五六七八九十]+[、．.]|[0-9]{1,2}[．.])\s*[^。？！,，.;；]{2,42}')
 _DEPARTMENT = re.compile(r'[\u3400-\u9fff]{1,7}部')
@@ -184,8 +185,10 @@ def _front_rows(record, regions, page, lines, matches, hints):
     entries = [(r, (r.title_text or ' '.join(paragraph_text(p) for p in r.paragraphs)).strip())
                for r in regions if r.kind in TEXT_KINDS | TITLE_KINDS]
     entries = [(r, text) for r, text in entries if text]
-    if not (record['pdf_page'] <= 16 and len(lines) <= 24 and 1 < len(entries) <= 30
-            and any(_IMPRINT.search(text) for _, text in entries)):
+    copyright_at = next((i for i, (_, text) in enumerate(entries) if _COPYRIGHT.search(text)), None)
+    if not (record['pdf_page'] <= 16 and (
+            copyright_at is not None and len(entries) <= 55 or
+            len(lines) <= 24 and 1 < len(entries) <= 30 and any(_IMPRINT.search(text) for _, text in entries))):
         return
     width, height = page.cropbox.width, page.cropbox.height
     if not lines:
@@ -193,10 +196,20 @@ def _front_rows(record, regions, page, lines, matches, hints):
                  for (region, _) in entries if region.bbox != [0, 0, 1000, 1000]
                  for y0, x0, y1, x1 in (region.bbox,)]
     if len(lines) < 2:
+        if copyright_at is not None:
+            record['_source_front_page'] = True
         return
     first_box = min((box for box, _ in lines), key=lambda box: box[1])
     typical = median(box[3] - box[1] for box, _ in lines)
     record['_source_front_page'] = True
+    if copyright_at is not None:
+        # Only split a mixed opening page when a measured or declared title precedes the imprint.
+        before = entries[:copyright_at]
+        if any(r.kind in TITLE_KINDS or
+               (20 <= r.bbox[2]-r.bbox[0] <= 160 and r.bbox[1] > 100 and r.bbox[3] < 900
+                and abs(r.bbox[1]+r.bbox[3]-1000) <= 130 and len(t) <= 35)
+               for r, t in before):
+            hints.setdefault(entries[copyright_at][0].id, {})['front_section_start'] = True
     for index, (region, text) in enumerate(entries):
         if region.bbox == [0, 0, 1000, 1000]:
             found = matches.get(heading_key(text), ())

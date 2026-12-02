@@ -207,7 +207,7 @@ def exclude_marginalia(records, *, source_pdf=None, use_scan_rules=False):
             text=paragraph_text(region.paragraphs[0]).strip() if len(region.paragraphs)==1 else ''
             reason=''
             y0,x0,y1,x1=region.bbox
-            folio = re.fullmatch(r'[\s·•・.。]*(\d{1,4})[\s·•・.。]*', text)
+            folio = re.fullmatch(r'[\s·•・.。,，—–-]*(\d{1,4})[\s·•・.。,，—–-]*', text)
             side_bbox = side_titles.get(reading.pdf_page, {}).get(region.id)
             if folio and (region.kind == '쪽번호' or y0 >= 920 and x1-x0 <= 145 and not contents):
                 reason='여백의 쪽번호'
@@ -408,7 +408,7 @@ def prepare_records(records, *, common_layout=False, citation=None, headings=Non
     contents_pages = set()
     if source_pdf is not None:
         from .contents_layout import bookmark_contents, prepare_contents_pages
-        from .index_layout import prepare_list_pages
+        from .index_layout import mark_detached_index_entries, prepare_list_pages
         types = page_types or {}
         contents_pages = bookmark_contents(source_pdf) | set(types.get('목차', ())) | set(types.get('차례', ()))
         prepare_list_pages(output, source_pdf, set(types.get('색인', ())), contents_pages=contents_pages)
@@ -416,6 +416,7 @@ def prepare_records(records, *, common_layout=False, citation=None, headings=Non
             from .adaptive_layout import apply_index_geometry
             apply_index_geometry(output, types)
         prepare_contents_pages([r for r in output if not r.get('_source_index_page')], source_pdf, page_types)
+        mark_detached_index_entries(output, source_pdf, types.get('색인', ()))
         if common_layout and infer_entries:
             from .source_entry_headings import catalogue_names
             entry_catalogue = catalogue_names(source_pdf, output, contents_pages)
@@ -444,7 +445,7 @@ def prepare_records(records, *, common_layout=False, citation=None, headings=Non
                 continue
             paragraph = region.paragraphs[0]
             text = paragraph_text(paragraph).strip()
-            if region.id in list_regions:
+            if region.id in list_regions or record.get('_common_layout_regions', {}).get(region.id, {}).get('detached_index'):
                 paragraph.continues_from_previous = False
                 previous = False
                 continue
@@ -520,7 +521,7 @@ def _replace(block, pattern, replacement, *, protect=False):
     block.remap(''.join(pieces),origins)
 
 
-def _separate_editorial_notes(block):
+def _separate_editorial_notes(block, *, style_notes=False):
     """Keep explicit printed notes, separating them from the quoted body."""
     if block.type!='para':return [block]
     marks=[(m.start(),m.end()) for m in MARK_RE.finditer(block.text)]
@@ -534,7 +535,7 @@ def _separate_editorial_notes(block):
         if head.text:result.append(head)
     # Numbered explanations are split only after an explicit 注 marker;
     # unrelated bracketed numbers in ordinary prose are left alone.
-    positions=[m.start() for m in re.finditer(r'[\[［][0-9０-９]{1,3}[\]］]',tail.text)]
+    positions=[m.start() for m in re.finditer(r'[\[［〔][0-9０-９]{1,3}[\]］〕]|[①-⑳]',tail.text)]
     first=len(marker.group())
     cuts=[p for p in positions if p>first and tail.text[first:p].strip()]
     offset=0
@@ -545,6 +546,9 @@ def _separate_editorial_notes(block):
         result.append(head);offset=position
     tail.role='quotation' if block.role=='citation_source' else block.role
     result.append(tail)
+    if style_notes:
+        for item in result[1 if marker.start() else 0:]:
+            item.layout = dict(item.layout, source_layout_para='footnote', page_break_before=False)
     return result
 
 
@@ -569,7 +573,9 @@ def _separate_entry_fields(block, entry_field):
 
 def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rules=HwpxOutputRules(), field_labels=None):
     """Inline herb headings, keep one blank paragraph, and remap all evidence."""
-    blocks=deepcopy(blocks); separated=[]
+    from .index_layout import join_detached_index_entries
+
+    blocks=join_detached_index_entries(deepcopy(blocks)); separated=[]
     for block in blocks:
         title=(numbered_source_title(block.text,titles) or fused_entry_title(block.text,titles)) if block.type=='para' and not (block.layout.keys() & {'source_contents','front_row'}) else None
         if title:
@@ -596,7 +602,7 @@ def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rul
         entry_field = field_pattern(field_labels)
         joined = [part for block in joined for part in _separate_entry_fields(block, entry_field)]
     output=[]; stats={'entries':0,'removed_line_breaks':0,'blank_paragraphs':0,'removed_character_spaces':0}
-    for b in (part for block in joined for part in ([block] if 'source_contents' in block.layout else _separate_editorial_notes(block))):
+    for b in (part for block in joined for part in ([block] if 'source_contents' in block.layout else _separate_editorial_notes(block, style_notes=output_rules.footnote_groups))):
         if 'source_contents' in b.layout:
             output.append(b)
             continue

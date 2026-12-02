@@ -10,7 +10,7 @@ from .source_lists import _pdf_lines, separator_shape, visible_gap_shape
 from .toc_tabs import ENTRY, list_entry
 from .collate.hwpx_edit import HP
 
-CONTENTS = re.compile(r'^(?:tableofcontents|contents|목차|차례|목록|총목|[總总]目|目[次錄录])$', re.I)
+CONTENTS = re.compile(r'^(?:tableofcontents|contents|목차|차례|목록|총목|(?:原[書书])?[總总]目|원서총목|目[次錄录])$', re.I)
 CELL = re.compile(r'[^\d\s][^\d\n]*?\d{1,4}(?!\d)')
 SENTENCE = re.compile(r'[。！？!?；;：:〔〕\n]')
 VOLUME = re.compile(r'卷\s*第|^第.{1,5}卷|^제.{1,5}권')
@@ -94,6 +94,12 @@ def _classify_rows(items, page, suggested):
         return []
     located = [(i, box) for i, (_, box) in items.items() if box[2] - box[0] < .065]
     rows = _physical_rows(located) if len(located) == len(items) else []
+    if not rows and explicit >= 3 and len(located) >= len(items)*.70:
+        # A few OCR boxes cover multiple lines. Keep those out of the geometry
+        # estimate without preventing reliable narrow labels/folios from joining.
+        rows = _physical_rows(located)
+        rows.extend([[(i, box)] for i, (_, box) in items.items() if (i, box) not in located])
+        rows.sort(key=lambda row: min((box[0]+box[2])/2 for _, box in row))
     if rows:
         grids = [[(i, box) for i, box in row if cell_counts[i] == 1
                   and not ENTRY.search(items[i][0]) and not VOLUME.search(items[i][0])] for row in rows]
@@ -136,7 +142,7 @@ def _classify_rows(items, page, suggested):
         elif match and (ENTRY.search(text) or VOLUME.search(text) or (not stops and len(cells) == 1)):
             mode = 'outline'
             leader = separator_shape(match['leader']) or 'NONE'
-            if leader == 'NONE' and rows and len(group) > 1 and items[group[-1]][0].isdigit():
+            if leader == 'NONE' and rows and len(group) > 1 and re.fullmatch(r'[（(]?\s*\d{1,4}\s*[)）]?', items[group[-1]][0]):
                 _, (_, _, _, left) = items[group[-2]]
                 _, (folio_top, right, bottom, _) = items[group[-1]]
                 leader = visible_gap_shape(page, (left, folio_top - .01, right, bottom)) or 'NONE'
@@ -263,6 +269,9 @@ def paragraph_format(doc, base, text, layout, width, cache, source_shape=None):
             1 if east_asian_width(c) in 'WF' else .55 for c in cell))))
             for left, right, cell in zip(edges, edges[1:], text.split('\t'))))
         align, tab_type, after = 'LEFT', 'LEFT', 50
+    elif mode == 'reference':
+        positions = tuple(round(available * stop) for stop in layout['stops'])
+        align, tab_type, size, after = 'LEFT', 'LEFT', source_shape.get('size', 10), 110
     elif mode == 'outline':
         positions = (available,)
         align, tab_type, size, after = 'LEFT', 'RIGHT', 11, 130

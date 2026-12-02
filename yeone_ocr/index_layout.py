@@ -201,3 +201,84 @@ def apply_index_columns(doc, index_rows):
                 section.mark_dirty()
             previous = row
     return count
+
+_INDEX_HEADING = re.compile(r'(?:索引|색인|\bindex)$', re.I)
+_DETACHED_REF = re.compile(r'^[\s.…⋯·．•—–-]*(?:[（(]\s*)?\d{1,4}(?:\s*[-－]\s*\d{1,3})?'
+                           r'(?:\s*[、,，]\s*\d{1,4}(?:\s*[-－]\s*\d{1,3})?)*[\s)）]*$')
+_END_LEADER = re.compile(r'[\s\t]*(?:[.…⋯·．•]\s*){2,}$')
+
+
+def mark_detached_index_entries(records, source, classified_pages=()):
+    """Mark independent label/reference boxes only on a confirmed index page."""
+    pages = set(classified_pages)
+    outline = source.get_toc()
+    for i, (level, title, start) in enumerate(outline):
+        if not _INDEX_HEADING.search(title.strip()) or start < 1:
+            continue
+        end = next((n for depth, _, n in outline[i+1:] if depth <= level and n > start), len(source)+1)
+        pages.update(range(start, min(end, len(source)+1)))
+    for record in records:
+        number = record['pdf_page']
+        if number not in pages or record.get('_source_index_page') or record.get('_source_contents_page'):
+            continue
+        reading = PageReading.model_validate(record['merged'])
+        text_rows = [(r, paragraph_text(r.paragraphs[0]).strip()) for r in reading.regions
+                     if r.kind in TEXT_KINDS and len(r.paragraphs) == 1
+                     and 75 <= r.bbox[0] < r.bbox[2] <= 910 and r.bbox[2]-r.bbox[0] <= 52]
+        references = [(r, t) for r, t in text_rows if _DETACHED_REF.fullmatch(t)]
+        labels = [(r, t) for r, t in text_rows if len(t) <= 64 and t[:1].isalpha()
+                  and not re.search(r'[:：。！？;；]', t) and not list_entry(t)]
+        matched = {}
+        for ref, _ in references:
+            top, left, bottom, _ = ref.bbox
+            candidates = []
+            for label, caption in labels:
+                y, x, end, right = label.bbox
+                same_row = abs(top+bottom-y-end) <= 15 and min(end, bottom)-max(y, top) >= 6
+                gap = left-right
+                if same_row and 4 <= gap <= 380 and (x < 495) == (left < 505):
+                    if _END_LEADER.search(caption) or gap >= 55:
+                        candidates.append(label)
+            if len(candidates) == 1:
+                label = candidates[0]
+                matched.setdefault(label.id, []).append((label, ref))
+        unique = [pairs[0] for pairs in matched.values() if len(pairs) == 1]
+        if not unique:
+            continue
+        hints = record.setdefault('_common_layout_regions', {})
+        for label, ref in unique:
+            for region, role in ((label, 'label'), (ref, 'reference')):
+                hints.setdefault(region.id, {})['detached_index'] = (number, label.id, role)
+                region.paragraphs[0].continues_from_previous = False
+        record['merged'] = reading.model_dump()
+
+
+def join_detached_index_entries(blocks):
+    """Join the two source boxes while preserving character ranges and bookmarks."""
+    references = {tuple(tag[:2]): block for block in blocks
+                  if (tag := block.layout.get('detached_index')) and tag[2] == 'reference'}
+    confirmed = {tuple(tag[:2]) for block in blocks
+                 if (tag := block.layout.get('detached_index')) and tag[2] == 'label'}
+    result = []
+    for block in blocks:
+        tag = block.layout.get('detached_index')
+        if not tag or tuple(tag[:2]) not in references or tuple(tag[:2]) not in confirmed:
+            result.append(block)
+            continue
+        if tag[2] == 'reference':
+            continue
+        right = references[tuple(tag[:2])]
+        end = _END_LEADER.search(block.text)
+        if end:
+            block.remap(block.text[:end.start()], list(range(end.start())))
+        prefix = re.match(r'^[\s.…⋯·．•—–-]+', right.text)
+        if prefix:
+            right.remap(right.text[prefix.end():], list(range(prefix.end(), len(right.text))))
+        block.extend('\t')
+        block.extend(right.text, spans=right.spans, cstyles=right.cstyles, memos=right.memos, anchors=right.anchors)
+        block.layout.update(continue_contents=True, source_contents={
+            'row': tuple(tag[:2]), 'slot': 0, 'mode': 'reference', 'stops': (.38,),
+            'leader': 'NONE', 'columns': [], 'start': False, 'before': 0, 'center': False,
+        })
+        result.append(block)
+    return result

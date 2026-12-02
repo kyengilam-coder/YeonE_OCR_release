@@ -129,6 +129,8 @@ def apply_common_layout(blocks, *, front_pages=(), break_front_pages=True, mark_
         front_heading = hint.get('front_section') and block.type=='heading' and has_content
         key = re.sub(r'\s','',block.text).casefold() if front_heading else None
         front_break = bool(break_front_pages and seen and block.page != previous_page and block.page in front_pages)
+        if break_front_pages and hint.get('front_section_start') and seen:
+            front_break = True
         if break_front_pages and front_heading:
             front_break |= seen and key not in front_headings
             front_headings.add(key)
