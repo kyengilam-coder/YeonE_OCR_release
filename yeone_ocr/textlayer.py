@@ -111,11 +111,14 @@ def token_positions(text: str, *, preserve_spaces=False) -> list[tuple[str | Non
         # are semantic and must survive even when no donor layer is available.
         def latin(c):
             return c.isascii() or 'LATIN' in unicodedata.name(c, '') or '\u2010' <= c <= '\u2027'
+        def hangul(c):
+            return '\uac00' <= c <= '\ud7a3' or '\u3131' <= c <= '\u318e'
         if preserve_spaces:
             spaces = {m.start(2) for m in re.finditer(r'(\S)(\s+)(?=\S)', part)}
         else:
+            # Korean word spacing is part of the text too (\u5730\u9ec3 \ub4f1\uc5d0, \ubc30\ub2f9\uccb4\ub294 \uc0b0): keep a space next to Hangul.
             spaces = {i for m in re.finditer(r'(\S)([ \t]+)(?=\S)', part)
-                      if latin(m.group(1)) and latin(part[m.end()])
+                      if (latin(m.group(1)) and latin(part[m.end()])) or hangul(m.group(1)) or hangul(part[m.end()])
                       for i in range(m.start(2), m.end(2))}
         return [((' ' if i in spaces else c), offset+i) for i,c in enumerate(part)
                 if not c.isspace() or i in spaces]

@@ -183,11 +183,16 @@ def _page_layout(source, aligned, *, cover_position, record):
                               for top,left,bottom,right in grid_boxes(page_image))
         except ImportError:
             pass
-    if tables:
-        layout.rows = measured_rows(aligned, excluded=tables)
-        boxes = [box for box in boxes if not any((box & table).get_area() >= .88*box.get_area() for table in tables)]
-        layout.artwork.extend(_artwork(source, table, dpi=265) for table in tables)
-    layout.artwork.extend(_artwork(source, box) for box in boxes if not box.is_empty)
+    boxes = [box for box in boxes if not box.is_empty
+             and not any((box & table).get_area() >= .88*box.get_area() for table in tables)]
+    # The pasted artwork already shows its own labels (atom symbols, figure letters). Writing the OCR of
+    # those labels again draws large text over the picture. A box covering most of the page is more
+    # likely a misread region than a figure, so its text stays editable.
+    covered = [*tables, *(box for box in boxes if box.get_area() < .6*w*h)]
+    if covered:
+        layout.rows = measured_rows(aligned, excluded=covered)
+    layout.artwork.extend(_artwork(source, table, dpi=265) for table in tables)
+    layout.artwork.extend(_artwork(source, box) for box in boxes)
     layout.rules = _printed_rules(dark, w, h)
     if tables:
         layout.rules = [(x0,y0,x1,y1) for x0,y0,x1,y1 in layout.rules if not any(

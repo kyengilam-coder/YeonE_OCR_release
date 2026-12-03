@@ -1836,6 +1836,15 @@ def _output_records(work, records, source, **review):
     return deepcopy(records)
 
 
+def _chem_output_records(doc, records, args):
+    """Chemical structures go into the document as source pictures, not as lines of atom labels."""
+    if not getattr(args, "chem_structures", True):
+        return records
+    from .chem_structures import structure_output_records
+    with DOC_LOCK:
+        return structure_output_records(records, doc, log=log)
+
+
 def _refine_output_records(work, doc, records, args, protected_pages, *, reread):
     from .mixed_line_recheck import refine_records
 
@@ -1864,6 +1873,7 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
         if not already_reviewed:
             review = {"protected_pages": protected} if precise else {}
             records = _output_records(work, records, args.pdf, **review)
+        records = _chem_output_records(doc, records, args)
         if not (precise and already_reviewed):
             records = _refine_output_records(work, doc, records, args, protected, reread=precise)
         if any(record.get("mode") == "vertical" for record in records):
@@ -1973,6 +1983,13 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         log(error + ' — 문서를 만들지 않았습니다(판독 기록은 그대로)'); return False
     if not interim:
         args._normalization_incomplete = False
+        from .script_detection import mismatch_warning
+        try:
+            warning = mismatch_warning(records, work.load_state())
+        except (OSError, ValueError):
+            warning = None
+        if warning:
+            log(warning)
     if not interim and getattr(args, "layout", None) == "source":
         return _build_source_output(work, doc, records, args, document_stem, source_pdf_out, note_evidence is not None)
     import copy
@@ -1980,6 +1997,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         records = copy.deepcopy(records) if interim or note_evidence is not None else _output_records(work, records, args.pdf)
     except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
         log(f'오류: 교정 기록을 적용하지 못했습니다: {exc} — 문서를 만들지 않았습니다.');return False
+    if not interim:
+        records = _chem_output_records(doc, records, args)
     bookmark_policy = 'legacy' if interim else getattr(args, 'hwpx_bookmarks', 'legacy')
     edit_document = not interim and not getattr(args, 'no_document_editing', False)
     auto_layout = not interim and getattr(args, 'layout', None) == 'auto'
@@ -3165,6 +3184,9 @@ def build_parser():
         p.add_argument("--out", help="출력 파일 이름(확장자 제외)")
         p.add_argument("--figure-min-mm", type=float, default=70)
         p.add_argument("--figure-large-min-mm", type=float, default=120, help="나경도·복잡한 표·계통도 최소 폭")
+        p.add_argument("--chem-structures", action=argparse.BooleanOptionalAction, default=True,
+                       help="화학구조식(OH·HO·CH₂OH·OGlc 같은 원자 기호 줄 묶음)을 원본 그림으로 넣고 원자 기호 줄은 본문에서 뺌(기본 켬). "
+                            "판독 기록은 그대로. 끄려면 --no-chem-structures")
         p.add_argument("--no-join-pages", action="store_true", help="앞 쪽에서 이어지는 문단을 잇지 않음")
         p.add_argument("--whole-offset", type=int, default=None, help="분할 전 전체 PDF 쪽수 = PDF 쪽수 + N 을 기록에 함께 적음")
         p.add_argument("--append-report", action="store_true", help="문서 끝에 〔작업 기록〕 덧붙임")
@@ -3294,6 +3316,9 @@ def build_parser():
                    help="local-first(기본)=기존 로컬 우선; local-fast=빠른 로컬 인식; local-fast-review=빠른 로컬과 AI 선별 검증 병행; ai-full=전체 쪽 AI 판독")
     p.add_argument("--local-engine-root", help="tools 폴더를 포함하는 로컬 엔진 설치 루트")
     p.add_argument("--local-profile", choices=("traditional", "simplified", "mixed"), default="traditional")
+    p.add_argument("--local-profile-check", action=argparse.BooleanOptionalAction, default=True,
+                   help="번체·간체로 읽기 전에 원본 글자층(없으면 Tesseract 표본 쪽)에서 한글을 찾아, 한글 책이면 "
+                        "한글·한자 혼용(mixed)으로 바꿔 읽음(기본 켬). 중국어 모델은 한글을 읽지 못함. 끄려면 --no-local-profile-check")
     p.add_argument("--local-ai-review", action=argparse.BooleanOptionalAction, default=True,
                    help="로컬 인식의 의심 구간을 구독 또는 API로 검증(연결이 없으면 대상으로 보관). 끄더라도 --local-ai-page 쪽 판독은 별도")
     p.add_argument("--local-engine-plan", choices=("all", "fast"), default="all",

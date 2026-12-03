@@ -485,3 +485,11 @@ class ControlCharacters(unittest.TestCase):
                               ("\ud800", [4, 0, 5, 1]), ("地", [5, 0, 6, 1])], how="ink")
         self.assertEqual(TL.drop_bad_chars([line]), 3)
         self.assertEqual([c for c, _ in line.chars], ["天", None, None, "\t", None, "地"])
+
+
+def test_korean_word_spaces_stay_in_the_text_layer():
+    from yeone_ocr.textlayer import tokens
+    # Korean word spacing is part of the text; Chinese runs keep no spaces; Latin words keep theirs.
+    assert "".join(c or "?" for c in tokens("배당체는 산 또는 地黃 등에")) == "배당체는 산 또는 地黃 등에"
+    assert "".join(c or "?" for c in tokens("神農 本草經")) == "神農本草經"
+    assert "".join(c or "?" for c in tokens("iridoid glycosides")) == "iridoid glycosides"

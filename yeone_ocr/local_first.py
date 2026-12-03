@@ -1065,6 +1065,12 @@ def _command(args, *, work=None, doc=None, pool=None):
         pages = parse_pages(getattr(args, "pages", None), len(doc))
         work.ensure_pages(pages, len(doc))
         cli.resolve_mode(args, doc, work)
+        source = _source(work, doc)
+        # Hangul read by the Chinese-only models becomes look-alike Han (口·是·日) or vanishes, and every
+        # HWPX built from those readings carries it. Correct the document kind before any engine runs.
+        from .script_detection import ensure_profile
+        ensure_profile(args, doc, work, pages, source=source, log=cli.log, lock=cli.DOC_LOCK,
+                       should_stop=cli.CANCEL.is_set)
         fast_mode = getattr(args, "ocr_strategy", None) in FAST_STRATEGIES and not getattr(args, "local_review_only", False)
         quick = fast_mode and args.mode == "horizontal_zh" and args.local_profile != "mixed"
         collect_layout = fast_mode and not pdf_only and not getattr(args, "no_document_editing", False) and Path(args.pdf).suffix.lower() == ".pdf"
@@ -1079,7 +1085,6 @@ def _command(args, *, work=None, doc=None, pool=None):
             args.print_offset = state.get("print_offset")
             if args.print_offset is None:
                 args.print_offset = cli.detect_print_offset(doc)
-        source = _source(work, doc)
         resume = getattr(args, "local_resume", "unfinished") or "unfinished"
         project = _project(source, work, lazy_pages=resume == "continue" and not getattr(args, "local_review_only", False))
         with work._lock:
