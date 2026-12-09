@@ -53,7 +53,7 @@ class ResultNavigation:
 
     def _build_result_selector(self, parent):
         row = ttk.Frame(parent)
-        row.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(self.px(8), 0))
+        row.grid(row=6, column=0, columnspan=2, sticky='ew', pady=(self.px(8), 0))
         ttk.Label(row, text='현재 결과').pack(side='left')
         self.v_result_version = tk.StringVar(value='기본 작업')
         self.result_select = ttk.Menubutton(row, textvariable=self.v_result_version, width=1)

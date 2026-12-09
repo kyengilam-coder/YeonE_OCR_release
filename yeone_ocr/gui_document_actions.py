@@ -66,9 +66,12 @@ def export_menu(app, button):
 
 
 def review_menu(app, button):
-    if not app._need_pdf():
-        return
     menu = tk.Menu(app, tearoff=False)
+    menu.add_command(label='AI 문서 편집…', command=lambda: open_ai_document_editor(app))
+    if not app.pdf():
+        _show(app, menu, button)
+        return
+    menu.add_separator()
     recheck = (public_root(app.selected_result_work()) / '재판독_비교.json').is_file()
     if recheck:
         menu.add_command(label='재판독 변경 검토·확정', command=app.open_review)
@@ -77,6 +80,28 @@ def review_menu(app, button):
         menu.add_command(label='쪽별 판독 표시 보기', command=app.open_review)
     menu.add_command(label='모델별 판독 비교·교정', command=app.open_local_comparison)
     _show(app, menu, button)
+
+
+def open_ai_document_editor(app):
+    from .gui_ai_document_edit import AIDocumentEditor
+    from .gui_result_versions import ResultNavigation
+
+    if app.running:
+        messagebox.showinfo("AI 문서 편집", "현재 OCR이 끝난 뒤 AI 문서 편집을 열어 주세요.", parent=app)
+        return
+    source = app.pdf()
+    work = app.selected_result_work() if source else None
+    directory = public_root(work) / 'out' if work is not None else None
+    hwpx = ResultNavigation._result_file(app, '.hwpx') if source else None
+
+    def saved(pdf, path):
+        if source and Path(pdf).resolve() == Path(source).resolve() and path.parent == directory:
+            try:
+                app.select_output_file(work, path, label='AI 편집본', source=pdf)
+            except (OSError, ValueError):
+                app._append(f"AI 편집본 저장 · {path}\n")
+
+    AIDocumentEditor(app, pdf=source, hwpx=hwpx, output_directory=directory, on_saved=saved)
 
 
 def gemini_app_menu(app, button):

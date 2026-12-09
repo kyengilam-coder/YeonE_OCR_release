@@ -1,0 +1,470 @@
+"""The AI document editor's PDF reference, chat, and before/after preview."""
+from __future__ import annotations
+
+from pathlib import Path
+from queue import Empty, Queue
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
+
+from .ai_document_edit import Document, prepare_preview
+from .ai_document_pages import read_hwpx_pages
+from .gui_preview import preview_image, preview_page_count
+from .output_names import next_document_path
+
+
+PROVIDERS = {"ChatGPT (Codex CLI)": "chatgpt", "Claude (Claude Code)": "claude"}
+
+
+class AIDocumentEditor(tk.Toplevel):
+    def __init__(self, app, *, pdf="", hwpx="", output_directory=None, on_saved=None):
+        super().__init__(app)
+        self.title("AI 문서 편집")
+        self.geometry("1120x790")
+        self.minsize(790, 590)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.output_directory = output_directory
+        self.on_saved = on_saved
+        self.work = TemporaryDirectory(prefix="yeone-document-edit-", ignore_cleanup_errors=True)
+        self.events = Queue()
+        self.stop = Event()
+        self.history = []
+        self.preview = None
+        self.busy = False
+        self.request_number = 0
+        self.pdf = tk.StringVar(self, value=str(pdf or ""))
+        self.hwpx = tk.StringVar(self, value=str(hwpx or ""))
+        self.page = tk.StringVar(self, value="1")
+        self.hwpx_page = tk.StringVar(self, value="1")
+        self.pdf_total = tk.StringVar(self, value="/ — 쪽")
+        self.hwpx_total = tk.StringVar(self, value="/ — 쪽")
+        self.hwpx_page_note = tk.StringVar(self, value="")
+        self.hwpx_index = None
+        self.hwpx_index_path = None
+        self.hwpx_index_generation = 0
+        self.pdf_page_count = 0
+        self.pdf_page_number = 1
+        self.hwpx_page_number = 1
+        self.page_range = tk.StringVar(self, value="")
+        self.paragraph_range = tk.StringVar(self, value="")
+        self.provider = tk.StringVar(self, value=next(iter(PROVIDERS)))
+        self.continue_draft = tk.BooleanVar(self, value=True)
+        self.status = tk.StringVar(self, value="파일을 연 뒤 범위와 편집 지시를 입력하세요.")
+        self._build()
+        self._show_page()
+        self._load_hwpx_pages()
+        self.after(100, self._poll)
+
+    def _build(self):
+        outer = ttk.Frame(self, padding=12)
+        outer.pack(fill="both", expand=True)
+        files = ttk.Frame(outer)
+        files.pack(fill="x")
+        files.columnconfigure(1, weight=1)
+        for i, (label, variable, pattern) in enumerate((
+                ("원본 PDF", self.pdf, "*.pdf"), ("편집할 HWPX", self.hwpx, "*.hwpx"))):
+            ttk.Label(files, text=label).grid(row=i, column=0, sticky="w", pady=3)
+            ttk.Entry(files, textvariable=variable, state="readonly").grid(
+                row=i, column=1, sticky="ew", padx=8)
+            ttk.Button(files, text="파일 열기…", command=lambda v=variable, p=pattern: self._choose(v, p)).grid(
+                row=i, column=2, sticky="e")
+        options = ttk.Frame(outer)
+        options.pack(fill="x", pady=7)
+        for label, variable in (("참조할 PDF 쪽", self.page_range), ("편집할 HWPX 문단 번호", self.paragraph_range)):
+            ttk.Label(options, text=label).pack(side="left", padx=(0, 4))
+            ttk.Entry(options, width=13, textvariable=variable).pack(side="left", padx=(0, 12))
+        ttk.Label(options, text="비우면 전체 · 예 17–20 또는 17,21").pack(side="left")
+
+        panes = ttk.Panedwindow(outer, orient="horizontal")
+        reference = ttk.Frame(panes, width=320)
+        work_area = ttk.Frame(panes)
+        self.tabs = ttk.Notebook(work_area)
+        panes.add(reference, weight=1)
+        panes.add(work_area, weight=2)
+
+        self.pdf_nav = self._page_bar(reference, "PDF 쪽", self.page, self.pdf_total,
+                                      self._show_page, "이 쪽 참조", self._use_pdf_page)
+        self.pdf_view = ttk.Label(reference, anchor="center")
+        self.pdf_view.pack(fill="both", expand=True)
+
+        self.hwpx_nav = self._page_bar(work_area, "HWPX 쪽", self.hwpx_page, self.hwpx_total,
+                                       self._show_hwpx_page, "이 쪽 편집", self._use_hwpx_page)
+        ttk.Label(work_area, textvariable=self.hwpx_page_note).pack(anchor="w")
+        self.tabs.pack(fill="both", expand=True)
+        self.chat = self._tab("채팅")
+        self.hwpx_view = self._tab("HWPX 쪽 보기")
+        self.paragraphs = self._tab("문단 목록")
+        self.before = self._tab("편집 전")
+        self.after_edit = self._tab("편집 후")
+        self.tabs.bind("<<NotebookTabChanged>>", self._refresh_paragraph_list)
+
+        # Reserve the composer and save controls first, even when the PDF
+        # thumbnail requests more vertical space at high Windows DPI.
+        footer = ttk.Frame(outer)
+        footer.pack(side="bottom", fill="x")
+        controls = ttk.Frame(footer)
+        controls.pack(fill="x", pady=(8, 4))
+        ttk.Label(controls, text="AI 연결").pack(side="left")
+        ttk.Combobox(controls, values=list(PROVIDERS), textvariable=self.provider,
+                     state="readonly", width=23).pack(side="left", padx=6)
+        ttk.Checkbutton(controls, text="직전 미리보기에서 이어서 편집",
+                        variable=self.continue_draft, command=self._load_hwpx_pages).pack(side="left")
+        ttk.Label(footer, text="선택한 AI에 참조 쪽 이미지, 편집 범위의 문단, 채팅 지시를 보냅니다.").pack(anchor="w")
+        self.instruction = ScrolledText(footer, height=4, wrap="word", undo=True)
+        self.instruction.pack(fill="x", pady=4)
+        self.instruction.bind("<Control-Return>", lambda event: self._send() or "break")
+        buttons = ttk.Frame(footer)
+        buttons.pack(fill="x")
+        self.send_button = ttk.Button(buttons, text="편집 요청 · 미리보기", command=self._send)
+        self.send_button.pack(side="left")
+        self.stop_button = ttk.Button(buttons, text="중지", state="disabled", command=self._stop)
+        self.stop_button.pack(side="left", padx=6)
+        self.open_button = ttk.Button(buttons, text="미리보기 HWPX 열기", state="disabled", command=self._open)
+        self.open_button.pack(side="right")
+        self.save_button = ttk.Button(buttons, text="새 HWPX로 저장…", state="disabled", command=self._save)
+        self.save_button.pack(side="right", padx=6)
+        ttk.Label(footer, textvariable=self.status, wraplength=930).pack(anchor="w", pady=(6, 0))
+        panes.pack(fill="both", expand=True)
+
+    @staticmethod
+    def _page_bar(parent, label, variable, total, jump, use_label, use_page):
+        nav = ttk.Frame(parent)
+        nav.pack(fill="x", pady=(0, 4))
+        ttk.Label(nav, text=label).pack(side="left", padx=(0, 4))
+        previous = ttk.Button(nav, text="‹", width=3, command=lambda: jump(-1))
+        previous.pack(side="left")
+        field = ttk.Entry(nav, width=5, textvariable=variable, justify="center")
+        field.pack(side="left", padx=3)
+        field.bind("<Return>", lambda event: jump() or "break")
+        ttk.Label(nav, textvariable=total).pack(side="left", padx=(0, 3))
+        go = ttk.Button(nav, text="이동", width=4, command=jump)
+        go.pack(side="left")
+        following = ttk.Button(nav, text="›", width=3, command=lambda: jump(1))
+        following.pack(side="left", padx=(3, 0))
+        use = ttk.Button(nav, text=use_label, command=use_page)
+        use.pack(side="left", padx=(5, 0))
+        AIDocumentEditor._page_buttons((previous, field, go, following, use), 1, 0)
+        return previous, field, go, following, use
+
+    @staticmethod
+    def _page_buttons(buttons, number, count):
+        for button, enabled in zip(buttons, (number > 1 and count > 0, count, count,
+                                             number < count, count)):
+            button.configure(state="normal" if enabled else "disabled")
+
+    def _page_number(self, input_value, current, count, offset):
+        if offset:
+            return min(count, max(1, current + offset))
+        try:
+            number = int(input_value.get().strip())
+        except ValueError:
+            number = 0
+        if not 1 <= number <= count:
+            input_value.set(str(current))
+            self.status.set(f"1~{count} 사이의 쪽 번호를 입력하세요.")
+            return None
+        return number
+
+    def _tab(self, title):
+        text = ScrolledText(self.tabs, wrap="word", state="disabled", padx=12, pady=8)
+        for align in ("left", "center", "right"):
+            text.tag_configure(align, justify=align)
+        text.tag_configure("position", foreground="#516987", spacing1=9, spacing3=3)
+        self.tabs.add(text, text=title)
+        return text
+
+    @staticmethod
+    def _append(widget, message, tag="left"):
+        widget.configure(state="normal")
+        widget.insert("end", message, tag)
+        widget.configure(state="disabled")
+
+    @staticmethod
+    def _clear(widget):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.configure(state="disabled")
+
+    def _choose(self, variable, pattern):
+        if self.busy:
+            return
+        path = filedialog.askopenfilename(parent=self, filetypes=[(pattern[2:].upper(), pattern)])
+        if not path or path == variable.get():
+            return
+        variable.set(path)
+        self.preview = None
+        self.history.clear()
+        for widget in (self.chat, self.paragraphs, self.before, self.after_edit, self.hwpx_view):
+            self._clear(widget)
+        self._buttons()
+        if variable is self.pdf:
+            self.page.set("1")
+            self.pdf_page_number = 1
+            self.pdf_page_count = 0
+            self.page_range.set("")
+            self._show_page()
+        else:
+            self.paragraph_range.set("")
+        self._load_hwpx_pages(select_tab=variable is self.hwpx, reset=variable is self.hwpx)
+        self.status.set("파일을 열었습니다. 범위와 편집 지시를 입력하세요.")
+        self._refresh_paragraph_list()
+
+    def _show_page(self, offset=0):
+        if not self.pdf.get():
+            return
+        try:
+            from PIL import ImageTk
+            if not self.pdf_page_count:
+                self.pdf_page_count = preview_page_count(self.pdf.get())
+            count = self.pdf_page_count
+            self.pdf_total.set(f"/ {count}쪽")
+            n = self._page_number(self.page, self.pdf_page_number, count, offset)
+            if n is None:
+                return
+            with preview_image(self.pdf.get(), (345, 510), n - 1) as image:
+                photo = ImageTk.PhotoImage(image, master=self)
+            self.pdf_page_number = n
+            self.page.set(str(n))
+            self.pdf_view.configure(image=photo, text="")
+            self.pdf_view.image = photo
+            self._page_buttons(self.pdf_nav, n, count)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.pdf_view.configure(image="", text=str(exc))
+
+    def _use_pdf_page(self):
+        self.page_range.set(str(self.pdf_page_number))
+        self.status.set(f"PDF {self.pdf_page_number}쪽을 참조 범위로 지정했습니다.")
+
+    def _input_hwpx(self):
+        return self.preview.path if self.continue_draft.get() and self.preview else self.hwpx.get()
+
+    def _load_hwpx_pages(self, *, select_tab=False, reset=False):
+        path = self._input_hwpx()
+        if not path:
+            return
+        if path == self.hwpx_index_path and self.hwpx_index:
+            if select_tab:
+                self.tabs.select(self.hwpx_view)
+            self._show_hwpx_page(select_tab=False)
+            return
+        self.hwpx_index_generation += 1
+        generation = self.hwpx_index_generation
+        self.hwpx_index = None
+        self.hwpx_index_path = None
+        self._page_buttons(self.hwpx_nav, 1, 0)
+        self.hwpx_total.set("/ — 쪽")
+        self.hwpx_page_note.set("HWPX 쪽 배치를 읽는 중…")
+        self._clear(self.hwpx_view)
+        if reset:
+            self.hwpx_page_number = 1
+            self.hwpx_page.set("1")
+        if select_tab:
+            self.tabs.select(self.hwpx_view)
+
+        def load():
+            try:
+                result = read_hwpx_pages(path)
+            except Exception as exc:
+                result = str(exc)
+            self.events.put(("hwpx-pages", (generation, path, result)))
+
+        Thread(target=load, name="ai-document-pages", daemon=True).start()
+
+    def _show_hwpx_page(self, offset=0, *, select_tab=True):
+        if not self.hwpx_index or not self.hwpx_index.pages:
+            return
+        count = len(self.hwpx_index.pages)
+        n = self._page_number(self.hwpx_page, self.hwpx_page_number, count, offset)
+        if n is None:
+            return
+        self.hwpx_page_number = n
+        self.hwpx_page.set(str(n))
+        self.hwpx_total.set(f"/ {count}쪽")
+        self._page_buttons(self.hwpx_nav, n, count)
+        page = self.hwpx_index.pages[n - 1]
+        if not page:
+            self.hwpx_nav[-1].configure(state="disabled")
+        suffix = f" · 문단 {page[0].paragraph}–{page[-1].paragraph}" if page else " · 본문 없음"
+        self.hwpx_page_note.set(self.hwpx_index.mode + suffix)
+        self._clear(self.hwpx_view)
+        for p in page:
+            align = p.alignment.lower()
+            self._append(self.hwpx_view, p.text + "\n\n", align if align in ("center", "right") else "left")
+        self.hwpx_view.see("1.0")
+        if select_tab:
+            self.tabs.select(self.hwpx_view)
+
+    def _use_hwpx_page(self):
+        if not self.hwpx_index:
+            return
+        rows = self.hwpx_index.pages[self.hwpx_page_number - 1]
+        if rows:
+            first, last = rows[0].paragraph, rows[-1].paragraph
+            self.paragraph_range.set(str(first) if first == last else f"{first}-{last}")
+            self.status.set(f"HWPX {self.hwpx_page_number}쪽의 문단을 편집 범위로 지정했습니다.")
+
+    def _refresh_paragraph_list(self, event=None):
+        if self.busy or self.tabs.select() != str(self.paragraphs) or not self.hwpx.get():
+            return
+        self._clear(self.paragraphs)
+        try:
+            document = self.hwpx_index.document if self.hwpx_index else Document(self._input_hwpx())
+            scope = document.scope(self.paragraph_range.get())
+            self._append(self.paragraphs, f"현재 편집 대상 · 문단 {len(scope):,}개\n", "position")
+            for p in scope:
+                label = str(p.id) if p.editable else f"{p.id} (구조 보호)"
+                self._append(self.paragraphs, f"{label}  {p.text}\n")
+        except Exception as exc:
+            self._append(self.paragraphs, str(exc))
+
+    def _buttons(self):
+        self.send_button.configure(state="disabled" if self.busy else "normal")
+        self.stop_button.configure(state="normal" if self.busy and not self.stop.is_set() else "disabled")
+        state = "normal" if self.preview and not self.busy else "disabled"
+        self.save_button.configure(state=state)
+        self.open_button.configure(state=state)
+
+    def _send(self):
+        if self.busy:
+            return
+        text = self.instruction.get("1.0", "end-1c").strip()
+        if not self.pdf.get() or not self.hwpx.get() or not text:
+            self.status.set("원본 PDF, 기존 HWPX와 편집 지시가 필요합니다.")
+            return
+        pdf, hwpx = self.pdf.get(), self._input_hwpx()
+        pages = self.page_range.get().replace("–", "-")
+        paras = self.paragraph_range.get().replace("–", "-")
+        provider = PROVIDERS[self.provider.get()]
+        self.request_number += 1
+        target = Path(self.work.name) / f"AI 편집 미리보기 {self.request_number}.hwpx"
+        history = tuple(self.history)
+        self.instruction.delete("1.0", "end")
+        self._append(self.chat, f"나\n{text}\n\n", "left")
+        self.chat.see("end")
+        self.tabs.select(self.chat)
+        self.stop.clear()
+        self.busy = True
+        self._buttons()
+        self.status.set("대상 문단과 참조 PDF 쪽을 준비합니다.")
+
+        def worker():
+            try:
+                draft = prepare_preview(pdf, hwpx, target, text, pdf_pages=pages, hwpx_paragraphs=paras,
+                                        provider=provider, history=history, stop=self.stop.is_set,
+                                        progress=lambda message: self.events.put(("progress", message)))
+                self.events.put(("result", (text, draft)))
+            except Exception as exc:
+                self.events.put(("error", (text, str(exc))))
+
+        Thread(target=worker, name="ai-document-edit", daemon=True).start()
+
+    def _stop(self):
+        self.stop.set()
+        self._buttons()
+        self.status.set("현재 AI 응답을 받은 뒤 중지합니다.")
+
+    def _poll(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "progress":
+                    if not self.stop.is_set():
+                        self.status.set(value)
+                    continue
+                if kind == "hwpx-pages":
+                    generation, path, result = value
+                    if generation != self.hwpx_index_generation or path != self._input_hwpx():
+                        continue
+                    if isinstance(result, str):
+                        self.hwpx_page_note.set(f"HWPX 쪽 배치를 읽을 수 없습니다. {result}")
+                        continue
+                    self.hwpx_index = result
+                    self.hwpx_index_path = path
+                    count = len(result.pages)
+                    self.hwpx_page.set(str(min(self.hwpx_page_number, count)) if count else "1")
+                    self.hwpx_page_note.set(result.mode)
+                    self._show_hwpx_page(select_tab=False)
+                    self._refresh_paragraph_list()
+                    continue
+                self.busy = False
+                self._buttons()
+                if kind == "error":
+                    prompt, message = value
+                    self._append(self.chat, f"AI 편집을 완료하지 못했습니다.\n{message}\n\n")
+                    self.instruction.insert("1.0", prompt)
+                    self.status.set(message)
+                else:
+                    self._receive(*value)
+                self.chat.see("end")
+        except Empty:
+            pass
+        self.after(100, self._poll)
+
+    def _receive(self, prompt, draft):
+        if self.stop.is_set():
+            draft.path.unlink(missing_ok=True)
+            self.status.set("미리보기 요청을 중지했습니다.")
+            return
+        reply = draft.reply or "편집 결과를 확인했습니다."
+        self.history.extend(({"role": "user", "text": prompt},
+                             {"role": "assistant", "text": reply[:4000]}))
+        self._append(self.chat, f"AI\n{reply}\n")
+        if draft.warnings:
+            self._append(self.chat, "\n".join(f"• {item}" for item in draft.warnings) + "\n")
+        self._append(self.chat, "\n")
+        if not draft.changes:
+            self.status.set("이 요청에서 적용할 문단 변경이 없습니다.")
+            return
+        self.preview = draft
+        self._buttons()
+        if self.continue_draft.get():
+            self._load_hwpx_pages()
+        for widget, side in ((self.before, "before"), (self.after_edit, "after")):
+            self._clear(widget)
+            for change in draft.changes:
+                self._append(widget, f"원본 {change.start}–{change.end}번 문단\n", "position")
+                for p in getattr(change, side):
+                    align = p.alignment.lower()
+                    if align == "justify":
+                        align = "left"
+                    self._append(widget, p.text + "\n", align)
+        self.tabs.select(self.after_edit)
+        self.status.set(f"변경 구간 {len(draft.changes):,}개 · 편집 전후를 확인하고 새 HWPX로 저장하세요.")
+
+    def _open(self):
+        if self.preview:
+            from .gui import open_path
+            try:
+                open_path(self.preview.path)
+            except OSError as exc:
+                messagebox.showerror("미리보기 HWPX", str(exc), parent=self)
+
+    def _save(self):
+        if self.busy or not self.preview:
+            return
+        directory = Path(self.output_directory or Path(self.hwpx.get()).parent)
+        if not directory.is_dir():
+            directory = Path(self.hwpx.get()).parent
+        base_name = Path(self.hwpx.get()).stem + " - AI 편집"
+        suggestion = next_document_path(directory, base_name + ".hwpx", ".hwpx")
+        file = filedialog.asksaveasfilename(parent=self, initialdir=directory, initialfile=suggestion.name,
+                                            defaultextension=".hwpx", filetypes=[("HWPX", "*.hwpx")])
+        if not file:
+            return
+        try:
+            path = self.preview.save(file)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("새 HWPX 저장", str(exc), parent=self)
+            return
+        self.status.set(f"저장 완료 · {path}")
+        if self.on_saved:
+            self.on_saved(self.pdf.get(), path)
+
+    def _close(self):
+        if self.busy:
+            self._stop()
+            return
+        self.work.cleanup()
+        self.destroy()

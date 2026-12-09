@@ -3901,7 +3901,7 @@ class App(ResultNavigation, tk.Tk):
                                       state="readonly", width=1)
         self.cb_resume.pack(fill="x")
         Tip(self.cb_resume, RESUME_TIP, self)
-        from .gui_document_actions import make_hwpx, export_menu, review_menu, gemini_app_menu
+        from .gui_document_actions import make_hwpx, export_menu, review_menu, gemini_app_menu, open_ai_document_editor
         self.b_run = self._btn(b, RUN_TEXT, lambda: make_hwpx(self), style="Seal.TButton",
                                tip="기본 OCR 작업에서 기록을 이어 쓰고 HWPX를 만듭니다.")
         self.b_run.grid(row=2, column=0, sticky="ew", pady=(P(8), 0))
@@ -3930,21 +3930,25 @@ class App(ResultNavigation, tk.Tk):
         opens.columnconfigure(0, weight=1, uniform="open"); opens.columnconfigure(1, weight=1, uniform="open")
         tk.Frame(opens, bg=C["HAIR"], height=max(1, P(1))).grid(row=0, column=0, columnspan=2, sticky="ew")      # 실행 | 결과 — 한 카드 안의 두 걸음
         L(opens, "결과", "SECTION").grid(row=1, column=0, columnspan=2, sticky="w", pady=(P(10), P(8)))
+        ai_editor = self._btn(opens, "AI 문서 편집", lambda: open_ai_document_editor(self),
+            tip="원본 PDF와 HWPX를 열고 자연어로 편집한 결과를 미리 봅니다.",
+            padding=(P(6), P(4)))
+        ai_editor.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.b_open_hwpx = self._btn(opens, "HWPX 열기", self.open_hwpx, lock=False, tip="이 원본의 가장 최근 완성 HWPX를 엽니다(중간 저장본은 제외). " + COPY_TIP)
         self.b_open_pdf = self._btn(opens, "문자 PDF 열기", self.open_textlayer, lock=False, tip="이 원본에서 마지막으로 만든 찾기·복사가 되는 PDF를 엽니다. " + COPY_TIP)
         self.b_open_review = self._btn(opens, "검수 화면", self.open_review, lock=False, tip="원본 위에 영역 상자를 그린 검수 화면(review.html)을 엽니다(열기만 함).")
         self.b_open_work = self._btn(opens, "결과 폴더", self.open_work, lock=False, tip="결과 폴더(쪽 이미지·판독 기록·문서·검수 화면·교정 기록)를 엽니다.")
         for k, btn in enumerate((self.b_open_hwpx, self.b_open_work, self.b_open_review, self.b_open_pdf)):
             btn.configure(padding=(P(6), P(4)))
-            btn.grid(row=2 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0) if k >= 2 else 0)
+            btn.grid(row=3 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0))
         self.b_open_result_editor = self._btn(opens, "검수·편집 ▾", lambda: review_menu(self, self.b_open_result_editor), lock=False,
             tip="현재 원본과 완성된 HWPX를 한 쪽씩 나란히 보고 직접 수정합니다. 원본 HWPX는 보존하고 교정본에 저장합니다.")
         self.b_open_result_editor.configure(padding=(P(6), P(4)))
-        self.b_open_result_editor.grid(row=4, column=0, sticky="ew", padx=(0, P(3)), pady=(P(6), 0))
+        self.b_open_result_editor.grid(row=5, column=0, sticky="ew", padx=(0, P(3)), pady=(P(6), 0))
         self.b_comparison = self._btn(opens, "모델 비교·교정", self.open_local_comparison,
             tip="로컬 OCR 모델의 결과를 비교하고 원본 옆에서 교정합니다. AI 재검증은 전송 범위를 확인한 뒤 따로 실행합니다. 책갈피 OCR에서는 [더 보기] 메뉴로 엽니다.")
         self.b_comparison.configure(padding=(P(6), P(4)))
-        self.b_comparison.grid(row=4, column=1, sticky="ew", padx=(P(3), 0), pady=(P(6), 0))
+        self.b_comparison.grid(row=5, column=1, sticky="ew", padx=(P(3), 0), pady=(P(6), 0))
         self._build_result_selector(opens)
         for secondary in (self.b_open_pdf, self.b_open_review, self.b_comparison):
             App._detail_only(self, secondary)
