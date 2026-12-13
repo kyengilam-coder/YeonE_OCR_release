@@ -235,7 +235,9 @@ def exclude_marginalia(records, *, source_pdf=None, use_scan_rules=False):
                     reason='원본 판독에 명시된 여백 머리말'
                 elif learned and 0<y0<y1<=100 and y1-y0<=40 and not contents:
                     reason='위쪽 여백에서 반복 확인된 머리말(부호·간번체·한 글자 오인식 허용)'
-                elif short and not (contents and y0>=800) and ((declared and (margin or numbered)) or
+                # "3." and "4." have the same empty signature. A list
+                # marker inside the text frame is not a repeated running head.
+                elif short and (signature or margin) and not (contents and y0>=800) and ((declared and (margin or numbered)) or
                      ((title_like or volume_line) and (numbered or margin)) or
                      (signatures[signature]>=3 and (numbered or margin))):
                     reason='쪽 가장자리의 머리말/꼬리말'

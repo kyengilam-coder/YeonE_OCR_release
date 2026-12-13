@@ -795,10 +795,23 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
         if b.type == "image":
             data = Path(b.path).read_bytes(); fmt = Path(b.path).suffix.lstrip(".").lower() or "png"
             kw = look.picture(doc, b, min_mm, large_min_mm)
+            if b.layout.get("publication_cover"):
+                # Whole pages need room for their containing paragraph too.
+                body_w, body_h = _body_size_mm(doc)
+                width = min(body_w * b.frac_w, body_h * .94 / b.ratio)
+                kw.update(width_mm=round(width, 1), height_mm=round(width * b.ratio, 1))
             try:
-                doc.add_picture(data, fmt, align="CENTER", **kw)
+                picture = doc.add_picture(data, fmt, align="CENTER", **kw)
             except Exception:
-                doc.add_picture(data, fmt, **kw)
+                picture = doc.add_picture(data, fmt, **kw)
+            if b.layout.get("publication_cover"):
+                p = picture.paragraph
+                if stats["paragraphs"] or stats["images"] or stats["tables"]:
+                    p.element.set("pageBreak", "1")
+                    p.section.mark_dirty()
+                    stats["page_breaks"] += 1
+                if page_trace is not None:
+                    source_nodes[p.element] = (b.page, "image", "표지", False, False)
             stats["images"] += 1
         elif b.type == "table":
             t = doc.add_table(len(b.rows), len(b.rows[0]))

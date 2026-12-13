@@ -2,7 +2,7 @@
 import subprocess
 import sys
 from pathlib import Path
-from tkinter import TclError, ttk
+from tkinter import TclError, Text, ttk
 from unittest.mock import Mock
 
 import pymupdf
@@ -75,10 +75,11 @@ def _exercise(tmp_path, monkeypatch):
                 window.set_simple_view(simple, save=False)
                 window.update()
                 assert window.v_layout_active.get()
-                for control in (window.b_layout_check, window.b_layout_ai):
+                assert window.b_layout_check.cget("text") == "출판용 편집"
+                for control in (window.b_layout_check, window.b_layout_format, window.b_layout_ai):
                     assert control.winfo_viewable()
                     assert control.winfo_width() >= control.winfo_reqwidth()
-                    assert control.instate(["!disabled"]) == loaded
+                    assert control.instate(["!disabled"]) == (loaded or control is window.b_layout_format)
         window.withdraw()
         monkeypatch.setattr(window, "_prepare_env", lambda: True)
         monkeypatch.setattr(window, "start", Mock())
@@ -109,6 +110,10 @@ def _local_and_export(app):
     args = app.start.call_args.args[0]
     parsed = cli.build_parser().parse_args(args)
     assert parsed.hwpx_auto_layout and parsed.hwpx_layout_ai is None and not parsed.hwpx_layout_pages
+    assert parsed.hwpx_publication and (parsed.hwpx_body_pt, parsed.hwpx_line_percent) == (11.5, 165)
+    assert parsed.no_highlight and app.v_hl.get() and parsed.hwpx_review_colors
+    assert args.count("--no-highlight") == 1
+    _publication_dialog(app)
     assert args[0] == "run" and args.count("--hwpx-auto-layout") == 1
     assert "--hwpx-layout-ai" not in args and "--hwpx-layout-pages" not in args
     work = Work(app.pdf(), app.work())
@@ -117,12 +122,20 @@ def _local_and_export(app):
     next(w for w in _children(app.grab_current()) if isinstance(w, ttk.Button) and w.cget("text") == "만들기").invoke()
     args = app.start.call_args.args[0]
     assert args[0] == "build" and "--reuse-records" in args and "--hwpx-auto-layout" in args
+    parsed = cli.build_parser().parse_args(args)
+    assert parsed.hwpx_publication and (parsed.hwpx_body_pt, parsed.hwpx_line_percent) == (12.5, 171)
+    assert not parsed.no_highlight and app.v_hl.get()
+    app._hwpx_output_rules = {"hwpx_review_colors": False}
+    assert "--no-highlight" in app._build_opts() and "--hwpx-no-review-colors" in app._build_opts()
+    app._hwpx_output_rules = {}
     assert "--hwpx-layout-ai" not in args
     app.b_layout_check.invoke()
     app.save_settings(quiet=True)
     assert not app.v_layout_active.get() and not app.cfg["hwpx_auto_layout"]
     gui_document_actions.export_records(app, folder=work.dir)
-    assert "--hwpx-auto-layout" not in app.start.call_args.args[0]
+    plain = app.start.call_args.args[0]
+    assert all(flag not in plain for flag in ("--hwpx-auto-layout", "--hwpx-publication",
+        "--hwpx-body-pt", "--hwpx-line-percent", "--no-highlight"))
     app.v_layout.set(gui.LAYOUT_LABELS["source"])
     app._sync_run_card()
     assert "원본 배치" in app.b_hwpx_export.cget("text") and not app.v_layout_active.get()
@@ -140,12 +153,41 @@ def _local_and_export(app):
     assert "--hwpx-auto-layout" not in app._build_opts()
 
 
+def _publication_dialog(app):
+    def open_format():
+        app.b_layout_format.invoke()
+        dialog = app.grab_current()
+        body, line = (w for w in _children(dialog) if isinstance(w, ttk.Combobox))
+        review = next(w for w in _children(dialog) if isinstance(w, ttk.Checkbutton))
+        buttons = {w.cget("text"): w for w in _children(dialog) if isinstance(w, ttk.Button)}
+        return body, line, review, buttons
+
+    body, line, review, buttons = open_format()
+    assert (body.get(), line.get(), review.instate(["selected"])) == ("11.5", "165", False)
+    assert tuple(body["values"])[::12] == ("9", "15")
+    assert tuple(line["values"])[::60] == ("140", "200")
+    body.set("12.5")
+    line.set("171")
+    review.invoke()
+    buttons["저장"].invoke()
+    cfg = gui.load_config()
+    assert (cfg["hwpx_body_pt"], cfg["hwpx_line_percent"], cfg["hwpx_publication_review_colors"]) == (
+        12.5, 171, True)
+    assert cfg["highlight"] and app.v_hl.get()
+    body, line, review, buttons = open_format()
+    assert (body.get(), line.get(), review.instate(["selected"])) == ("12.5", "171", True)
+    buttons["기본값"].invoke()
+    assert (body.get(), line.get(), review.instate(["selected"])) == ("11.5", "165", False)
+    buttons["취소"].invoke()
+    assert layout.Publication.read(app) == layout.Publication(12.5, 171, True)
+
+
 def _ai_run(app, monkeypatch, reuse):
     work = Work(app.pdf(), app.work())
     if reuse:
         for i in (1, 3, 4):
             work.save_record(i, rec(i, [text_region("body", [f"{i}쪽 판독"])]))
-    app.b_layout_check.invoke()
+        app.b_layout_check.invoke()
     app.v_pages.set("1,3-4")
     app._book_source_review = True
     ask = Mock(side_effect=[False, True])
@@ -167,10 +209,21 @@ def _ai_run(app, monkeypatch, reuse):
     assert errors.call_count == 2 and not ask.called and not app.start.called
     field.delete(0, "end")
     field.insert("end", "3-4")
+    instruction = next(w for w in _children(dialog) if isinstance(w, Text) or type(w).__name__ == "WindowsPrompt")
+    assert not instruction.get("1.0", "end-1c")
+    instruction.insert("end", "가" * 1201)
+    check.invoke()
+    assert errors.call_count == 3 and not ask.called and not app.start.called
+    instruction.delete("1.0", "end")
+    custom = "- 제목을 가운데로\n- 약재마다 독립 문단을 만들어줘"
+    if reuse:
+        instruction.insert("end", custom)
     check.invoke()
     assert ask.call_args.kwargs["default"] == "no"
     assert "3,4" in ask.call_args.args[1] and "이미지" in ask.call_args.args[1]
     disclosure = ask.call_args.args[1]
+    from yeone_ocr.publication_design import PROMPT
+    assert (custom if reuse else PROMPT) in disclosure
     assert "OCR 영역 번호" in disclosure and "본문·제목·설명문" in disclosure
     assert "원본 이미지" in disclosure and "배치 설계 지시문" in disclosure
     assert "HWPX 문단" not in disclosure and Path(app.pdf()).name in disclosure
@@ -180,6 +233,15 @@ def _ai_run(app, monkeypatch, reuse):
     args = app.start.call_args.args[0]
     parsed = cli.build_parser().parse_args(args)
     assert parsed.hwpx_auto_layout and parsed.hwpx_layout_pages == "3,4"
+    assert parsed.hwpx_publication and (parsed.hwpx_body_pt, parsed.hwpx_line_percent) == (12.5, 171)
+    assert args.count("--hwpx-publication") == args.count("--hwpx-body-pt") == 1
+    assert not parsed.no_highlight
+    if reuse:
+        assert parsed.hwpx_design_instruction == custom and custom not in layout.log_command(args)
+        assert custom not in layout.log_command(["--hwpx-design-instruction", custom])
+        assert custom not in str(gui.load_config())
+    else:
+        assert not any(a.startswith("--hwpx-design-instruction") for a in args)
     assert cli._check_document(parsed) is None
     assert args.count("--hwpx-auto-layout") == 1
     assert args[args.index("--hwpx-layout-pages") + 1] == "3,4"
@@ -190,6 +252,6 @@ def _ai_run(app, monkeypatch, reuse):
     else:
         assert args[0] == "run" and args[args.index("--ocr-strategy") + 1] == "local-fast"
         assert "--local-ai-review" not in args and "--no-adjudicate" in args
-    assert not app.v_hwpx_auto_layout.get()
-    assert "--hwpx-layout-ai" not in app._build_opts() and "--hwpx-auto-layout" not in app._build_opts()
+    assert app.v_hwpx_auto_layout.get() == (not reuse)
+    assert "--hwpx-layout-ai" not in app._build_opts() and ("--hwpx-auto-layout" in app._build_opts()) == (not reuse)
     assert not any(k.startswith("hwpx_layout_ai") or k.startswith("hwpx_layout_pages") for k in app.cfg)

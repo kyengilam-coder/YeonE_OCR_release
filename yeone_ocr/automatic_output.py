@@ -365,13 +365,18 @@ def _apply(staged, candidate, originals, trace, args, stop, log, client, report)
                                     for p in root if p.tag==flow.HP+"p")
 
 
-def format_staged(staged, originals, trace, args, verify, *, stop, log, client=None):
+def format_staged(staged, originals, trace, args, verify, *, stop, log, client=None, art=None):
     """Leave the validated first pass intact on any optional formatting failure."""
     from ab_ocr.ocr import OCRCancelled
     report = {"pages":{}, "held":{}, "ai_pages":[]}
     candidate = staged.with_name("reflow-" + staged.name)
     try:
-        _apply(staged, candidate, originals, trace, args, stop, log, client, report)
+        if getattr(args,"hwpx_publication",False):
+            from .publication import apply
+            report["art"] = {str(n):text for n,text in (art or {}).items()}
+            apply(staged,candidate,originals,trace,args,stop,log,client,report,art or {})
+        else:
+            _apply(staged, candidate, originals, trace, args, stop, log, client, report)
         if stop():
             raise InterruptedError
         if candidate.is_file():
@@ -383,6 +388,8 @@ def format_staged(staged, originals, trace, args, verify, *, stop, log, client=N
         raise OCRCancelled("한글 자동 정리 중지") from exc
     except Exception as exc:
         report["pages"].clear()
+        for key in ("running","publication","roles","joined","bookmarks","check"):
+            report.pop(key,None)
         report["paragraph_delta"] = 0
         report.pop("page_breaks", None)
         report["held"] = {str(r["pdf_page"]):"기본 편집본 유지" for r in originals}
@@ -402,7 +409,22 @@ def layout_report(name, report):
 
     labels = {"contents":"목차", "columns":"두 단 항목", "index":"색인", "catalog":"두 열 목록",
               "entries":"번호 본문과 주해", "prose":"본문", "commentary":"해설과 출전", "reading":"두 단 본문"}
+    labels.update(title="표제지",art="표지·도판",credits="판권·명단",bibliography="서목",
+                  volume="권 시작",chapter="장·서문",entries="항목·해설")
     pages, held = report["pages"], report["held"]
+    summary = ""
+    if spec := report.get("publication"):
+        summary = (f"<h2>출판용 편집</h2><p>본문 함초롬바탕 {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
+                   f"첫 줄 {spec['indent']}자 들여쓰기<br>장 제목 {spec['chapter']:g}pt · 항목명 {spec['item']:g}pt · "
+                   f"책갈피 {report.get('bookmarks',0)}개 · 쪽 사이 문단 연결 {report.get('joined',0)}건</p>")
+        if report.get("ai_pages"):
+            summary += "<p>AI 대표 쪽에서 받은 서식 제안을 책 전체에 적용하고 각 쪽의 원문과 대조했습니다.</p>"
+    for key, title in (("check","원본과 대조할 제목·차례"),("decisions","대표 쪽별 AI 설계"),("art","표지·도판으로 보존한 쪽의 OCR 문구"),
+                       ("running","본문에서 분리한 인쇄 쪽수와 쪽머리")):
+        if items := report.get(key):
+            listing = "".join(f"<tr><td>{int(n)}쪽</td><td style='white-space:pre-wrap'>{escape(items[n])}</td></tr>"
+                              for n in sorted(items,key=int))
+            summary += f"<details><summary>{title} · {len(items)}쪽</summary><table>{listing}</table></details>"
     rows = []
     for n in sorted(pages, key=int):
         p = pages[n]
@@ -424,7 +446,7 @@ th{{background:#edf3ff;position:sticky;top:0}}td:first-child{{font-variant-numer
 <p>쪽 번호는 원본 PDF 기준입니다. 문단 번호는 저장한 파일을 연어OCR의 AI 문서 편집에서 열었을 때의 번호입니다.
 한글에서 보이는 쪽 번호와 다를 수 있습니다. 그림과 표, 쪽에 걸친 문단 등은 기본 편집 상태로 남을 수 있습니다.
 이 보고서는 글자 인식 정확도를 평가하지 않습니다.</p>
-<p>{escape(report.get("ai_notice",""))}</p>
+<p>{escape(report.get("ai_notice",""))}</p>{summary}
 <details {"open" if held else ""}><summary>기본 편집을 유지한 쪽과 이유</summary>
 <table><tr><th>PDF 쪽</th><th>이유</th></tr>{holds}</table></details>
 <details open><summary>자동 정리를 적용한 쪽</summary>

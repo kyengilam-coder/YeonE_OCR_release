@@ -1918,6 +1918,10 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
     # Keep the basename for the list reports the writer generates beside the HWPX.
     with TemporaryDirectory(prefix=".hwpx-", dir=target.parent, ignore_cleanup_errors=True) as directory:
         staged = Path(directory) / target.name
+        art = {}
+        if trace is not None and getattr(args,"hwpx_publication",False):
+            from .publication_art import cover_blocks
+            blocks, art = cover_blocks(blocks,args,originals,Path(directory))
         if template:
             from .hwpx_template import build_hwpx_template
 
@@ -1948,7 +1952,7 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
                 if note_evidence is not None:
                     verify_written_note_cues(candidate, note_evidence)
             stats["editing_layout"] = format_staged(staged, originals, trace, args, verify_candidate,
-                                                    stop=CANCEL.is_set, log=log)
+                                                    stop=CANCEL.is_set, log=log, art=art)
             stats["paragraphs"] += stats["editing_layout"].get("paragraph_delta", 0)
             stats["page_breaks"] = stats["editing_layout"].get("page_breaks", stats["page_breaks"])
         write_atomic_with(target, staged.replace)
@@ -2399,6 +2403,11 @@ def _check_document(args) -> str | None:
     (전에는 문서 조립 단계에서 알리고 양식 없이 계속 만들었다 — 문맥 교정 호출을 다 쓴 뒤에 원하지 않은 문서가 나온다.)
     원본 쪽대로에서는 짜임 규칙을 보지 않는다(쓰지 않는 규칙 파일이 없어도 막지 않게)."""
     template = getattr(args, "template", None)
+    if getattr(args, "hwpx_publication", False):
+        args.hwpx_auto_layout = True
+    if getattr(args, "hwpx_design_instruction", "") and (
+            not getattr(args, "hwpx_layout_ai", None) or len(args.hwpx_design_instruction)>1200):
+        return "배치 설계 지시는 대표 쪽과 AI를 지정하고 1,200자 이내로 입력하세요."
     if getattr(args, "hwpx_layout_ai", None) or getattr(args, "hwpx_layout_pages", ""):
         from .automatic_output import validate_request
         if error := validate_request(args):
@@ -3270,6 +3279,11 @@ def build_parser():
         p.add_argument('--source-review', action='store_true', help='원본 이미지 교차 판독 후 오독 후보와 각주 뒤 경계를 검수')
         p.add_argument("--hwpx-auto-layout", action="store_true",
                        help="편집용 기본 HWPX를 저장하기 전에 PDF와 OCR 위치를 대조하여 문단·열·목차를 정리")
+        p.add_argument("--hwpx-publication",action="store_true",
+                       help="출판용 편집 · 책 전체의 표제 위계, 글꼴, 주석, 쪽 나누기를 한글 스타일로 적용")
+        p.add_argument("--hwpx-body-pt", type=float, choices=[n/2 for n in range(18,31)], default=11.5, metavar="PT")
+        p.add_argument("--hwpx-line-percent",type=int,choices=range(140,201),default=165,metavar="PERCENT")
+        p.add_argument("--hwpx-design-instruction", default="", help="대표 쪽 AI 설계에 사용할 편집 지시")
         p.add_argument("--hwpx-layout-ai", choices=("chatgpt", "claude"),
                        help="지정한 대표 쪽 이미지와 본문을 선택한 외부 AI에 보내 한 번만 서식 설계")
         p.add_argument("--hwpx-layout-pages", default="", help="외부 AI에 보낼 PDF 쪽 번호(편집 범위에서 최대 6쪽, 예 3,9,21)")

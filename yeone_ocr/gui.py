@@ -31,6 +31,7 @@ PACKAGES = [("pymupdf", "pymupdf>=1.24,<2"), ("PIL", "pillow"), ("numpy", "numpy
             ("pydantic", "pydantic"), ("google.genai", "google-genai"), ("openai", "openai"), ("anthropic", "anthropic"), ("hwpx", "python-hwpx>=6.6,<7"), ("docx", "python-docx"), ("opencc", "opencc-python-reimplemented"), ("hanja", "hanja")]
 DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini", "model": "gemini-3.1-pro-preview",
             "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "flow", "hwpx_auto_layout": True, "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
+            "hwpx_body_pt": 11.5, "hwpx_line_percent": 165, "hwpx_publication_review_colors": False,
             "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, "collate_vertical": False,
             "chunk_lines": 8, "media_res": "high", "mode": "auto", "image_mode": "auto", "advanced_open": False, "details_open": False, "auto_update": True,
             "normalize_traditional": True, "normalize_yun": True, "normalize_punctuation": True, "normalize_korean_forms": True, "punctuation_rules": "", "hanja_rules": "",
@@ -6782,9 +6783,9 @@ class App(ResultNavigation, tk.Tk):
         if not App._context_model_enabled(self): o.append("--no-context-model")
         o += App._normalization_opts(self)
         o += cli_flags(vars(self).get('_hwpx_output_rules', {}))
-        from .gui_hwpx_layout import enabled
+        from .gui_hwpx_layout import Publication, enabled
         if enabled(self):
-            o.append("--hwpx-auto-layout")
+            Publication.read(self).apply(o)
         o += ["--check-list", self.check_list_mode(), "--memo", self.memo_mode()]
         return o
 
@@ -7210,7 +7211,8 @@ class App(ResultNavigation, tk.Tk):
         self.v_status.set(label + " 중…")
         self._calls_live = True                                         # 이 명령(cli.main)이 CALL_CAP 을 센다 — 장부의 이번 실행 호출
         pages = cmd in PAGE_CMDS                                        # 이 탭 원본의 쪽을 판독하는 명령만 쪽 띠를 움직인다(책갈피 교정의 판독은 다른 PDF)
-        self.q.put(("log", f"\n▶ {label}\n   yeone-ocr {' '.join(argv)}\n"))
+        from .gui_hwpx_layout import log_command
+        self.q.put(("log", f"\n▶ {label}\n   yeone-ocr {log_command(argv)}\n"))
         def target():
             rc = 1
             w = None
