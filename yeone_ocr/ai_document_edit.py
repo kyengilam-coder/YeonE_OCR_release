@@ -89,6 +89,7 @@ class Change:
     before: tuple[Paragraph, ...]
     after: tuple[Paragraph, ...]
     source_pages: tuple[int, ...] = ()
+    columns: tuple[tuple[int, int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -288,6 +289,9 @@ class Document:
             allowed = {p.id: p for p in paragraphs}
             used = set()
             result = [self.render_row(row, allowed, used) for row in edit["rows"]]
+            if any("_columns" in row or "_leader" in row for row in edit["rows"]):
+                from .pdf_sheets import collect
+                collect(self, result, edit["rows"])
             assert all(p.section == part for p in paragraphs)
             root = self.archive.roots[part]
             originals = [p for _, p in self.archive.locations[start - 1:end]]
@@ -297,7 +301,9 @@ class Document:
             for j, p in enumerate(result, ix):
                 root.insert(j, p)
             after = tuple(self.describe(start + shift + j, part, p) for j, p in enumerate(result))
-            changes.append(Change(start, end, paragraphs, after))
+            columns = tuple((i, i + row["_columns"][0], i + row["_columns"][1])
+                            for i, row in enumerate(edit["rows"]) if "_columns" in row)
+            changes.append(Change(start, end, paragraphs, after, columns=columns))
             shift += len(after) - len(paragraphs)
             parts.add(part)
         return tuple(changes), parts, shift
@@ -308,6 +314,9 @@ class Document:
 
     def finish(self, changes, parts, path):
         if changes:
+            if getattr(self, "_spreads", None):
+                from .pdf_sheets import apply_columns
+                apply_columns(self)
             self.archive.roots[self.header_name] = self.header
             if self.alignments or getattr(self, "header_changed", False):
                 parts.add(self.header_name)
@@ -499,7 +508,7 @@ def _align_plan(batch, alignment):
 def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_paragraphs="",
                     history=(), provider="chatgpt", model_name="", client=None,
                     stop=None, progress=lambda message: None, on_batch=None, layout=None, confirm_scope=None,
-                    layout_options=None):
+                    layout_options=None, design_pages=""):
     """Ask the selected provider for plans and materialize them on a local copy."""
     import pymupdf
     from . import subscriptions
@@ -508,6 +517,8 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
         raise ValueError("원본 PDF와 편집할 HWPX를 선택하십시오.")
     if output in (source, pdf) or output.exists() or output.suffix.lower() != ".hwpx":
         raise ValueError("미리보기에는 새로운 HWPX 경로가 필요합니다.")
+    if layout=="design" and not instruction.strip():
+        instruction = "원본 PDF와 최대한 비슷하고 한글에서 편집하기 편한 문단과 서식을 먼저 설계해 주세요."
     if not instruction.strip():
         raise ValueError("편집 지시나 예시를 입력하십시오.")
     if len(instruction) > 12000:
@@ -517,9 +528,15 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     selected = document.scope(hwpx_paragraphs)
     if layout:
         from . import pdf_reflow, reflow_range
-        ai = None
-        if layout == "ai":
+        ai = design = None
+        if layout in ("ai","design"):
             provider_client = client
+
+            def design(original, samples):
+                from .ai_layout_plan import propose
+                return propose(client if client is not None else subscriptions.client(provider),
+                               model_name or ("document-editor" if client else subscriptions.model(provider)),
+                               original, samples, instruction, stop)
 
             def ai(page, groups):
                 nonlocal provider_client
@@ -532,7 +549,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
         with pymupdf.open(pdf) as original:
             changes, parts, warnings, skipped_edits, reply = reflow_range.prepare(
                 document, original, pdf_pages, selected, layout_options or {},
-                ai, confirm_scope, stop, progress, on_batch)
+                ai, confirm_scope, stop, progress, on_batch, design, layout=='design', design_pages)
         return _finish_preview(pdf, source, output, document, pdf_stamp, changes, parts,
                                warnings, skipped_edits, reply, progress, stop)
 

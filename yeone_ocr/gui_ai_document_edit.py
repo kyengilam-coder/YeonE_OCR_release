@@ -76,9 +76,10 @@ class AIDocumentEditor(tk.Toplevel):
         self.hwpx_page_number = 1
         self.page_range = tk.StringVar(self, value="")
         self.paragraph_range = tk.StringVar(self, value="")
+        self.design_pages = tk.StringVar(self, value="")
         self.provider = tk.StringVar(self, value=next(iter(PROVIDERS)))
         self.continue_draft = tk.BooleanVar(self, value=True)
-        self.status = tk.StringVar(self, value="두 파일을 열고 원하는 쪽으로 이동한 뒤 편집 지시를 입력하세요.")
+        self.status = tk.StringVar(self, value="원본 PDF와 HWPX를 열고 범위를 선택한 뒤 AI 초안을 만들 수 있습니다.")
         self._build()
         self._show_page()
         self._load_hwpx_pages()
@@ -116,6 +117,11 @@ class AIDocumentEditor(tk.Toplevel):
         self.pdf_spec = ttk.Entry(self.pdf_ranges, width=15, textvariable=self.page_range)
         self.pdf_spec.pack(side="left")
         ttk.Label(self.pdf_ranges, text="  예 186-188,190 · HWPX 문단 자동 대조").pack(side="left")
+        self.sample_options = ttk.Frame(options)
+        ttk.Label(self.sample_options, text="AI 설계 대표 쪽").pack(side="left", padx=(4, 6))
+        self.sample_field = ttk.Entry(self.sample_options, textvariable=self.design_pages, width=16)
+        self.sample_field.pack(side="left")
+        ttk.Label(self.sample_options, text="  비우면 자동 · 최대 6쪽").pack(side="left")
         self.hint = ttk.Label(options, text="원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.")
         self.hint.pack(side="left")
 
@@ -136,6 +142,11 @@ class AIDocumentEditor(tk.Toplevel):
         ttk.Label(work_area, textvariable=self.hwpx_page_note).pack(anchor="w")
         self.tabs.pack(fill="both", expand=True)
         self.hwpx_view = self._tab("HWPX 쪽 보기")
+        self.plan_view = self._tab("AI 설계안")
+        self.plan_view.tag_configure("plan-heading", foreground="#2542a4", spacing1=12, spacing3=4)
+        self.plan_view.tag_configure("plan-check", foreground="#90530d", spacing1=4, spacing3=7)
+        self._append(self.plan_view, "원본 PDF와 HWPX를 열고 범위를 선택하세요.\n"
+                     "아래 ‘AI 초안 먼저 만들기’를 누르면 설계안과 편집 미리보기를 함께 만듭니다.")
         self.chat = self._tab("채팅")
         self.paragraphs = self._tab("문단 목록")
         self.before = self._tab("편집 전")
@@ -150,6 +161,12 @@ class AIDocumentEditor(tk.Toplevel):
         # thumbnail requests more vertical space at high Windows DPI.
         footer = ttk.Frame(outer)
         footer.pack(side="bottom", fill="x")
+        design = ttk.Frame(footer)
+        design.pack(fill="x", pady=(5, 0))
+        self.design_button = ttk.Button(design, text="AI 초안 먼저 만들기",
+                                        command=lambda: self._send("AI 편집 설계"))
+        self.design_button.pack(side="left")
+        ttk.Label(design, text="지시문 없이도 원본을 분석해 읽는 순서와 문단·글자 모양을 제안합니다.").pack(side="left", padx=8)
         controls = ttk.Frame(footer)
         controls.pack(fill="x", pady=(8, 4))
         ttk.Label(controls, text="AI 연결").pack(side="left")
@@ -254,12 +271,13 @@ class AIDocumentEditor(tk.Toplevel):
             return
         variable.set(path)
         self.scope_mode.set("page")
+        self.design_pages.set("")
         self.tabs.select(self.hwpx_view)
         self._scope_changed()
         self.preview = None
         self.preview_marks.clear()
         self.history.clear()
-        for widget in (self.chat, self.paragraphs, self.before, self.after_edit, self.hwpx_view):
+        for widget in (self.chat, self.plan_view, self.paragraphs, self.before, self.after_edit, self.hwpx_view):
             self._clear(widget)
         self._buttons()
         if variable is self.pdf:
@@ -271,7 +289,7 @@ class AIDocumentEditor(tk.Toplevel):
         else:
             self.paragraph_range.set("")
         self._load_hwpx_pages(select_tab=variable is self.hwpx, reset=variable is self.hwpx)
-        self.status.set("파일을 열었습니다. 범위와 편집 지시를 입력하세요.")
+        self.status.set("파일을 열었습니다. 범위를 선택하고 AI 초안을 만들거나 편집 지시를 입력하세요.")
         self._refresh_paragraph_list()
 
     def _show_page(self, offset=0):
@@ -307,6 +325,7 @@ class AIDocumentEditor(tk.Toplevel):
 
     def _scope_changed(self):
         mode = self.scope_mode.get()
+        self.sample_options.pack_forget()
         self.hint.pack_forget()
         self.ranges.pack_forget()
         self.pdf_ranges.pack_forget()
@@ -319,9 +338,9 @@ class AIDocumentEditor(tk.Toplevel):
             else:
                 self.ranges.pack(side="left")
                 self.paragraph_range.set(self._visible_range())
+        elif mode == "all":
+            self.sample_options.pack(side="left")
         else:
-            self.hint.configure(text="모든 문단을 구간별로 처리합니다. 시간이 오래 걸릴 수 있습니다."
-                                if mode == "all" else "원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.")
             self.hint.pack(side="left")
         self._refresh_paragraph_list()
 
@@ -454,7 +473,7 @@ class AIDocumentEditor(tk.Toplevel):
         show(0)
 
     def _buttons(self):
-        for control in [self.quick, self.match_button, self.pdf_spec, *self.scope_buttons, *self.ranges.winfo_children()]:
+        for control in [self.quick, self.match_button, self.design_button, self.sample_field, self.pdf_spec, *self.scope_buttons, *self.ranges.winfo_children()]:
             control.configure(state="disabled" if self.busy else "normal")
         self.send_button.configure(state="disabled" if self.busy else "normal")
         self.stop_button.configure(state="normal" if self.busy and not self.stop.is_set() else "disabled")
@@ -466,17 +485,26 @@ class AIDocumentEditor(tk.Toplevel):
         if self.busy:
             return
         text = quick or self.instruction.get("1.0", "end-1c").strip()
-        if not self.pdf.get() or not self.hwpx.get() or not text:
-            self.status.set("원본 PDF, 기존 HWPX와 편집 지시가 필요합니다.")
+        if not text or quick == "AI 편집 설계":
+            quick = "AI 편집 설계"
+            text = "원본 PDF와 최대한 비슷하고 한글에서 편집하기 편한 문단과 서식을 먼저 설계해 주세요."
+        if not self.pdf.get() or not self.hwpx.get():
+            self.status.set("먼저 원본 PDF와 편집할 HWPX를 열어 주세요.")
             return
         pdf, hwpx = self.pdf.get(), self._input_hwpx()
-        layout = "local" if quick == "PDF 원본 맞춤" else None
+        layout = "design" if quick == "AI 편집 설계" else "local" if quick == "PDF 원본 맞춤" else None
         mode = self.scope_mode.get()
         wants_layout = (re.search(r"원본|pdf", text, re.I)
                         and re.search("비슷|같|처럼|대로|동일|맞|재현|배치|문단|정리", text)
                         and not re.search("교정|오탈자|번역|추가|삭제|교체|내용 수정", text))
         if not quick and (mode == "pdf" or (mode != "custom" and wants_layout)):
             layout = "ai"
+        continuing = self.preview and self.continue_draft.get()
+        previous_design = continuing and " · AI 설계" in self.preview.reply.partition("\n")[0]
+        if (previous_design and not quick and mode != "custom"
+                and re.search(r"서식|글자|크기|간격|폰트|굵|제목|들여|내어|[0-9]\s*pt|두 단", text, re.I)
+                and not re.search("오탈자|번역|추가|삭제|교체|내용 수정", text)):
+            layout = "design"
         try:
             if mode == "pdf" and quick in QUICK_ALIGN:
                 raise ValueError("바로 정렬할 HWPX 문단은 현재 쪽이나 직접 지정으로 선택하세요.")
@@ -498,6 +526,15 @@ class AIDocumentEditor(tk.Toplevel):
                 if first != self.pdf_page_number:
                     self.page.set(str(first))
                     self._show_page()
+        # Rebuild the same layout from its stable source. The last preview
+        # contains new column controls and no longer has the original spans.
+        self.redesign = bool(continuing and layout in ("design", "ai")
+                             and (previous_design or any(c.columns for c in self.preview.changes))
+                             and pages == getattr(self, "preview_pages", None))
+        if self.redesign:
+            hwpx, paras, layout = self.preview.source, "", "design"
+        examples = self.design_pages.get().strip() if mode == "all" and layout in ("design", "ai") else ""
+        self.pending_pages = pages
         provider = PROVIDERS[self.provider.get()]
         self.request_number += 1
         target = Path(self.work.name) / f"AI 편집 미리보기 {self.request_number}.hwpx"
@@ -538,6 +575,7 @@ class AIDocumentEditor(tk.Toplevel):
                 draft = prepare_preview(pdf, hwpx, target, text, pdf_pages=pages, hwpx_paragraphs=paras,
                                         provider=provider, history=history, stop=self.stop.is_set,
                                         layout=layout, confirm_scope=confirm_scope, layout_options=layout_options,
+                                        design_pages=examples,
                                         on_batch=lambda rows: self.events.put(("batch", rows)),
                                         progress=report)
                 self.events.put(("result", (text, draft)))
@@ -561,7 +599,12 @@ class AIDocumentEditor(tk.Toplevel):
                 kind, value = self.events.get_nowait()
                 if kind == "confirm":
                     page,span,excerpt,response = value
-                    if span.startswith("PDF "):
+                    if span == "AI 편집 설계":
+                        detail = (f"{excerpt}\n\n선택한 AI에 위 대표 쪽(최대 6쪽)의 이미지와 해당 HWPX 문단, "
+                                  "이번 편집 지시만 보냅니다. 나머지 쪽은 이 PC에서 대조합니다.\n\n"
+                                  + ("같은 범위의 직전 초안을 만들기 전 사본에서 이번 지시로 다시 설계합니다.\n"
+                                     if self.redesign else "") + "AI 초안을 만들까요?")
+                    elif span.startswith("PDF "):
                         detail = (f"{span}\n{excerpt}\n쪽마다 AI를 호출해 시간이 오래 걸릴 수 있습니다."
                                   "\n\n지시문과 이전 대화를 함께 보내 편집할까요?")
                     else:
@@ -646,6 +689,11 @@ class AIDocumentEditor(tk.Toplevel):
                             self.preview_marks.setdefault(page, {})[widget] = position
                     pieces = [f"{prefix}원본 {change.start}–{change.end}번 문단\n", ("position",)]
                     rows = getattr(change, side)
+                    if side == "after" and change.columns:
+                        from .gui_columns_preview import insert_columns
+                        widget.insert("end", *pieces)
+                        insert_columns(widget, change)
+                        continue
                     if not rows:
                         pieces.extend(("문단 삭제\n", ("position",)))
                     for p in rows:
@@ -713,6 +761,19 @@ class AIDocumentEditor(tk.Toplevel):
             return
         self.last_failed = False
         self.preview = draft
+        self.preview_pages = getattr(self, "pending_pages", None)
+        if " · AI 설계" in reply.splitlines()[0]:
+            self._clear(self.plan_view)
+            self._append(self.plan_view, "AI 설계안 · 대표 쪽 분석\n", "position")
+            for line in reply.splitlines():
+                tag = ("plan-heading" if re.match(r"PDF \d+쪽 ·", line)
+                       else "plan-check" if line.startswith("확인할 부분") else "left")
+                self._append(self.plan_view, line + "\n", tag)
+            self._append(self.plan_view, "‘미리보기’에서 결과를 확인하고 아래에 수정 지시를 입력하세요.")
+            self.plan_view.see("1.0")
+            self.tabs.select(self.plan_view)
+        else:
+            self._clear(self.plan_view)
         self._buttons()
         if self.continue_draft.get():
             self.follow_paragraph = draft.changes[0].start

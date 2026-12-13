@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 import re
 
-from . import pdf_reflow as flow
+from . import pdf_reflow as flow, pdf_sheets
+from .layout_sampling import map_sections, samples_for, select_profile, example_kind
 from .ai_document_edit import PARAGRAPH_LIMIT, CHARACTER_LIMIT, _normalized, script_fold
 from .pdf_entries import join_continuation
 from .pdfio import parse_pages
@@ -17,6 +18,8 @@ class Page:
     selected: tuple
     rows: list
     groups: list
+    special: str = ''
+    profile: object = None
 
     def can_fit(self):
         return (len(self.selected) <= PARAGRAPH_LIMIT and
@@ -24,6 +27,8 @@ class Page:
 
 
 def _pair(prev, current, doc):
+    if prev.special or current.special or prev.profile != current.profile:
+        return None
     if (current.numbers[0] != prev.numbers[-1]+1 or
             prev.selected[-1].id+1 != current.selected[0].id or
             prev.selected[-1].section != current.selected[0].section or
@@ -32,7 +37,7 @@ def _pair(prev, current, doc):
     groups = join_continuation(prev.groups, current.groups)
     if groups:
         pair = Page(prev.numbers+current.numbers, prev.selected+current.selected,
-                    prev.rows+current.rows, groups)
+                    prev.rows+current.rows, groups, profile=prev.profile)
         if pair.can_fit():
             return pair
     return None
@@ -98,20 +103,18 @@ def numbers_for(spec, count):
     return list(parse_pages(spec.replace("–","-"), count))
 
 
-def prepare(doc, original, spec, scope, options, ai, confirm, stop, progress, on_batch):
+def prepare(doc, original, spec, scope, options, ai, confirm, stop, progress, on_batch, design=None, preflight=False, design_pages=""):
     numbers = numbers_for(spec, len(original))
+    examples = numbers_for(design_pages, len(original)) if design_pages.strip() else []
+    if examples and (len(examples) > 6 or not set(examples).issubset(numbers)):
+        raise ValueError("대표 쪽은 편집 범위 안에서 최대 6쪽까지 지정하세요.")
     multi = len(numbers)>1
     if stop and stop():
         raise InterruptedError("원본 맞춤을 중지했습니다.")
-    if multi and ai:
-        scope_label = spec.strip() or "전체"
-        if not confirm or not confirm(f"PDF {scope_label} ({len(numbers)}쪽)",
-                                      "지정한 쪽별 이미지와 대응하는 HWPX 문단 초안 및 역할을 보냅니다."):
-            raise ValueError("여러 쪽의 AI 편집을 취소했습니다. 전송하지 않았습니다.")
     progress("HWPX 본문을 대조할 색인을 만들고 있습니다.")
     index = flow.BookIndex(doc.paragraphs) if multi else None
     changes, warnings, parts = [], [], set()
-    skipped = shift = done = last_id = 0
+    skipped = shift = done = last_id = planned = 0
     pending = None
     explanations = []
 
@@ -119,16 +122,51 @@ def prepare(doc, original, spec, scope, options, ai, confirm, stop, progress, on
         if stop and stop():
             raise InterruptedError("원본 맞춤을 중지했습니다.")
 
-    def apply(item):
-        nonlocal shift, done
+    special = map_sections(doc, original, numbers, stop)
+    designs = {}
+    if design and (preflight or special or examples):
+        progress("목차와 본문, 색인의 편집 범위를 대조하고 대표 쪽을 고릅니다.")
+        kinds = {}
+        samples = samples_for(doc, original, examples or numbers, special, index, check, kinds)
+        if examples and set(examples) != set(samples):
+            missing = ", ".join(str(n) for n in examples if n not in samples)
+            raise ValueError(f"대표 쪽 {missing}의 문단을 대조할 수 없어 전송하지 않았습니다.")
+        details = "\n".join(f"PDF {n}쪽 · HWPX {ps[0].id}–{ps[-1].id}번 문단" for n,ps in samples.items())
+        if not confirm or not confirm("AI 편집 설계", details):
+            raise ValueError("AI 설계를 취소했습니다. 전송하지 않았습니다.")
         check()
-        plan = flow.layout_plan(doc, item.selected, item.rows, item.groups, **options)
+        progress("AI가 원본의 읽기 순서와 문단 배치, 글자 크기를 설계하고 있습니다.")
+        designs = design(original, samples)
+        check()
+
+        # A disputed sample must not determine the style of other pages.
+        for n, profile in tuple(designs.items()):
+            kind = kinds[n]
+            if profile.kind not in (kind, "hold"):
+                designs[n] = replace(profile, kind="hold", check="AI와 문단 대조 결과의 지면 종류가 다릅니다.")
+        explanations.extend(p.describe() + "\n" for p in designs.values())
+        ai = None
+    elif multi and ai:
+        scope_label = spec.strip() or "전체"
+        if not confirm or not confirm(f"PDF {scope_label} ({len(numbers)}쪽)",
+                                      "지정한 쪽별 이미지와 대응하는 HWPX 문단 초안 및 역할을 보냅니다."):
+            raise ValueError("여러 쪽의 AI 편집을 취소했습니다. 전송하지 않았습니다.")
+
+    def apply(item):
+        nonlocal shift, done, planned
+        check()
+        if item.special:
+            plan = pdf_sheets.plan(doc,item.selected,item.special,item.groups,item.profile,**options)
+        else:
+            plan = flow.layout_plan(doc,item.selected,item.rows,item.groups,profile=item.profile,**options)
         staged, modified, shift = doc.stage([plan], shift)
         staged = tuple(replace(c, source_pages=item.numbers) for c in staged)
         changes.extend(staged)
         parts.update(modified)
         warnings.extend(plan["warnings"])
         done += len(item.numbers)
+        if item.profile:
+            planned += len(item.numbers)
         if on_batch:
             on_batch(staged)
 
@@ -140,25 +178,35 @@ def prepare(doc, original, spec, scope, options, ai, confirm, stop, progress, on
         progress(f"{position}/{len(numbers)} · PDF {n}쪽 본문 대조 중 · 반영 {done}쪽 · 보류 {skipped}쪽")
         page = original[n-1]
         try:
-            rows = flow.lines(page)
-            try:
-                matched = (flow.match(rows, doc.paragraphs, index) if multi
-                           else flow.match(rows, doc.paragraphs))
-            except ValueError as original_error:
-                if not (position < len(numbers) and numbers[position]==n+1):
-                    raise
-                try:
-                    matched, rows, segments = _crossing(doc, original, n, index)
-                except ValueError:
-                    raise original_error from None
+            if n in special:
+                kind,matched = special[n]
+                rows = []
+                groups = pdf_sheets.resolve(kind,page,matched,not options.get("original_text",False))
+                segments = [(n,groups)]
             else:
-                segments = [(n, flow.structure(rows, matched, page=page))]
+                rows = flow.lines(page)
+                try:
+                    matched = (flow.match(rows, doc.paragraphs, index) if multi
+                               else flow.match(rows, doc.paragraphs))
+                except ValueError as original_error:
+                    if not (position < len(numbers) and numbers[position]==n+1 and n+1 not in special):
+                        raise
+                    try:
+                        matched, rows, segments = _crossing(doc, original, n, index)
+                    except ValueError:
+                        raise original_error from None
+                else:
+                    segments = [(n, flow.structure(rows, matched, page=page))]
+                kind = example_kind(segments[0][1])
             if matched[0].id <= last_id:
                 raise ValueError("앞에서 확인한 본문과 겹치거나 순서가 다릅니다.")
             if any(doc.archive.locations[p.id-1][1].get(attr) == "1"
                    for p in matched[1:] for attr in ("pageBreak", "columnBreak")):
                 raise ValueError("본문 안에 기존 쪽 나눔이 있습니다.")
-            item = Page(tuple(number for number, _ in segments), matched, rows, segments[0][1])
+            item = Page(tuple(number for number, _ in segments), matched, rows, segments[0][1],
+                        kind if n in special else "", select_profile(designs,n,kind))
+            if item.profile and item.profile.page != n:
+                item.profile = replace(item.profile, true_headings=())
             if not item.can_fit():
                 raise ValueError("한 쪽의 문단이 너무 많습니다.")
         except ValueError as exc:
@@ -202,6 +250,11 @@ def prepare(doc, original, spec, scope, options, ai, confirm, stop, progress, on
         apply(pending)
     if not changes:
         raise ValueError("대응이 확인된 쪽이 없습니다. 원문을 유지했습니다.\n" + "\n".join(warnings[:3]))
+    if designs:
+        explanations.insert(0, f"AI가 본 대표 쪽 {len(designs)}쪽 · AI 설계 반영 {planned}쪽 · "
+                               f"PC에서만 정리 {done-planned}쪽\n")
+        if not options.get("source_typography", True):
+            explanations.insert(1, "책 설정에서 원본 글자 모양을 꺼서 AI의 글자 크기 제안은 적용하지 않았습니다.\n")
     summary = (f"PDF {done}쪽 분량 · 한글 문단 {sum(len(c.after) for c in changes)}개 · "
-               f"원문 유지 {skipped}쪽" + (" · AI 편집" if ai else " · 로컬 처리"))
+               f"원문 유지 {skipped}쪽" + (" · AI 설계" if designs else " · AI 편집" if ai else " · 로컬 처리"))
     return changes, parts, warnings, skipped, "\n".join([summary, *explanations])

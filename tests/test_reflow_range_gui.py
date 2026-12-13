@@ -62,6 +62,30 @@ def run(directory):
         editor.save_button.invoke()
         assert Document(out).paragraphs == Document(editor.preview.path).paragraphs
         wait(lambda: editor.hwpx_index)
+        from tests.test_ai_layout_plan import OfflineDesigner, profile
+        designer = OfflineDesigner(profile(1, "entries"), profile(2, "entries"))
+        subscriptions.client = lambda *_: designer
+        editor.continue_draft.set(False)
+        editor.design_button.invoke()
+        wait(lambda: not editor.busy)
+        assert not editor.last_failed, editor.status.get()
+        assert "AI 설계" in editor.preview.reply
+        assert "12.3pt" in editor.plan_view.get("1.0", "end")
+        assert "PDF 1쪽" in confirmations[-1] and "PDF 2쪽" in confirmations[-1]
+        assert editor.instruction.get("1.0", "end-1c") == "다음 지시문은 유지"
+        assert len(designer.calls) == 1
+        editor.continue_draft.set(True)
+        editor.instruction.delete("1.0", "end")
+        editor.instruction.insert("1.0", "글자 크기를 11pt로 해줘")
+        designer.profiles = [profile(i, "entries", body_tenths=110) for i in (1, 2)]
+        editor.send_button.invoke()
+        wait(lambda: not editor.busy)
+        assert not editor.last_failed, editor.status.get()
+        assert "다시 설계" in confirmations[-1]
+        assert "11pt" in editor.plan_view.get("1.0", "end")
+        assert len(designer.calls) == 2 and editor.preview.source == source.resolve()
+        assert any("약물 11·" in p.style for p in Document(editor.preview.path).paragraphs)
+        wait(lambda: editor.hwpx_index)
     finally:
         editor._close()
         root.destroy()

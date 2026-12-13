@@ -146,6 +146,10 @@ def structure(rows, selected, *, page=None):
         raise ValueError("PDF 줄을 읽을 수 없습니다.")
     if sum(len(NUMBER.findall(r[-1])) >= 2 for r in rows) >= 3:
         raise ValueError("목록의 열과 번호 순서를 확인할 수 없습니다.")
+    if page is not None and len(rows) >= 8:
+        from .pdf_parallel import uncertain_columns
+        if uncertain_columns(page):
+            raise ValueError("두 단 항목의 읽는 순서를 확인할 수 없습니다. 원본과 OCR 작업자료를 확인하세요.")
     entries = numbered_page(rows, selected)
     raw = "".join(p.text for p in selected)
     offsets = [i for i,c in enumerate(script_fold(raw)) if c.isalnum()]
@@ -175,11 +179,11 @@ def structure(rows, selected, *, page=None):
                 role = "주해"
             else:
                 continue
-        elif centered:
+        elif centered and not re.search(r"[,，;；]|[.。]$", text):
             role = "제목"
         elif x-left > width*.28 and end > right-width*.16:
             role = "날짜" if re.search(r"\d{3,4}年", text) else "서명"
-        elif h > height*1.22 and end-x < width*.8 and len(text) < 22:
+        elif h > height*1.22 and end-x < width*.8 and len(text) < 22 and not re.search(r"[,，;；]", text):
             role = "소제목"
         elif indent >= .85:
             role = "본문"
@@ -236,11 +240,15 @@ def typography(doc, rows, selected):
     return round(size/50)*50, round(spacing/5)*5
 
 
-def style_for(doc, role, size, spacing, *, fixed_spaces=False):
+def style_for(doc, role, size, spacing, *, fixed_spaces=False, indent=2):
     # Reuse a small family of paragraph styles across adjacent pages.
+    align = {"차례 제목":"CENTER", "색인 제목":"CENTER", "색인 획수":"CENTER",
+             "색인 부호":"CENTER"}.get(role, ROLES.get(role,"LEFT"))
     name = f"원본 {role} {size/100:g}·{spacing}"
-    if fixed_spaces and ROLES[role] == "JUSTIFY":
+    if fixed_spaces and align == "JUSTIFY":
         name += " 왼쪽"
+    if indent!=2 and role=="본문":
+        name += f" 들여쓰기{indent}"
     if name in doc.styles:
         return name
     styles = doc.header.find(".//"+HH+"styles")
@@ -248,14 +256,14 @@ def style_for(doc, role, size, spacing, *, fixed_spaces=False):
     base = doc.styles.get("문단-1")
     if base is None:
         base = next(iter(doc.styles.values()))
-    template = doc.styles.get("중제목" if role == "제목" else "소제목", base) if "제목" in role else base
+    template = doc.styles.get("중제목" if role == "제목" else "소제목", base) if "제목" in role or role in ("분류 표제","색인 획수") else base
     char = _add(chars, next(c for c in chars if c.get("id")==template.get("charPrIDRef")))
     char.set("height", str(round(size*{"제목":1.4,"소제목":1.12,"날짜":.94}.get(role,1))))
     char.set("textColor","#000000")
     char.set("shadeColor","none")
     prop = _add(doc.para_props, doc.properties[base.get("paraPrIDRef")])
-    prop.find(HH+"align").set("horizontal", "LEFT" if fixed_spaces and ROLES[role]=="JUSTIFY" else ROLES[role])
-    for key,value in {"intent": 2*size if role in ("본문", "약물", "주해", "목록 요약") else 0,
+    prop.find(HH+"align").set("horizontal", "LEFT" if fixed_spaces and align=="JUSTIFY" else align)
+    for key,value in {"intent": indent*size if role in ("본문", "약물", "주해", "목록 요약") else 0,
                       "right": 2*size if role in ("서명","날짜") else 0,
                       "left":0, "prev":size if role=="약물" else size//3 if role in ("서명","제목","소제목","목록 요약") else 0,
                       "next":size if role=="편자" else size//2 if role=="제목" else 0}.items():
@@ -344,7 +352,7 @@ def _sizes(rows, width):
     return sizes
 
 
-def layout_plan(doc, selected, rows, groups, *, punctuation=True, punctuation_rules=None,
+def layout_plan(doc, selected, rows, groups, *, profile=None, punctuation=True, punctuation_rules=None,
                 original_text=False, source_typography=True):
     from .ai_document_edit import validate_plan
     size,spacing = typography(doc,rows,selected)
@@ -357,8 +365,18 @@ def layout_plan(doc, selected, rows, groups, *, punctuation=True, punctuation_ru
     if "".join(before.split()) != "".join("".join(t.split()) for _,t in groups):
         raise ValueError("원문 글자가 바뀌어 편집을 중단했습니다.")
     sizes = _sizes(rows, _text_width(doc, selected))
+    if profile:
+        size, spacing = profile.body_tenths*10, profile.line_percent
+        sizes.update({r:(size,spacing) for r in ("약물","목록","편자")})
+        sizes.update({r:(profile.small_tenths*10,spacing) for r in ("주해","계속","목록 요약")})
+        sizes["제목"]=(round(profile.heading_tenths*10/1.4), spacing)
+        sizes["소제목"]=(round(profile.heading_tenths*10/1.12), spacing)
     output, accents = [], []
     for i,(role,text) in enumerate(groups):
+        if profile and profile.kind=="prose" and role in ("제목","소제목") and re.search(r"[,;，；]|[.。]$", text):
+            role = "본문"
+        if profile and profile.kind=="prose" and text.strip() in profile.true_headings:
+            role = "제목"
         if punctuation and not original_text:
             text = output_punctuation(text, punctuation_rules)
         if role == "날짜" and not original_text:
@@ -367,12 +385,13 @@ def layout_plan(doc, selected, rows, groups, *, punctuation=True, punctuation_ru
         if role == "약물" and not original_text:
             text = format_entry(text)
         row_size, line_spacing = sizes.get(role, (size, spacing))
-        name = (style_for(doc, role, row_size, line_spacing, fixed_spaces=fixed_spaces)
+        name = (style_for(doc, role, row_size, line_spacing, fixed_spaces=fixed_spaces,
+                          indent=profile.indent_chars if profile and role=="본문" else 2)
                 if source_typography else selected[0].style)
         if role == "목록" and source_typography:
             install_tab(doc, name, selected[0].section)
         spans = (catalog_names(text) if role == "목록" else name_span(text) if role == "약물" else [])
-        if spans and source_typography:
+        if spans and source_typography and (not profile or profile.bold_names):
             accents.append((i, _bold_ref(doc, name), spans))
         output.append(dict(base=start,alignment="keep" if source_typography else ROLES[role],style=name,
                            page_break="keep" if not i else "flow",pieces=[dict(id=0,text=text)]))

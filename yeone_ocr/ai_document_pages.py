@@ -128,8 +128,51 @@ def _line_starts(text, first_width, width, keep_words):
     return starts
 
 
+def _column_widths(root, locations, width):
+    """Recognise explicit, equal left/right columns produced by source_lists."""
+    controls = list(root.iter(HP + "colPr"))
+    if all(c.get("colCount", "1") == "1" for c in controls):
+        return None if any(p.get("columnBreak") == "1" for _, p in locations) else {}
+    changes = {}
+    active = split = False
+    found = 0
+    for i, (_, node) in enumerate(locations):
+        local = node.findall(HP + "run/" + HP + "ctrl/" + HP + "colPr")
+        if len(local) > 1:
+            return None
+        if local:
+            found += 1
+            control = local[0]
+            count = control.get("colCount", "1")
+            if active and not split:
+                return None
+            if count == "2":
+                gap = int(control.get("sameGap", "0"))
+                if (control.get("type") != "NEWSPAPER" or control.get("layout") != "LEFT"
+                        or control.get("sameSz") != "1" or any(c.tag != HP + "colLine" for c in control)
+                        or not 0 <= gap < width):
+                    return None
+                changes[i] = (width - gap) // 2
+            elif count == "1":
+                changes[i] = width
+            else:
+                return None
+            active, split = count == "2", False
+        elif active and node.get("pageBreak") == "1":
+            if not split:
+                return None
+            split = False
+        if node.get("columnBreak") == "1":
+            if not active or split or local or node.get("pageBreak") == "1":
+                return None
+            split = True
+    if found != len(controls) or (active and not split):
+        return None
+    return changes
+
+
 def _fast_pages(document):
-    """Avoid full font shaping on long, uncached, single-column CJK texts."""
+    """Avoid full font shaping on long, uncached CJK texts."""
     paragraphs = document.paragraphs
     length = sum(len(p.text) for p in paragraphs)
     if length < 50000 or len(document.archive.roots) != 1:
@@ -137,9 +180,6 @@ def _fast_pages(document):
     if sum(len(_CJK.findall(p.text)) for p in paragraphs) < length / 3:
         return None
     root = next(iter(document.archive.roots.values()))
-    if (any(node.get("colCount", "1") != "1" for node in root.iter(HP + "colPr"))
-            or any(node.get("columnBreak") == "1" for _, node in document.archive.locations)):
-        return None
     if any(node.get("textDirection", "HORIZONTAL") != "HORIZONTAL" for node in root.iter(HP + "secPr")):
         return None
     if any(root.find(".//" + HP + tag) is not None for tag in
@@ -158,9 +198,14 @@ def _fast_pages(document):
     if min(width, height) <= 0:
         return None
     sizes = {c.get("id"): int(c.get("height", 1000)) for c in document.header.iter(HH + "charPr")}
+    changes = _column_widths(root, document.archive.locations, width)
+    if changes is None:
+        return None
     pages = [[]]
-    y = 0
-    for p, (_, node) in zip(paragraphs, document.archive.locations):
+    column_width = width
+    y = top = left_end = 0
+    right = False
+    for index, (p, (_, node)) in enumerate(zip(paragraphs, document.archive.locations)):
         prop = document.properties.get(node.get("paraPrIDRef"))
         if prop is None:
             return None
@@ -178,16 +223,31 @@ def _fast_pages(document):
         pitch = round(size * percent / 100)
         if pitch <= 0 or size <= 0:
             return None
+        if pages[-1] and (node.get("pageBreak") == "1" or flags.get("pageBreakBefore") == "1"):
+            pages.append([])
+            y = top = left_end = 0
+            right = False
+        if index in changes:
+            # A heading can span both columns. Text after a restored one-column
+            # control must resume below whichever column was longer.
+            y = top = max(y, left_end)
+            left_end = 0
+            right = False
+            column_width = changes[index]
+        if node.get("columnBreak") == "1":
+            if right:
+                pages.append([])
+                y = top = left_end = 0
+                right = False
+            else:
+                left_end, y, right = y, top, True
         # Reserve a glyph for variable advances and forbidden line-end characters.
-        room = width - values.get("left", 0) - values.get("right", 0) - size
+        room = column_width - values.get("left", 0) - values.get("right", 0) - size
         indent = values.get("intent", 0)
         if room - abs(indent) < size:
             return None
         starts = _line_starts(p.text, (room - max(indent, 0)) / size, (room + min(indent, 0)) / size,
                               flags.get("breakLatinWord") == "KEEP_WORD")
-        if y and (node.get("pageBreak") == "1" or flags.get("pageBreakBefore") == "1"):
-            pages.append([])
-            y = 0
         if y:
             y += values.get("prev", 0)
         at = 0
@@ -200,8 +260,13 @@ def _fast_pages(document):
             if y and (available < 1 or keep or widow):
                 if offset > at:
                     pages[-1].append(PageText(p.id, p.text[at:offset], p.alignment))
-                pages.append([])
-                at, y = offset, 0
+                at = offset
+                if column_width < width and not right and height - top >= size:
+                    left_end, y, right = y, top, True
+                else:
+                    pages.append([])
+                    y = top = left_end = 0
+                    right = False
             y += pitch
         pages[-1].append(PageText(p.id, p.text[at:], p.alignment))
         y += values.get("next", 0)
