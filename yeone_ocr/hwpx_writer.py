@@ -574,7 +574,7 @@ class TemplateLook:
 
 def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, large_min_mm: float = 120,
                highlight: bool = True, memos: bool = True, simple: bool = False,
-               source_pdf=None, source_records=None, bookmark_policy='legacy', review_letters=False) -> dict:
+               source_pdf=None, source_records=None, bookmark_policy='legacy', review_letters=False, page_trace=None) -> dict:
     """blocks 를 look 의 모양으로 out_path 에 쓴다. highlight=False 면 등급 색·형광펜·밑줄 없이 글자만(〔〕 표기는 그대로).
     memos=False 면 고지를 메모 대신 회색 〔고지: …〕 로 글 속에. 돌려주는 값: 문단·제목·그림·표·의심 표시·등급·메모·책갈피 수와
     다시 열어 센 그림(images_in_file)·python-hwpx 검사(validate_issues·validate_messages), 그리고 look 의 통계(양식: styles·missing·template_dropped …)."""
@@ -599,6 +599,7 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     stats = {"paragraphs": 0, "headings": 0, "images": 0, "tables": 0, "uncertain_items": 0, "marks": 0, "page_breaks": 0,
              "green": 0, "blue": 0, "red_ctx": 0, "memos": 0, "bookmarks": 0}
     names: set = set()
+    source_nodes = {}
     index_rows = {}
     contents_rows = set()
     contents_width = round(_body_size_mm(doc)[0] * HWPUNIT_PER_MM)
@@ -657,6 +658,9 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
                 source_breaks.append((source_breaks[-1] if source_breaks else 0) + len(line))
         p = doc.add_paragraph("", para_pr_id_ref=para.para_pr, style_id_ref=para.style, char_pr_id_ref=para.base, include_run=False, inherit_style=False,
                               **({"pageBreak": "1"} if para.page_break else {}))
+        if page_trace is not None and b.page:
+            source_nodes[p.element] = (b.page, b.type, b.kind, bool(b.memos),
+                                       bool(layout.get("source_index") or layout.get("source_contents")))
         if 'source_index' in layout:
             index_rows[p.element] = layout['source_index']
         if contents:
@@ -833,6 +837,12 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     from .toc_tabs import align_toc_tabs
     stats.update(align_toc_tabs(doc, source_evidence=evidence, index_rows=index_rows, excluded=contents_rows))
     stats['source_contents_rows'] = len(contents_rows)
+    if page_trace is not None:
+        # IDs in Document are ordinals of top-level paragraphs, never table
+        # cells. Use surviving XML nodes so headers and inserted controls do
+        # not shift mappings. No paths or trace data go into the package.
+        for section in doc.sections:
+            page_trace.extend(source_nodes.get(p) for p in section.element if p.tag == HP + "p")
     try:
         # Package metadata only: no private paths, OCR text or user settings.
         # This also replaces a stale record inherited from a document template.

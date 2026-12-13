@@ -1,0 +1,195 @@
+"""Exercise the actual Tk controls without launching any OCR or model worker."""
+import subprocess
+import sys
+from pathlib import Path
+from tkinter import TclError, ttk
+from unittest.mock import Mock
+
+import pymupdf
+import pytest
+
+from tests._hwpx_fixtures import rec, text_region
+from yeone_ocr import cli, gui, gui_document_actions, gui_hwpx_layout as layout
+from yeone_ocr.state import Work
+
+
+@pytest.mark.parametrize("spec", ["", "0", "1-7", "9-8", "2-", "1,,3", "1-5,7,8", "2,11"])
+def test_explicit_samples_never_expand_to_all_pages(spec):
+    with pytest.raises(ValueError):
+        layout.representative_pages(spec, set(range(1, 11)))
+
+
+def _children(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _children(child)
+
+
+def test_ocr_and_export_buttons(tmp_path):
+    # Isolate the real Tcl application from other GUI tests and their idle timers.
+    run = subprocess.run([sys.executable, "-c",
+        "from tests.test_gui_hwpx_layout import exercise, Path, sys; exercise(Path(sys.argv[1]))",
+        str(tmp_path)], timeout=45)
+    if run.returncode == 77:
+        pytest.skip("Tk needs a graphical display")
+    run.check_returncode()
+
+
+def exercise(tmp_path):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _exercise(tmp_path, monkeypatch)
+
+
+def _exercise(tmp_path, monkeypatch):
+    source = tmp_path / "테스트.pdf"
+    with pymupdf.open() as pdf:
+        for _ in range(4):
+            pdf.new_page()
+        pdf.save(source)
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(gui, "CONFIG_PATH", config)
+    monkeypatch.setattr(gui.App, "check_updates", lambda *args, **kwargs: None)
+    style = gui.App._style
+
+    def hidden(app):
+        if sys.platform == "win32":
+            app.attributes("-alpha", 0)
+        style(app)
+
+    monkeypatch.setattr(gui.App, "_style", hidden)
+    monkeypatch.setattr(gui.App, "_fetch_fx", lambda self: None)
+    monkeypatch.setattr(gui, "missing_packages", lambda: [])
+    try:
+        window = gui.App()
+    except TclError as exc:
+        if "display" not in str(exc):
+            raise
+        sys.exit(77)
+    try:
+        assert window._simple()
+        for loaded in (False, True):
+            if loaded:
+                window._use_pdf(str(source))
+                window._sync_run_card()
+            for simple in (True, False):
+                window.set_simple_view(simple, save=False)
+                window.update()
+                assert window.v_layout_active.get()
+                for control in (window.b_layout_check, window.b_layout_ai):
+                    assert control.winfo_viewable()
+                    assert control.winfo_width() >= control.winfo_reqwidth()
+                    assert control.instate(["!disabled"]) == loaded
+        window.withdraw()
+        monkeypatch.setattr(window, "_prepare_env", lambda: True)
+        monkeypatch.setattr(window, "start", Mock())
+        _local_and_export(window)
+        window.v_template.set("")
+        with pytest.MonkeyPatch.context() as child:
+            error = Mock()
+            child.setattr(layout.messagebox, "showerror", error)
+            child.setattr(window, "_build_opts", lambda: ["--split", "5"])
+            layout.request_layout(window)
+            assert error.called and "나눠" in error.call_args.args[1]
+        window.start.reset_mock()
+        for reuse in (True, False):
+            window.v_hwpx_auto_layout.set(True)
+            window._sync_run_card()
+            with pytest.MonkeyPatch.context() as child:
+                _ai_run(window, child, reuse)
+            window.start.reset_mock()
+    finally:
+        window.destroy()
+
+
+def _local_and_export(app):
+    assert app.layout_key() == "flow" and app.v_layout_active.get()
+    assert app.b_layout_check.winfo_manager() == app.b_layout_ai.winfo_manager() == "pack"
+    assert app.b_layout_check.instate(["!disabled"])
+    app.b_run.invoke()
+    args = app.start.call_args.args[0]
+    parsed = cli.build_parser().parse_args(args)
+    assert parsed.hwpx_auto_layout and parsed.hwpx_layout_ai is None and not parsed.hwpx_layout_pages
+    assert args[0] == "run" and args.count("--hwpx-auto-layout") == 1
+    assert "--hwpx-layout-ai" not in args and "--hwpx-layout-pages" not in args
+    work = Work(app.pdf(), app.work())
+    work.save_record(1, rec(1, [text_region("body", ["기존 판독"])]))
+    app.b_hwpx_export.invoke()
+    next(w for w in _children(app.grab_current()) if isinstance(w, ttk.Button) and w.cget("text") == "만들기").invoke()
+    args = app.start.call_args.args[0]
+    assert args[0] == "build" and "--reuse-records" in args and "--hwpx-auto-layout" in args
+    assert "--hwpx-layout-ai" not in args
+    app.b_layout_check.invoke()
+    app.save_settings(quiet=True)
+    assert not app.v_layout_active.get() and not app.cfg["hwpx_auto_layout"]
+    gui_document_actions.export_records(app, folder=work.dir)
+    assert "--hwpx-auto-layout" not in app.start.call_args.args[0]
+    app.v_layout.set(gui.LAYOUT_LABELS["source"])
+    app._sync_run_card()
+    assert "원본 배치" in app.b_hwpx_export.cget("text") and not app.v_layout_active.get()
+    app.b_layout_check.invoke()
+    assert app.layout_key() == "flow" and "--hwpx-auto-layout" in app._build_opts()
+    app._hwpx_output_rules = {"hwpx_original_text": True}
+    app._sync_run_card()
+    assert app.b_layout_check.instate(["disabled"])
+    assert "--hwpx-auto-layout" not in app._build_opts()
+    app._hwpx_output_rules = {"hwpx_source_typography": False}
+    app._sync_run_card()
+    assert app.b_layout_ai.instate(["disabled"]) and "--hwpx-auto-layout" not in app._build_opts()
+    app._hwpx_output_rules = {}
+    app.v_template.set("책별 양식.hwpx")
+    assert "--hwpx-auto-layout" not in app._build_opts()
+
+
+def _ai_run(app, monkeypatch, reuse):
+    work = Work(app.pdf(), app.work())
+    if reuse:
+        for i in (1, 3, 4):
+            work.save_record(i, rec(i, [text_region("body", [f"{i}쪽 판독"])]))
+    app.b_layout_check.invoke()
+    app.v_pages.set("1,3-4")
+    app._book_source_review = True
+    ask = Mock(side_effect=[False, True])
+    errors = Mock()
+    monkeypatch.setattr(layout.messagebox, "askyesno", ask)
+    monkeypatch.setattr(layout.messagebox, "showerror", errors)
+    app.b_layout_ai.invoke()
+    dialog = app.grab_current()
+    connect = next(w for w in _children(dialog) if isinstance(w, ttk.Combobox))
+    connect.current(1 if reuse else 0)
+    field = next(w for w in _children(dialog) if type(w) is ttk.Entry)
+    if not reuse:
+        next(w for w in _children(dialog) if isinstance(w, ttk.Radiobutton) and "로컬 OCR" in w.cget("text")).invoke()
+    check = next(w for w in _children(dialog) if isinstance(w, ttk.Button) and "확인" in w.cget("text"))
+    assert not field.get()
+    check.invoke()
+    field.insert("end", "2")
+    check.invoke()
+    assert errors.call_count == 2 and not ask.called and not app.start.called
+    field.delete(0, "end")
+    field.insert("end", "3-4")
+    check.invoke()
+    assert ask.call_args.kwargs["default"] == "no"
+    assert "3,4" in ask.call_args.args[1] and "이미지" in ask.call_args.args[1]
+    disclosure = ask.call_args.args[1]
+    assert "OCR 영역 번호" in disclosure and "본문·제목·설명문" in disclosure
+    assert "원본 이미지" in disclosure and "배치 설계 지시문" in disclosure
+    assert "HWPX 문단" not in disclosure and Path(app.pdf()).name in disclosure
+    assert any(layout._SCOPE in w.cget("text") for w in _children(dialog) if isinstance(w, ttk.Label))
+    assert not app.start.called
+    check.invoke()
+    args = app.start.call_args.args[0]
+    parsed = cli.build_parser().parse_args(args)
+    assert parsed.hwpx_auto_layout and parsed.hwpx_layout_pages == "3,4"
+    assert cli._check_document(parsed) is None
+    assert args.count("--hwpx-auto-layout") == 1
+    assert args[args.index("--hwpx-layout-pages") + 1] == "3,4"
+    assert args[args.index("--hwpx-layout-ai") + 1] == ("claude" if reuse else "chatgpt")
+    assert "--source-review" not in args and args.count("--no-context-model") == 1 and parsed.no_context_model
+    if reuse:
+        assert args[0] == "build" and "--reuse-records" in args
+    else:
+        assert args[0] == "run" and args[args.index("--ocr-strategy") + 1] == "local-fast"
+        assert "--local-ai-review" not in args and "--no-adjudicate" in args
+    assert not app.v_hwpx_auto_layout.get()
+    assert "--hwpx-layout-ai" not in app._build_opts() and "--hwpx-auto-layout" not in app._build_opts()
+    assert not any(k.startswith("hwpx_layout_ai") or k.startswith("hwpx_layout_pages") for k in app.cfg)

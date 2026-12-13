@@ -38,7 +38,10 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
     try:
         app.withdraw()
         app._use_pdf(str(source))
+        assert app.layout_key() == "flow" and "--hwpx-auto-layout" in app._build_opts()
+        app.v_layout.set(gui.LAYOUT_LABELS["source"])
         assert app._build_opts()[app._build_opts().index("--layout") + 1] == "source"
+        assert "--hwpx-auto-layout" not in app._build_opts()
         direction = app.v_mode.get()
         app.v_mode.set(gui.MODE_LABELS["vertical"])
         assert app._build_opts()[app._build_opts().index("--layout") + 1] == "page"

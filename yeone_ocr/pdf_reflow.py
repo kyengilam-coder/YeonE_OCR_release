@@ -12,12 +12,12 @@ from .pdf_catalog import catalog_groups, catalog_names, install_tab
 from .pdf_entries import NUMBER, ENTRY_ROLES, numbered_page, entry_groups, format_entry, name_span
 from .ai_document_edit import HH, HP, HC, _normalized, script_fold
 
-ROLES = {"본문": "JUSTIFY", "이어지는 본문": "JUSTIFY", "제목": "CENTER",
+ROLES = {"약성 개요": "CENTER", "난외주": "LEFT", "본문": "JUSTIFY", "이어지는 본문": "JUSTIFY", "제목": "CENTER",
          "소제목": "LEFT", "서명": "RIGHT", "날짜": "RIGHT", "목록": "LEFT", "목록 요약": "LEFT", "편자": "CENTER",
          "약물": "LEFT", "주해": "LEFT", "계속": "LEFT"}
 
 
-def lines(page):
+def lines(page, *, use_sidecar=True):
     words = sorted(page.get_text("words"), key=lambda w: (w[1]+w[3])/2)
     groups = []
     for w in words:
@@ -34,7 +34,7 @@ def lines(page):
             continue
         if _normalized(text):
             rows.append((x,y,max(w[2] for w in group),h,text))
-    if sum(len(_normalized(r[-1])) for r in rows) < 20 and page.parent.name:
+    if use_sidecar and sum(len(_normalized(r[-1])) for r in rows) < 20 and page.parent.name:
         return _reading_lines(page) or rows
     return rows
 

@@ -2024,6 +2024,37 @@ def run(report_path: Path) -> int:
         return {'paragraphs':2,'blank_paragraphs':1,'hard_line_breaks':0,'network_calls':0}
     check('edited-hwpx-paragraph-spacing', document_editing_probe)
 
+    def automatic_hwpx_probe():
+        import pymupdf
+        from types import SimpleNamespace
+        from .automatic_output import format_staged
+        from .ai_document_edit import Document
+        from .blocks import Block
+        from .hwpx_builder import build_hwpx
+        from .verify import check_hwpx_file
+
+        lines = ["春日東門外山中同行者數人步至溪邊", "小舟初到岸邊遠山明淨天氣淸和。",
+                 "秋日登樓眺望長河有風徐來飛鳥入林", "日暮始歸所見甚多乃作此記。"]
+        with tempfile.TemporaryDirectory(prefix="yeone-automatic-") as root:
+            path, pdf = Path(root)/"edited.hwpx", Path(root)/"book.pdf"
+            with pymupdf.open() as sample:
+                sample.new_page()
+                sample.save(pdf)
+            trace = []
+            build_hwpx([Block("para", text="".join(lines), page=1, kind="본문")],
+                       str(path), preset="basic", edited=True, page_trace=trace)
+            regions = [dict(kind="본문", reading_direction="가로", paragraphs=[dict(columns=[dict(text=t)])],
+                            bbox=[100+i*50,100 if i%2 else 185,135+i*50,750 if i%2 else 900])
+                       for i,t in enumerate(lines)]
+            report = format_staged(path, [dict(pdf_page=1, merged=dict(regions=regions))],
+                                   trace, SimpleNamespace(pdf=str(pdf)), lambda p: None,
+                                   log=lambda m:None, stop=lambda:False)
+            assert report["pages"]["1"]["kind"]=="prose" and not check_hwpx_file(str(path))
+            paragraphs = [p.text for p in Document(path).paragraphs if p.text]
+            assert len(paragraphs)==2 and "".join(paragraphs)=="".join(lines)
+            return dict(paragraphs=len(paragraphs), network_calls=0)
+    check("automatic-hwpx-reflow", automatic_hwpx_probe)
+
     def editorial_policy_probe():
         from .blocks import Block
         from .document_editing import format_blocks

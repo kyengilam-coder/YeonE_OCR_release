@@ -32,11 +32,11 @@ def _entries(text):
         yield "orphan", rest
 
 
-def _locations(page):
+def _locations(page, record=None):
     path = Path(page.parent.name).resolve()
     folder = path.with_name(path.stem+"_YeonE_OCR")/"작업자료"
     number = page.number+1
-    data = json.loads((folder/"readings"/f"p{number:03d}.json").read_text(encoding="utf8"))
+    data = record if record is not None else json.loads((folder/"readings"/f"p{number:03d}.json").read_text(encoding="utf8"))
     if data["file"] != path.name or data["pdf_page"] != number:
         return []
     results = []
@@ -57,7 +57,7 @@ def _locations(page):
     return results
 
 
-def index_groups(page, selected):
+def index_groups(page, selected, *, record=None):
     prefix = []
     if title := TITLE.match(selected[0].text):
         prefix.append(("색인 제목", title[0]))
@@ -68,7 +68,7 @@ def index_groups(page, selected):
     text = " ".join(p.text for p in selected)
     units = list(_entries(text))
     try:
-        coords = _locations(page)
+        coords = _locations(page, record)
     except (KeyError, AttributeError, TypeError, IndexError, OSError, ValueError):
         return None
     keys = [k for k,t in units]

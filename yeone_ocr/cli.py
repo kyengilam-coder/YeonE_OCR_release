@@ -1904,7 +1904,7 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
 
 
 def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited, source_records,
-                      bookmark_policy, review_letters, note_evidence):
+                      bookmark_policy, review_letters, note_evidence, originals=None):
     from tempfile import TemporaryDirectory
 
     options = dict(min_mm=args.figure_min_mm, large_min_mm=args.figure_large_min_mm,
@@ -1912,6 +1912,9 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
                    preset=preset, simple=simple, edited=edited, source_pdf=args.pdf if edited else None,
                    source_records=source_records, bookmark_policy=bookmark_policy, review_letters=review_letters)
     target.parent.mkdir(parents=True, exist_ok=True)
+    trace = [] if originals is not None else None
+    if trace is not None:
+        options["page_trace"] = trace
     # Keep the basename for the list reports the writer generates beside the HWPX.
     with TemporaryDirectory(prefix=".hwpx-", dir=target.parent, ignore_cleanup_errors=True) as directory:
         staged = Path(directory) / target.name
@@ -1936,6 +1939,18 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
             from .common_layout import verify_written_note_cues
 
             verify_written_note_cues(staged, note_evidence)
+        if trace is not None:
+            from .automatic_output import format_staged
+            def verify_candidate(candidate):
+                issues = check_hwpx_file(str(candidate), template_numbering=stats.get("template_numbering"))
+                if issues:
+                    raise ValueError("자동 편집본의 HWPX 구조를 확인하지 못했습니다.")
+                if note_evidence is not None:
+                    verify_written_note_cues(candidate, note_evidence)
+            stats["editing_layout"] = format_staged(staged, originals, trace, args, verify_candidate,
+                                                    stop=CANCEL.is_set, log=log)
+            stats["paragraphs"] += stats["editing_layout"].get("paragraph_delta", 0)
+            stats["page_breaks"] = stats["editing_layout"].get("page_breaks", stats["page_breaks"])
         write_atomic_with(target, staged.replace)
         for key in ("list_review_html", "list_review_json"):
             if stats.get(key):
@@ -1949,6 +1964,11 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
 def _write_edited_reports(output, quality, normalization, options):
     quality_path = output.with_name(f'{output.stem}_quality.json')
     write_atomic(quality_path, json.dumps(quality, ensure_ascii=False, indent=2))
+    if "editing_layout" in quality:
+        from .automatic_output import layout_report
+        page_report = quality_path.with_suffix(".html")
+        write_atomic(page_report, layout_report(output.name, quality["editing_layout"]))
+        log(f"한글 자동 정리 결과와 쪽별 유지 사유 · {page_report}")
     if quality['status'] == 'needs-review':
         log(f"출력 검수 필요: 문자·출전 이상 {len(quality['findings'])}건 · 미확정 제안 {len(quality['unresolved_history'])}쪽 · {quality_path}")
     if normalization is None:
@@ -2021,6 +2041,17 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         for record in records:
             if record.get('_output_repairs') or record.get('source_row_layout') == 'measured':
                 record['_preserve_repaired_lines'] = True
+    automatic_records = None
+    if not interim and getattr(args, "hwpx_auto_layout", False):
+        from .automatic_output import applicable
+        if applicable(args) and not template and edit_document:
+            # prepare_records builds its own view. Keep the verified pre-merge
+            # geometry for the last formatting pass, including custom work dirs.
+            automatic_records = {item["pdf_page"]: item for item in records}
+            if bookmark_policy == "legacy":
+                bookmark_policy = "headings"
+        else:
+            log("자동 문단 정리는 기본 편집용 HWPX에 적용합니다. 선택한 문서 설정을 유지합니다.")
     entry_names=set()
     effective_fields = None
     if edit_document:
@@ -2252,7 +2283,11 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                                    preset=preset, simple=simple_display, edited=edit_document, source_records=chunk,
                                    bookmark_policy=bookmark_policy,
                                    review_letters=output_rules.review_letters and not interim,
-                                   note_evidence=chunk_evidence)
+                                   note_evidence=chunk_evidence,
+                                   originals=([automatic_records[r["pdf_page"]] for r in chunk]
+                                              if automatic_records is not None else None))
+            if st.get("editing_layout") is not None:
+                quality["editing_layout"] = st["editing_layout"]
         except Exception as exc:
             template_name = f" (양식 {Path(template).name})" if template and not interim else ""
             log(f"오류: HWPX 저장·검증 실패: {out_h.name}{template_name} · {type(exc).__name__}: {exc}")
@@ -2364,6 +2399,10 @@ def _check_document(args) -> str | None:
     (전에는 문서 조립 단계에서 알리고 양식 없이 계속 만들었다 — 문맥 교정 호출을 다 쓴 뒤에 원하지 않은 문서가 나온다.)
     원본 쪽대로에서는 짜임 규칙을 보지 않는다(쓰지 않는 규칙 파일이 없어도 막지 않게)."""
     template = getattr(args, "template", None)
+    if getattr(args, "hwpx_layout_ai", None) or getattr(args, "hwpx_layout_pages", ""):
+        from .automatic_output import validate_request
+        if error := validate_request(args):
+            return error
     flow = (getattr(args, "layout", "page") or "page") == "flow"
     if getattr(args, "mixed_line_recheck", False) and getattr(args, "layout", None) != "source":
         return "혼용 정밀 재인식 HWPX에는 원본 배치(--layout source)를 선택하세요."
@@ -3229,6 +3268,11 @@ def build_parser():
         p.add_argument("--textlayer-pdf", action="store_true",
                        help="HWPX와 같은 기본 이름·시각으로 검색 가능한 PDF도 만듦")
         p.add_argument('--source-review', action='store_true', help='원본 이미지 교차 판독 후 오독 후보와 각주 뒤 경계를 검수')
+        p.add_argument("--hwpx-auto-layout", action="store_true",
+                       help="편집용 기본 HWPX를 저장하기 전에 PDF와 OCR 위치를 대조하여 문단·열·목차를 정리")
+        p.add_argument("--hwpx-layout-ai", choices=("chatgpt", "claude"),
+                       help="지정한 대표 쪽 이미지와 본문을 선택한 외부 AI에 보내 한 번만 서식 설계")
+        p.add_argument("--hwpx-layout-pages", default="", help="외부 AI에 보낼 PDF 쪽 번호(편집 범위에서 최대 6쪽, 예 3,9,21)")
         p.add_argument('--hwpx-bookmarks', choices=('headings', 'none'), default='legacy',
                        help='HWPX 책갈피를 제목마다 하나씩 달거나 모두 뺌')
 

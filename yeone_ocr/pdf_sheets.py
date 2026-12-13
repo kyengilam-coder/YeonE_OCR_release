@@ -13,11 +13,13 @@ from .source_lists import _columns, _prior_columns, _restore_columns
 from .source_layout_hwpx import _compatible_units
 
 GAP = 1800
-DEFAULTS = {"contents": (1150, 1000, 1400, 145), "columns": (1150, 1050, 1300, 145),
+THREE_GAP = 1100
+DEFAULTS = {"reading": (1100, 950, 1300, 150), "contents": (1150, 1000, 1400, 145), "columns": (1150, 1050, 1300, 145),
             "index": (1200, 1050, 1500, 150)}
 SUBJECT = re.compile(r"^([㐀-鿿豈-﫿]{1,7}?)\s*((?:(?:微|大|小)?[寒熱热溫温涼凉平]|主|治|味|有毒|無毒).*)$")
 NUMBER = re.compile(r"^\d{1,5}\s*[.．、]")
 RIGHT = "오른쪽 "
+MIDDLE = "가운데 "
 
 
 def _contents_blocks(groups):
@@ -43,11 +45,11 @@ def _contents_blocks(groups):
     return result
 
 
-def resolve(kind, page, selected, restore):
+def resolve(kind, page, selected, restore, *, record=None):
     if kind == "index":
-        groups = index_groups(page, selected)
+        groups = index_groups(page, selected, record=record)
     elif kind == "columns":
-        groups = parallel_groups(page, selected)
+        groups = parallel_groups(page, selected, record=record)
     else:
         groups = contents_groups(page, selected, restore_folios=restore)
         if groups:
@@ -86,20 +88,24 @@ def _tab(doc, prop, width):
     prop.set("tabPrIDRef",tab.get("id"))
 
 
-def _appearance(doc, role, height, spacing, width):
-    style = style_for(doc,role,height,spacing)
+def _appearance(doc, role, height, spacing, width, *, three=False):
+    # A distinct style keeps changes to the three-column stop from altering
+    # an earlier two-column list of the same size in this document.
+    label = "세 단 "+role if three and role in ("색인 항목","차례 항목") else role
+    style = style_for(doc,label,height,spacing, fixed_spaces=role in ("두 단 본문", "두 단 계속"))
     prop = doc.properties[doc.styles[style].get("paraPrIDRef")]
-    if role in ("색인 항목", "차례 항목", "차례 한 단"):
-        _tab(doc,prop,width if role=="차례 한 단" else (width-GAP)//2)
+    if role in ("색인 항목", "차례 항목", "차례 한 단", "색인 한 단"):
+        stop_width = width if role.endswith("한 단") else (width-GAP)//2
+        _tab(doc,prop,(width-2*THREE_GAP)//3 if three else stop_width)
     hanging = 2*height if role=="약재 항목" else height if role=="차례 항목" else 0
-    for key,value in {"intent":-hanging, "left":0, "right":0,
+    for key,value in {"intent":height if role=="두 단 본문" else -hanging, "left":0, "right":0,
                       "prev": height//2 if role in ("분류 표제","색인 획수","차례 제목") else 0,
                       "next":height//2 if role in ("차례 요약","색인 안내","차례 제목","색인 제목") else 0}.items():
         for margin in prop.iter(HC+key):
             margin.set("value",str(value))
     for br in prop.iter(HH+"breakSetting"):
-        br.set("keepWithNext","1" if role in ("색인 획수","색인 부호","분류 표제","차례 제목") else "0")
-        br.set("keepLines","1")
+        br.set("keepWithNext","1" if role in ("색인 획수","색인 부호","분류 표제","차례 제목","두 단 소제목") else "0")
+        br.set("keepLines","0" if role in ("두 단 본문","두 단 계속") else "1")
     doc.header_changed = True
     return style
 
@@ -136,6 +142,30 @@ def _fit_folio(text, width, height):
     return label[:split].rstrip() + "\n" + label[split:] + tab + ref
 
 
+def _narrow_entry(text, width, height):
+    """Reserve space for the tab and reference on the last line of a name."""
+    label, tab, ref = text.partition("\t")
+    if not tab or not ref or "\n" in label:
+        return text
+    capacity = (width-350)/height - 1
+    available = capacity - sum(map(_glyph_width,ref))
+    if sum(map(_glyph_width,label)) <= available:
+        return text
+    # Prefer a word boundary over splitting the middle of a botanical name.
+    # A line break stays in the same editable paragraph as the printed folio.
+    split = len(label)
+    end_width = 0
+    for i in range(len(label)-1,0,-1):
+        end_width += _glyph_width(label[i])
+        if end_width > available:
+            break
+        if label[i-1] in " -·,，":
+            split = i
+    if split == len(label):
+        return text
+    return label[:split].rstrip()+"\n"+label[split:]+tab+ref
+
+
 def plan(doc, selected, kind, groups, profile=None, *, original_text=False, punctuation=True,
          punctuation_rules=None, source_typography=True):
     width = _text_width(doc,selected)
@@ -145,7 +175,20 @@ def plan(doc, selected, kind, groups, profile=None, *, original_text=False, punc
         spacing = profile.line_percent
     begin,end = selected[0].id,selected[-1].id
     rows, metadata = [], []
-    roles = [r.removeprefix(RIGHT) for r,t in groups]
+    roles = [r.removeprefix(RIGHT).removeprefix(MIDDLE) for r,t in groups]
+    middle = [i for i,(r,_) in enumerate(groups) if r.startswith(MIDDLE)]
+    if middle:
+        right = [i for i,(r,_) in enumerate(groups) if r.startswith(RIGHT)]
+        if (kind not in ("contents","index") or len(middle)!=1 or len(right)!=1
+                or not 0 < middle[0] < right[0]):
+            raise ValueError("세 단의 읽는 순서를 확인할 수 없습니다.")
+        col_width = (width-2*THREE_GAP)//3
+        if col_width < 10000 or not any("\t" in text for _,text in groups):
+            # Preserve reading order when even reduced type would be cramped.
+            groups = [({"차례 항목":"차례 한 단","색인 항목":"색인 한 단"}.get(role,role),text)
+                      for role,(_,text) in zip(roles,groups)]
+            middle = []
+            roles = [r for r,_ in groups]
     for j, ((side,t),role) in enumerate(zip(groups,roles)):
         if side.startswith(RIGHT) and not j:
             raise ValueError("첫 단을 확인할 수 없습니다.")
@@ -156,15 +199,26 @@ def plan(doc, selected, kind, groups, profile=None, *, original_text=False, punc
             t,spans = _name(t,role)
         height = (heading if role in ("차례 제목","색인 제목","분류 표제","색인 획수") else
                   small if role in ("색인 부호","색인 안내","차례 요약") else size)
-        if role == "차례 항목" and not original_text:
+        if kind == "reading":
+            role = {"본문":"두 단 본문", "이어지는 본문":"두 단 계속", "소제목":"두 단 소제목"}.get(role, role)
+            if role == "두 단 소제목":
+                height = heading
+        three = bool(middle and role not in ("색인 제목","색인 안내","차례 제목","차례 요약"))
+        line_spacing = spacing
+        if three:
+            height = min(height,1100 if role=="색인 획수" else 950)
+            line_spacing = min(spacing,130)
+            if not original_text:
+                t = _narrow_entry(t,col_width,height)
+        elif role == "차례 항목" and not original_text:
             t = _fit_folio(t, width, height)
-        style = _appearance(doc,role,height,spacing,width)
+        style = _appearance(doc,role,height,line_spacing,width,three=three)
         if spans and source_typography and (profile is None or profile.bold_names):
             metadata.append((j, "_bold", (_bold_ref(doc,style),spans)))
         if "\t" in t:
             metadata.append((j, "_leader", True))
         rows.append(dict(base=begin,alignment="keep",style=style,
-                         page_break="start" if j==0 and kind in ("columns","index") else
+                         page_break="start" if j==0 and kind in ("columns","index","reading") else
                                     "keep" if not j else "flow", pieces=[dict(id=0,text=t)]))
 
     for j,(role,_) in enumerate(groups):
@@ -178,8 +232,13 @@ def plan(doc, selected, kind, groups, profile=None, *, original_text=False, punc
             first-=1
         while last+1<len(groups) and in_block(last+1):
             last+=1
-        metadata.append((first,"_columns",(j-first,last-first)))
-        if kind in ("columns", "index") and last == len(groups)-1:
+        if middle:
+            if middle[0] <= first:
+                raise ValueError("첫 단을 확인할 수 없습니다.")
+            metadata.append((first,"_three_columns",(middle[0]-first,j-first,last-first)))
+        else:
+            metadata.append((first,"_columns",(j-first,last-first)))
+        if kind in ("columns", "index", "reading") and last == len(groups)-1:
             metadata.append((first, "_sheet_end", True))
     raw=dict(reply="",warnings=[],edits=[dict(start=begin,end=end,rows=rows)])
     result=validate_plan(raw,selected,doc.styles)
@@ -194,23 +253,25 @@ def collect(doc, result, rows):
             for tab in result[i].iter(HP+"tab"):
                 tab.set("type","2")
                 tab.set("leader","3")
-        if "_columns" in row:
-            right,last = row["_columns"]
-            result[i+right].set("columnBreak","1")
-            vars(doc).setdefault("_spreads",[]).append((result[i],result[i+last],row.get("_sheet_end",False)))
+        block = row.get("_three_columns") or row.get("_columns")
+        if block:
+            for offset in block[:-1]:
+                result[i+offset].set("columnBreak","1")
+            vars(doc).setdefault("_spreads",[]).append(
+                (result[i],result[i+block[-1]],row.get("_sheet_end",False),len(block)))
 
 
 def apply_columns(doc):
     """Restore the original column control at the next surviving paragraph."""
     blocks = getattr(doc, "_spreads", ())
-    firsts = {a for a,b,_ in blocks}
+    firsts = {a for a,b,_,_ in blocks}
     prior = None
     previous_end = None
-    for a,b,separate in blocks:
+    for a,b,separate,count in blocks:
         root=a.getparent()
         if previous_end is None or previous_end.getnext() is not a:
             prior = _prior_columns(list(root),root.index(a))
-        _columns(a,2,GAP)
+        _columns(a,count,THREE_GAP if count==3 else GAP)
         control = next(a.iter(HP+"colPr"))
         if control.find(HP+"colLine") is None:
             control.append(control.makeelement(HP+"colLine", {

@@ -26,16 +26,16 @@ def _folder(original):
     return None
 
 
-def _read(path, filename, number):
+def _read(path, filename, number, record=None):
     try:
-        d = json.loads(path.read_text(encoding="utf8"))
+        d = record if record is not None else json.loads(path.read_text(encoding="utf8"))
         merged = d["merged"]
         if (d["file"] != filename or d["pdf_page"] != number
                 or merged.get("pdf_page", number) != number):
             return []
         rows = []
         for region in merged["regions"]:
-            if region.get("reading_direction") != "가로":
+            if region.get("reading_direction") not in ("가로", "가로(좌→우)"):
                 return []
             y, x, bottom, right = region["bbox"]
             t = "".join(c["text"] for p in region["paragraphs"] for c in p["columns"]).strip()
@@ -253,14 +253,14 @@ def _column(lines):
     return result
 
 
-def parallel_groups(page, selected):
+def parallel_groups(page, selected, *, record=None):
     """Map local OCR or embedded word boxes to original slices, then read down each side."""
     folder = _folder(page.parent)
     n = page.number + 1
     path = folder / f"p{n:03d}.json" if folder else None
     raw = "".join(p.text for p in selected)
-    if path and path.is_file():
-        rows = _read(path, Path(page.parent.name).name, n)
+    if record is not None or (path and path.is_file()):
+        rows = _read(path, Path(page.parent.name).name, n, record)
         query = _query(rows)
         if not _agrees(query, _normalized(raw)):
             return None

@@ -23,9 +23,9 @@ EXPORTS = (("source", ".hwpx"), ("flow", ".hwpx"), ("textlayer", ".pdf"))
 COMPLETION = {"문서 반영 완료", "파일 구조 검사 완료"}
 
 
-def test_gui_uses_source_layout_for_unspecified_settings_only():
-    assert gui.DEFAULTS["layout"] == "source"
-    for settings, expected in (({"workers": 8}, "source"), ({"layout": "auto"}, "auto"),
+def test_gui_uses_editable_layout_for_unspecified_settings_only():
+    assert gui.DEFAULTS["layout"] == "flow" and gui.DEFAULTS["hwpx_auto_layout"]
+    for settings, expected in (({"workers": 8}, "flow"), ({"layout": "source"}, "source"), ({"layout": "auto"}, "auto"),
                                ({"layout": "flow"}, "flow"), ({"layout": "page"}, "page")):
         assert gui.upgrade_config({**gui.DEFAULTS, **settings}, settings)["layout"] == expected
     assert cli.build_parser().parse_args(["build", "scan.pdf"]).layout == "page"

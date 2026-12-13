@@ -30,7 +30,7 @@ CONFIG_PATH = Path.home() / ".yeone_ocr" / "config.json"
 PACKAGES = [("pymupdf", "pymupdf>=1.24,<2"), ("PIL", "pillow"), ("numpy", "numpy"), ("cv2", "opencv-python-headless"),
             ("pydantic", "pydantic"), ("google.genai", "google-genai"), ("openai", "openai"), ("anthropic", "anthropic"), ("hwpx", "python-hwpx>=6.6,<7"), ("docx", "python-docx"), ("opencc", "opencc-python-reimplemented"), ("hanja", "hanja")]
 DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini", "model": "gemini-3.1-pro-preview",
-            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "source", "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
+            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "flow", "hwpx_auto_layout": True, "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
             "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, "collate_vertical": False,
             "chunk_lines": 8, "media_res": "high", "mode": "auto", "image_mode": "auto", "advanced_open": False, "details_open": False, "auto_update": True,
             "normalize_traditional": True, "normalize_yun": True, "normalize_punctuation": True, "normalize_korean_forms": True, "punctuation_rules": "", "hanja_rules": "",
@@ -2249,6 +2249,7 @@ class App(ResultNavigation, tk.Tk):
         self.v_provider = tk.StringVar(value=PROVIDER_LABELS[self._active_reader])
         self.v_second = tk.BooleanVar(value=self.cfg["second_pass"]); self.v_docx = tk.BooleanVar(value=self.cfg["docx"])
         self.v_tlpdf = tk.BooleanVar(value=bool(self.cfg.get("textlayer_pdf", False)))
+        self.v_hwpx_auto_layout = tk.BooleanVar(value=bool(self.cfg.get("hwpx_auto_layout", True)))
         self.v_layout = tk.StringVar(value=LAYOUT_LABELS.get(self.cfg.get("layout"), LAYOUT_LABELS[DEFAULTS["layout"]]))
         self.v_template = tk.StringVar(value=self.cfg.get("template", "") or "")
         self.v_reference_hwpx = tk.StringVar(value="")
@@ -2304,7 +2305,7 @@ class App(ResultNavigation, tk.Tk):
         self._cards_ready = True                                            # 이제부터 칸이 바뀌면 책 카드·실행 카드·장부·진행 카드를 다시 그린다(_schedule_cards)
         watched = [v for t in self._input_vars.values() for v in t.values()] + list(self._mode_vars.values()) + [
             self.v_force, self.v_layout, self.v_template, self.v_preset, self.v_bold, self.v_provider, self.v_model, self.v_reader, self.v_model2,
-            self.v_traditional, self.v_yun, self.v_punctuation, self.v_punctuation_rules, self.v_hanja_rules, self.v_docx, self.v_tlpdf, self.v_ctxmodel, self.v_status,
+            self.v_traditional, self.v_yun, self.v_punctuation, self.v_punctuation_rules, self.v_hanja_rules, self.v_docx, self.v_tlpdf, self.v_hwpx_auto_layout, self.v_ctxmodel, self.v_status,
             self.v_second, self.v_suspects, self.v_blind, self.v_skipany, self.v_up, self.v_cache, self.v_join, self.v_policy, self.v_cmemo]
         watched += [self.v_ocr_strategy, self.v_local_profile, self.v_local_ai_review, self.v_local_ai_max_calls]
         for variable in watched:
@@ -3902,6 +3903,8 @@ class App(ResultNavigation, tk.Tk):
         self.b_hwpx_export = self._btn(actions, "HWPX로 출력", lambda: choose_export(self),
                                        style="SealOut.TButton", tip="저장된 판독 기록에 이 책의 문서 짜임과 양식을 적용합니다.")
         self.b_hwpx_export.pack(fill="x")
+        from .gui_hwpx_layout import add_controls
+        add_controls(self, actions)
         self.b_export = self._btn(actions, EXPORT_TEXT, lambda: export_menu(self, self.b_export))
         self.b_export.pack(fill="x", pady=(P(6), 0))
         self.b_run_pdf.grid(row=3, column=0, sticky="ew", pady=(P(6), 0))
@@ -3998,6 +4001,8 @@ class App(ResultNavigation, tk.Tk):
         P = self.px
         running = bool(self.running); has = bool(self.pdf()); res = d.get("_run_result")
         self.l_run_summary.configure(text=App._ai_summary(self))
+        from .gui_hwpx_layout import sync_controls
+        sync_controls(self)
         counts = d.get('_counts') or {}
         records = counts['records'] if 'records' in counts else App._n_records(self.pdf()) if has else 0
         if not running:
@@ -6620,10 +6625,10 @@ class App(ResultNavigation, tk.Tk):
     def _local_first(self) -> bool:
         return App._ocr_strategy(self) != "ai-full" and self.v_reader.get() != "mock"
 
-    def _strategy_opts(self, *, review_only=False) -> list[str]:
-        if vars(self).get("v_ocr_strategy") is None and "ocr_strategy" not in vars(self).get("cfg", {}):
+    def _strategy_opts(self, *, review_only=False, local_only=False) -> list[str]:
+        if not local_only and vars(self).get("v_ocr_strategy") is None and "ocr_strategy" not in vars(self).get("cfg", {}):
             return []
-        strategy = App._ocr_strategy(self)
+        strategy = "local-fast" if local_only else App._ocr_strategy(self)
         if review_only and strategy.startswith("local-fast"):
             strategy = "local-first"
         options = ["--ocr-strategy", strategy]
@@ -6777,6 +6782,9 @@ class App(ResultNavigation, tk.Tk):
         if not App._context_model_enabled(self): o.append("--no-context-model")
         o += App._normalization_opts(self)
         o += cli_flags(vars(self).get('_hwpx_output_rules', {}))
+        from .gui_hwpx_layout import enabled
+        if enabled(self):
+            o.append("--hwpx-auto-layout")
         o += ["--check-list", self.check_list_mode(), "--memo", self.memo_mode()]
         return o
 
@@ -7842,6 +7850,8 @@ class App(ResultNavigation, tk.Tk):
             self.cfg["skip_any_model"] = bool(self.v_skipany.get())
         if getattr(self, "v_tlpdf", None) is not None:
             self.cfg["textlayer_pdf"] = self.v_tlpdf.get()
+        if vars(self).get("v_hwpx_auto_layout") is not None:
+            self.cfg["hwpx_auto_layout"] = self.v_hwpx_auto_layout.get()
         for key, name in (("normalize_traditional", "v_traditional"), ("normalize_yun", "v_yun"), ("normalize_korean_forms", "v_korean_forms"),
                           ("normalize_punctuation", "v_punctuation"), ("punctuation_rules", "v_punctuation_rules"), ('hanja_rules', 'v_hanja_rules')):
             variable = getattr(self, name, None)
@@ -8209,12 +8219,14 @@ class App(ResultNavigation, tk.Tk):
             self.v_force.set(False)
         return True
 
-    def do_run(self):
+    def do_run(self, *, ai_layout=None):
         if not self._need_pdf() or not App._result_editors_ready(self, self.pdf()) or not App._corrections_ok(self):
             return
         if not App._choose_run_start(self):
             return
-        if App._local_first(self):
+        if ai_layout is not None:
+            self._env_need_key = False
+        elif App._local_first(self):
             self._env_optional_key = True
         if self._prepare_env() and template_ok(self) and preset_ok(self):
             def go(extra):                                                 # extra: [아니요 · 모델 단계 없이] 면 --no-adjudicate(문맥 교정 모델이 켜져 있으면 + --no-context-model)
@@ -8223,12 +8235,22 @@ class App(ResultNavigation, tk.Tk):
                 App._save_ledger(self)                                     # 이번 어림을 결과 폴더(last_cost.json)에 — 장부
                 pages = self.v_pages.get().strip()
                 opts = self._build_opts()
-                if App._ocr_strategy(self).startswith('local-fast'):
+                if ai_layout is not None:
+                    from .gui_hwpx_layout import with_ai
+                    opts = with_ai(opts, ai_layout)
+                elif App._ocr_strategy(self).startswith('local-fast'):
                     opts = [flag for flag in opts if flag != '--source-review']
                 output = 'HWPX·문자 PDF' if '--textlayer-pdf' in opts else 'HWPX'
                 self.start(["run", self.pdf(), "--work", str(self.work())] + self._pages() + self._read_opts() + self._glyph_opts(suspects=True)
-                           + self._answered_opts() + extra + opts + App._strategy_opts(self), f"한 번에 인식 ({pages + '쪽' if pages else '전체'} → {output})")
-            self._with_plan("run", go)
+                           + self._answered_opts() + extra + opts + App._strategy_opts(self, local_only=ai_layout is not None),
+                           f"한 번에 인식 ({pages + '쪽' if pages else '전체'} → {output})")
+            if ai_layout is not None:
+                # Only the confirmed design request may use an external service.
+                vars(self).pop("_ledger_pending", None)
+                self._ledger = None
+                go(["--no-adjudicate"])
+            else:
+                self._with_plan("run", go)
 
     def do_run_pdf(self, *, review_only=False):
         """Read the selected source and produce a searchable PDF without HWPX assembly."""

@@ -252,6 +252,7 @@ class Document:
         used_bases.add(base)
         if row["page_break"] != "keep" or split:
             p.set("pageBreak", "1" if row["page_break"] == "start" else "0")
+        base_char = row.get("_review_base", base_char)
         chars = []
         for piece in row["pieces"]:
             number, text = piece["id"], piece["text"]
@@ -269,6 +270,8 @@ class Document:
             for start, end in spans:
                 for k in range(start, end):
                     chars[k] = (ref, chars[k][1])
+        for k, ref in row.get("_review_styles", {}).items():
+            chars[k] = (ref, chars[k][1])
         if not chars:
             etree.SubElement(p, HP + "run", charPrIDRef=base_char)
         for char, group in groupby(chars, key=lambda unit: unit[0]):

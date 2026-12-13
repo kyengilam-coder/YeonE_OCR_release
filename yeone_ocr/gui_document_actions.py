@@ -257,7 +257,7 @@ def _gemini_import(app, *, clipboard=False):
     messagebox.showinfo(APP_NAME, info, parent=app)
 
 
-def export_records(app, pdf_only=False, folder=None, *, precise=False):
+def export_records(app, pdf_only=False, folder=None, *, precise=False, ai_layout=None):
     """Format selected readings using the same options as the main HWPX action."""
     from .gui import APP_NAME, App, template_ok, preset_ok
     if app.running or not app._need_pdf() or not App._result_editors_ready(app, app.pdf()):
@@ -285,6 +285,11 @@ def export_records(app, pdf_only=False, folder=None, *, precise=False):
     app._env_need_key = False
     if app._prepare_env() and (precise or (template_ok(app) and preset_ok(app))):
         options = ['--layout', 'source'] + precision_option if precise else [opt for opt in app._build_opts() if opt != '--textlayer-pdf']
-        app.start(['build', app.pdf(), '--work', str(folder), '--reuse-records', '--no-context-model']
+        if ai_layout is not None and not precise:
+            from .gui_hwpx_layout import with_ai
+            options = with_ai(options, ai_layout)
+        if '--no-context-model' not in options:
+            options.append('--no-context-model')
+        app.start(['build', app.pdf(), '--work', str(folder), '--reuse-records']
                   + app._pages() + options, '정밀 재인식 HWPX 만들기' if precise else '기존 OCR로 HWPX 만들기',
                   open_after=out_dir)
