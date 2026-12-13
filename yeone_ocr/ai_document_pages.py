@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import groupby
+import re
+from unicodedata import east_asian_width
 
-from .ai_document_edit import HP, Document
+from .ai_document_edit import HH, HP, Document
+
+_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7a3]")
 
 
 @dataclass(frozen=True)
@@ -84,11 +89,136 @@ def _line_offsets(p, text, count):
     return [offsets[pos] for pos in positions] + [len(text)]
 
 
+@lru_cache(maxsize=8192)
+def _glyph_width(char):
+    """Approximate widths in ems of the body font used for CJK OCR exports."""
+    if char == " ":
+        return .26
+    if char == "\t":
+        return 2
+    if char in ",.:;·":
+        return .35
+    if char in "()":
+        return .40
+    if char in "0123456789":
+        return .55
+    return .5 if east_asian_width(char) in ("Na", "H", "N") else 1
+
+
+def _line_starts(text, first_width, width, keep_words):
+    """Offsets in Python characters, including blank lines and existing breaks."""
+    starts = [0]
+    used, space = 0, None
+    for pos, char in enumerate(text):
+        if char == "\n":
+            starts.append(pos + 1)
+            used, space = 0, None
+            continue
+        used += _glyph_width(char)
+        if char == " ":
+            space = pos + 1, used
+        elif pos > starts[-1] and used > (first_width if len(starts) == 1 else width):
+            if keep_words and space:
+                starts.append(space[0])
+                used -= space[1]
+            else:
+                starts.append(pos)
+                used = _glyph_width(char)
+            space = None
+    return starts
+
+
+def _fast_pages(document):
+    """Avoid full font shaping on long, uncached, single-column CJK texts."""
+    paragraphs = document.paragraphs
+    length = sum(len(p.text) for p in paragraphs)
+    if length < 50000 or len(document.archive.roots) != 1:
+        return None
+    if sum(len(_CJK.findall(p.text)) for p in paragraphs) < length / 3:
+        return None
+    root = next(iter(document.archive.roots.values()))
+    if (any(node.get("colCount", "1") != "1" for node in root.iter(HP + "colPr"))
+            or any(node.get("columnBreak") == "1" for _, node in document.archive.locations)):
+        return None
+    if any(node.get("textDirection", "HORIZONTAL") != "HORIZONTAL" for node in root.iter(HP + "secPr")):
+        return None
+    if any(root.find(".//" + HP + tag) is not None for tag in
+           ("tbl", "pic", "footNote", "endNote", "equation", "drawText", "container", "rect")):
+        return None
+    if sum(1 for _ in root.iter(HP + "linesegarray")) > len(paragraphs) // 10:
+        return None
+    paper = root.find(".//" + HP + "pagePr")
+    if paper is None or paper.get("landscape") == "NARROWLY":
+        return None
+    margin = paper.find(HP + "margin")
+    if margin is None:
+        return None
+    width = int(paper.get("width", 0)) - sum(int(margin.get(k, 0)) for k in ("left", "right", "gutter"))
+    height = int(paper.get("height", 0)) - sum(int(margin.get(k, 0)) for k in ("top", "bottom", "header", "footer"))
+    if min(width, height) <= 0:
+        return None
+    sizes = {c.get("id"): int(c.get("height", 1000)) for c in document.header.iter(HH + "charPr")}
+    pages = [[]]
+    y = 0
+    for p, (_, node) in zip(paragraphs, document.archive.locations):
+        prop = document.properties.get(node.get("paraPrIDRef"))
+        if prop is None:
+            return None
+        spacing = prop.find(".//" + HH + "lineSpacing")
+        if spacing is not None and spacing.get("type") != "PERCENT":
+            return None
+        percent = int(spacing.get("value", 160)) if spacing is not None else 160
+        br = prop.find(HH + "breakSetting")
+        flags = br.attrib if br is not None else {}
+        # Prefer the modern HwpUnitChar case over doubled legacy fallback values.
+        margins = prop.find(".//" + HH + "margin")
+        values = {e.tag.rsplit("}", 1)[-1]: int(e.get("value", 0))
+                  for e in margins} if margins is not None else {}
+        size = max((sizes.get(r.get("charPrIDRef"), 1000) for r in node.findall(HP + "run")), default=1000)
+        pitch = round(size * percent / 100)
+        if pitch <= 0 or size <= 0:
+            return None
+        # Reserve a glyph for variable advances and forbidden line-end characters.
+        room = width - values.get("left", 0) - values.get("right", 0) - size
+        indent = values.get("intent", 0)
+        if room - abs(indent) < size:
+            return None
+        starts = _line_starts(p.text, (room - max(indent, 0)) / size, (room + min(indent, 0)) / size,
+                              flags.get("breakLatinWord") == "KEEP_WORD")
+        if y and (node.get("pageBreak") == "1" or flags.get("pageBreakBefore") == "1"):
+            pages.append([])
+            y = 0
+        if y:
+            y += values.get("prev", 0)
+        at = 0
+        next_line = flags.get("keepWithNext") == "1"
+        for i, offset in enumerate(starts):
+            available = 1 + (height - y - size) // pitch
+            keep = not i and flags.get("keepLines") == "1" and available < len(starts) + next_line
+            widow = (flags.get("widowOrphan") == "1" and available == 1
+                     and ((not i and len(starts) > 1) or len(starts) - i == 2))
+            if y and (available < 1 or keep or widow):
+                if offset > at:
+                    pages[-1].append(PageText(p.id, p.text[at:offset], p.alignment))
+                pages.append([])
+                at, y = offset, 0
+            y += pitch
+        pages[-1].append(PageText(p.id, p.text[at:], p.alignment))
+        y += values.get("next", 0)
+    return HwpxPages(document, tuple(tuple(page) for page in pages), "빠른 쪽 배치 추정")
+
+
 def read_hwpx_pages(path):
-    from hwpx.experimental import estimate_pages
     document = Document(path)
     if not document.paragraphs:
         return HwpxPages(document, (), "빈 문서")
+    try:
+        fast = _fast_pages(document)
+    except ValueError:  # Non-integer layout attributes require the full reader.
+        fast = None
+    if fast is not None:
+        return fast
+    from hwpx.experimental import estimate_pages
     estimate = estimate_pages(document.archive.data)
     if estimate.pages and len(estimate.lines) == len(document.paragraphs):
         layout = [tuple(line.page for line in lines) for lines in estimate.lines]

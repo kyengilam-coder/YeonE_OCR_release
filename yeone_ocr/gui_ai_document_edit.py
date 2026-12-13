@@ -8,10 +8,11 @@ from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from .ai_document_edit import Document, QUICK_ALIGN, prepare_preview
+from .ai_document_edit import QUICK_ALIGN, prepare_preview
+from .reflow_range import numbers_for
 from .ai_document_pages import read_hwpx_pages
 from .gui_preview import preview_image, preview_page_count
 from .output_names import next_document_path
@@ -100,7 +101,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.scope_mode = tk.StringVar(self, value="page")
         ttk.Label(options, text="편집 범위").pack(side="left", padx=(0, 8))
         self.scope_buttons = []
-        for label, mode in (("현재 쪽", "page"), ("직접 지정", "custom"), ("문서 전체", "all")):
+        for label, mode in (("현재 쪽", "page"), ("PDF 범위", "pdf"), ("직접 지정", "custom"), ("문서 전체", "all")):
             button = ttk.Radiobutton(options, text=label, variable=self.scope_mode, value=mode,
                                      command=self._scope_changed)
             button.pack(side="left", padx=(0, 10))
@@ -110,7 +111,11 @@ class AIDocumentEditor(tk.Toplevel):
             ttk.Label(self.ranges, text=label).pack(side="left", padx=4)
             ttk.Entry(self.ranges, width=11, textvariable=variable).pack(side="left")
         ttk.Label(self.ranges, text="  예 17-20,23").pack(side="left")
-        self.hint = ttk.Label(options, text="화면에 보이는 PDF 쪽을 참고해 현재 HWPX 쪽의 문단을 편집합니다.")
+        self.pdf_ranges = ttk.Frame(options)
+        self.pdf_spec = ttk.Entry(self.pdf_ranges, width=15, textvariable=self.page_range)
+        self.pdf_spec.pack(side="left")
+        ttk.Label(self.pdf_ranges, text="  예 186-188,190 · HWPX 문단 자동 대조").pack(side="left")
+        self.hint = ttk.Label(options, text="원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.")
         self.hint.pack(side="left")
 
         panes = ttk.Panedwindow(outer, orient="horizontal")
@@ -134,6 +139,10 @@ class AIDocumentEditor(tk.Toplevel):
         self.paragraphs = self._tab("문단 목록")
         self.before = self._tab("편집 전")
         self.after_edit = self._tab("미리보기")
+        self.after_edit.configure(wrap="char")
+        self.preview_marks = {}
+        self.paragraph_generation = 0
+        self.style_fonts = {}
         self.tabs.bind("<<NotebookTabChanged>>", self._refresh_paragraph_list)
 
         # Reserve the composer and save controls first, even when the PDF
@@ -156,7 +165,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.quick = quick
         self.match_button = ttk.Button(controls, text="PDF 원본 맞춤", command=lambda: self._send("PDF 원본 맞춤"))
         self.match_button.pack(side="right", padx=4)
-        ttk.Label(footer, text="원본 맞춤은 PDF 배치와 HWPX 출력 규칙을 따릅니다. AI 요청 시 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
+        ttk.Label(footer, text="PDF 원본 맞춤은 PC에서 실행합니다. 지시문으로 AI에 요청하면 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
         if sys.platform == "win32":
             from .windows_prompt import WindowsPrompt
             self.instruction = WindowsPrompt(footer, self._send)
@@ -247,6 +256,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.tabs.select(self.hwpx_view)
         self._scope_changed()
         self.preview = None
+        self.preview_marks.clear()
         self.history.clear()
         for widget in (self.chat, self.paragraphs, self.before, self.after_edit, self.hwpx_view):
             self._clear(widget)
@@ -282,6 +292,9 @@ class AIDocumentEditor(tk.Toplevel):
             self.pdf_view.configure(image=photo, text="")
             self.pdf_view.image = photo
             self._page_buttons(self.pdf_nav, n, count)
+            if n in self.preview_marks:
+                for widget, position in self.preview_marks[n].items():
+                    widget.yview(position)
         except (ValueError, RuntimeError, OSError) as exc:
             self.pdf_view.configure(image="", text=str(exc))
 
@@ -293,15 +306,21 @@ class AIDocumentEditor(tk.Toplevel):
 
     def _scope_changed(self):
         mode = self.scope_mode.get()
-        if mode == "custom":
-            self.hint.pack_forget()
-            self.ranges.pack(side="left")
+        self.hint.pack_forget()
+        self.ranges.pack_forget()
+        self.pdf_ranges.pack_forget()
+        if mode in ("custom", "pdf"):
             self.page_range.set(str(self.pdf_page_number))
-            self.paragraph_range.set(self._visible_range())
+            if mode == "pdf":
+                self.pdf_ranges.pack(side="left")
+                self.pdf_spec.focus_set()
+                self.pdf_spec.selection_range(0, "end")
+            else:
+                self.ranges.pack(side="left")
+                self.paragraph_range.set(self._visible_range())
         else:
-            self.ranges.pack_forget()
             self.hint.configure(text="모든 문단을 구간별로 처리합니다. 시간이 오래 걸릴 수 있습니다."
-                                if mode == "all" else "화면에 보이는 PDF 쪽을 참고해 현재 HWPX 쪽의 문단을 편집합니다.")
+                                if mode == "all" else "원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.")
             self.hint.pack(side="left")
         self._refresh_paragraph_list()
 
@@ -309,6 +328,12 @@ class AIDocumentEditor(tk.Toplevel):
         mode = self.scope_mode.get()
         if mode == "all":
             return "", ""
+        if mode == "pdf":
+            spec = self.page_range.get().strip()
+            if not spec:
+                raise ValueError("편집할 PDF 쪽 범위를 입력하세요.")
+            numbers_for(spec, self.pdf_page_count)
+            return spec, ""
         if mode == "page":
             if not self.pdf_page_count or not self._visible_range():
                 raise ValueError("두 파일의 쪽을 불러온 뒤 본문이 있는 쪽을 선택하세요.")
@@ -326,7 +351,8 @@ class AIDocumentEditor(tk.Toplevel):
     def _use_pdf_page(self):
         if self.busy:
             return
-        self._custom()
+        if self.scope_mode.get() != "pdf":
+            self._custom()
         self.page_range.set(str(self.pdf_page_number))
         self.status.set(f"PDF {self.pdf_page_number}쪽을 참조 범위로 지정했습니다.")
 
@@ -400,21 +426,34 @@ class AIDocumentEditor(tk.Toplevel):
             self.status.set(f"HWPX {self.hwpx_page_number}쪽의 문단을 편집 범위로 지정했습니다.")
 
     def _refresh_paragraph_list(self, event=None):
+        self.paragraph_generation += 1
+        generation = self.paragraph_generation
         if self.busy or self.tabs.select() != str(self.paragraphs) or not self.hwpx.get():
             return
         self._clear(self.paragraphs)
+        if not self.hwpx_index:
+            self._append(self.paragraphs, "HWPX를 읽고 있습니다.")
+            return
         try:
-            document = self.hwpx_index.document if self.hwpx_index else Document(self._input_hwpx())
-            scope = document.scope(self._scope()[1])
-            self._append(self.paragraphs, f"현재 편집 대상 · 문단 {len(scope):,}개\n", "position")
-            for p in scope:
-                label = str(p.id) if p.editable else f"{p.id} (구조 보호)"
-                self._append(self.paragraphs, f"{label}  {p.text}\n")
-        except Exception as exc:
+            scope = self.hwpx_index.document.scope(self._scope()[1])
+        except ValueError as exc:
             self._append(self.paragraphs, str(exc))
+            return
+        caption = "전체 목록 · PDF 범위는 편집할 때 대조합니다" if self.scope_mode.get()=="pdf" else "현재 편집 대상"
+        self._append(self.paragraphs, f"{caption} · 문단 {len(scope):,}개\n", "position")
+
+        def show(start):
+            if self.paragraph_generation != generation or self.busy:
+                return
+            chunk = scope[start:start+80]
+            self._append(self.paragraphs, "".join(
+                f"{p.id}{'' if p.editable else ' (구조 보호)'}  {p.text}\n" for p in chunk))
+            if start+80 < len(scope):
+                self.after(8, show, start+80)
+        show(0)
 
     def _buttons(self):
-        for control in [self.quick, self.match_button, *self.scope_buttons, *self.ranges.winfo_children()]:
+        for control in [self.quick, self.match_button, self.pdf_spec, *self.scope_buttons, *self.ranges.winfo_children()]:
             control.configure(state="disabled" if self.busy else "normal")
         self.send_button.configure(state="disabled" if self.busy else "normal")
         self.stop_button.configure(state="normal" if self.busy and not self.stop.is_set() else "disabled")
@@ -431,13 +470,19 @@ class AIDocumentEditor(tk.Toplevel):
             return
         pdf, hwpx = self.pdf.get(), self._input_hwpx()
         layout = "local" if quick == "PDF 원본 맞춤" else None
-        if (not quick and self.scope_mode.get()=="page" and re.search(r"원본|pdf", text, re.I)
-                and re.search("비슷|같게|같이|처럼|동일|맞춰|똑같|재현",text)
-                and not re.search("교정|오탈자|번역|추가|삭제|수정해|교체",text)):
+        mode = self.scope_mode.get()
+        wants_layout = (re.search(r"원본|pdf", text, re.I)
+                        and re.search("비슷|같|처럼|대로|동일|맞|재현|배치|문단|정리", text)
+                        and not re.search("교정|오탈자|번역|추가|삭제|교체|내용 수정", text))
+        if not quick and (mode == "pdf" or (mode != "custom" and wants_layout)):
             layout = "ai"
         try:
+            if mode == "pdf" and quick in QUICK_ALIGN:
+                raise ValueError("바로 정렬할 HWPX 문단은 현재 쪽이나 직접 지정으로 선택하세요.")
+            if mode == "custom" and layout:
+                raise ValueError("원본 맞춤은 ‘PDF 범위’에서 쪽을 지정하세요. HWPX 문단을 자동으로 찾습니다.")
             layout_options = _layout_options(self.master, pdf) if layout else None
-            if layout:
+            if layout and mode == "page":
                 pages, paras = str(self.pdf_page_number), self._visible_range()
             else:
                 pages, paras = self._scope()
@@ -446,7 +491,12 @@ class AIDocumentEditor(tk.Toplevel):
             return
         target_label = f"PDF {pages}쪽 · HWPX {paras}번 문단" if pages else "문서 전체"
         if layout:
-            target_label = f"PDF {pages}쪽 · 본문 자동 대조"
+            target_label = (f"PDF {pages}쪽" if pages else "PDF 전체") + " · 본문 자동 대조"
+            if mode == "pdf":
+                first = numbers_for(pages, self.pdf_page_count)[0]
+                if first != self.pdf_page_number:
+                    self.page.set(str(first))
+                    self._show_page()
         provider = PROVIDERS[self.provider.get()]
         self.request_number += 1
         target = Path(self.work.name) / f"AI 편집 미리보기 {self.request_number}.hwpx"
@@ -456,6 +506,7 @@ class AIDocumentEditor(tk.Toplevel):
         self._append(self.chat, f"나 · {target_label}\n{text}\n\n", "left")
         self.chat.see("end")
         self.stream_count = 0
+        self.preview_marks.clear()
         self.request_title = f"{target_label} · {text[:80]}"
         self._reset_views("PDF와 본문 대조 중…" if layout else "정렬 중…" if text in QUICK_ALIGN else "AI 응답 대기 중…")
         self.tabs.select(self.after_edit)
@@ -498,11 +549,14 @@ class AIDocumentEditor(tk.Toplevel):
                 kind, value = self.events.get_nowait()
                 if kind == "confirm":
                     page,span,excerpt,response = value
+                    if span.startswith("PDF "):
+                        detail = (f"{span}\n{excerpt}\n쪽마다 AI를 호출해 시간이 오래 걸릴 수 있습니다."
+                                  "\n\n지시문과 이전 대화를 함께 보내 편집할까요?")
+                    else:
+                        detail = (f"PDF {page}쪽과 일치하는 HWPX 문단을 찾았습니다.\n\n"
+                                  f"문단 {span}번\n{excerpt}…\n\n이 문단과 PDF {page}쪽을 AI에 보내 편집할까요?")
                     response.put(not self.stop.is_set() and messagebox.askyesno(
-                        "원본과 일치하는 본문 확인",
-                        f"PDF {page}쪽은 현재 HWPX 쪽과 내용이 다릅니다.\n\n"
-                        f"찾은 문단 {span}번\n{excerpt}…\n\n이 문단과 PDF {page}쪽을 AI에 보내 편집할까요?",
-                        parent=self))
+                        "원본과 일치하는 본문 확인", detail, parent=self))
                     continue
                 if kind == "batch":
                     if not self.stop.is_set():
@@ -550,6 +604,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.after(15 if not self.events.empty() else 80, self._poll)
 
     def _reset_views(self, message):
+        self.preview_marks.clear()
         for widget in (self.before, self.after_edit):
             self._clear(widget)
             self._append(widget, self.request_title + "\n", "position")
@@ -563,22 +618,65 @@ class AIDocumentEditor(tk.Toplevel):
             return
         if not self.stream_count:
             self._reset_views("")
+        from .pdf_catalog import catalog_names
+        from .pdf_entries import name_span
         for widget, side in ((self.before, "before"), (self.after_edit, "after")):
-            for change in changes:
-                self._append(widget, f"원본 {change.start}–{change.end}번 문단\n", "position")
-                rows = getattr(change, side)
-                if not rows:
-                    self._append(widget, "문단 삭제\n", "position")
-                for p in rows:
-                    align = p.alignment.lower()
-                    tag = align if align in ("center","right") else "left"
-                    if p.style.startswith("원본 "):
-                        tag = p.style
-                        widget.tag_configure(tag, justify=align if align in ("center","right") else "left",
-                                             lmargin1=36 if tag.startswith("원본 본문 ") else 0,
-                                             rmargin=36 if align=="right" else 0,spacing1=5,spacing2=3)
-                    self._append(widget, p.text + "\n", tag)
+            widget.configure(state="normal")
+            try:
+                for change in changes:
+                    pages = change.source_pages
+                    prefix = ""
+                    if pages:
+                        label = str(pages[0]) if len(pages)==1 else f"{pages[0]}–{pages[-1]}"
+                        prefix = f"PDF {label}쪽 · "
+                        position = widget.index("end-1c")
+                        for page in pages:
+                            self.preview_marks.setdefault(page, {})[widget] = position
+                    pieces = [f"{prefix}원본 {change.start}–{change.end}번 문단\n", ("position",)]
+                    rows = getattr(change, side)
+                    if not rows:
+                        pieces.extend(("문단 삭제\n", ("position",)))
+                    for p in rows:
+                        align = p.alignment.lower()
+                        tag = align if align in ("center","right") else "left"
+                        if not p.style.startswith("원본 "):
+                            pieces.extend((p.text+"\n", (tag,)))
+                            continue
+                        role = p.style.split()[1]
+                        tag = self._preview_style(widget, role, tag)
+                        spans = (name_span(p.text) if role == "약물" else
+                                 catalog_names(p.text) if role == "목록" else ())
+                        i = 0
+                        for start, end in spans:
+                            if start > i:
+                                pieces.extend((p.text[i:start], (tag,)))
+                            pieces.extend((p.text[start:end], (tag, tag+" 강조")))
+                            i = end
+                        pieces.extend((p.text[i:]+"\n", (tag,)))
+                    widget.insert("end", *pieces)
+            finally:
+                widget.configure(state="disabled")
         self.stream_count += len(changes)
+
+    def _preview_style(self, widget, role, align):
+        tag = f"문단 {role} {align}"
+        if (widget, tag) not in self.style_fonts:
+            face = tkfont.Font(root=self, font=widget.cget("font"))
+            point = {"약물":14, "주해":11, "계속":11, "제목":16, "소제목":14}.get(role, 12)
+            face.configure(size=point, weight="bold" if "제목" in role else "normal")
+            bold = face.copy()
+            bold.configure(weight="bold")
+            self.style_fonts[widget, tag] = face, bold
+            indent = face.measure("가가") if role in ("약물", "본문", "주해") else 0
+            widget.tag_configure(tag, font=face, justify=align, lmargin1=indent,
+                                 rmargin=36 if align=="right" else 0, spacing1=5, spacing2=3)
+            widget.tag_configure(tag+" 강조", font=bold)
+            if role == "목록":
+                def resize(width):
+                    widget.tag_configure(tag, tabs=(max(130, round((width-24)*.525)), "left"))
+                resize(widget.winfo_width())
+                widget.bind("<Configure>", lambda event: resize(event.width), add="+")
+        return tag
 
     def _receive(self, prompt, draft):
         if self.stop.is_set():
@@ -589,11 +687,12 @@ class AIDocumentEditor(tk.Toplevel):
         reply = draft.reply or "편집 결과를 확인했습니다."
         self.history.extend(({"role": "user", "text": prompt},
                              {"role": "assistant", "text": reply[:4000]}))
-        self._append(self.chat, f"AI\n{reply}\n")
+        label = "원본 맞춤" if "· 로컬 처리" in reply and draft.changes and draft.changes[0].source_pages else "AI"
+        self._append(self.chat, f"{label}\n{reply}\n")
         if draft.warnings:
             self._append(self.chat, "\n".join(f"• {item}" for item in draft.warnings) + "\n")
         self._append(self.chat, "\n")
-        if draft.skipped_edits:
+        if draft.skipped_edits and not (draft.changes and draft.changes[0].source_pages):
             self._append(self.chat, f"원문을 유지한 편집 {draft.skipped_edits}건이 있습니다. 위의 문단 번호를 확인하세요.\n")
         if not draft.changes:
             self._reset_views("변경된 문단이 없습니다.\n" + reply)
@@ -608,7 +707,10 @@ class AIDocumentEditor(tk.Toplevel):
             self._load_hwpx_pages()
         if not self.stream_count:
             self._show_changes(draft.changes)
-        if draft.skipped_edits:
+        if draft.changes[0].source_pages:
+            self.status.set(reply.splitlines()[0] + (" · 보류 사유는 채팅에서 확인하세요." if draft.warnings
+                                                   else " · 새 HWPX로 저장할 수 있습니다."))
+        elif draft.skipped_edits:
             self.status.set(f"변경 구간 {len(draft.changes):,}개 · 원문 유지 {draft.skipped_edits}건 · 채팅에서 문단 번호를 확인하세요.")
         else:
             self.status.set(f"변경 구간 {len(draft.changes):,}개 · 편집 전후를 확인하고 새 HWPX로 저장하세요.")

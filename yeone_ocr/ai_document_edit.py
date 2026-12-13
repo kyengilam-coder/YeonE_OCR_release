@@ -88,6 +88,7 @@ class Change:
     end: int
     before: tuple[Paragraph, ...]
     after: tuple[Paragraph, ...]
+    source_pages: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -262,6 +263,11 @@ class Document:
                 start = piece["_offset"] if "_offset" in piece else source.text.index(text)
                 units = units[start:start + len(text)]
             chars.extend(units)
+        if "_bold" in row:
+            ref, spans = row["_bold"]
+            for start, end in spans:
+                for k in range(start, end):
+                    chars[k] = (ref, chars[k][1])
         if not chars:
             etree.SubElement(p, HP + "run", charPrIDRef=base_char)
         for char, group in groupby(chars, key=lambda unit: unit[0]):
@@ -510,31 +516,25 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     document = Document(source)
     selected = document.scope(hwpx_paragraphs)
     if layout:
-        from . import pdf_reflow
-        progress("PDF의 줄 위치와 HWPX 본문을 대조하는 중…")
+        from . import pdf_reflow, reflow_range
+        ai = None
+        if layout == "ai":
+            provider_client = client
+
+            def ai(page, groups):
+                nonlocal provider_client
+                if provider_client is None:
+                    provider_client = subscriptions.client(provider)
+                return pdf_reflow.refine(
+                    provider_client,
+                    model_name or ("document-editor" if client else subscriptions.model(provider)),
+                    instruction, history, page, groups, stop)
         with pymupdf.open(pdf) as original:
-            if not pdf_pages.isdecimal() or not 1 <= int(pdf_pages) <= len(original):
-                raise ValueError("원본 맞춤은 PDF 한 쪽을 선택하세요.")
-            page = original[int(pdf_pages)-1]
-            rows = pdf_reflow.lines(page)
-            matched = pdf_reflow.match(rows, document.paragraphs)
-            span = f"{matched[0].id}-{matched[-1].id}"
-            if layout == "ai" and matched != selected:
-                if not confirm_scope or not confirm_scope(span,matched[0].text[:40]):
-                    raise ValueError(f"PDF {pdf_pages}쪽은 HWPX {span}번 문단과 대응합니다. 전송하지 않았습니다.")
-            selected = matched
-            if len(selected)>PARAGRAPH_LIMIT or sum(len(p.text) for p in selected)>CHARACTER_LIMIT:
-                raise ValueError("한 쪽의 문단이 너무 많습니다. 범위를 나누어 지정하세요.")
-            if stop and stop():
-                raise InterruptedError("편집을 중단했습니다.")
-            groups = pdf_reflow.structure(rows,selected)
-            if layout == "ai":
-                progress(f"PDF {pdf_pages}쪽 · HWPX {span}번 문단의 배치와 역할을 AI로 확인합니다.")
-                groups, explanation = pdf_reflow.refine(client or subscriptions.client(provider),
-                                           model_name or ("document-editor" if client else subscriptions.model(provider)),
-                                           instruction,history,page,groups,stop)
-            layout_plan = pdf_reflow.layout_plan(document, selected, rows, groups, **(layout_options or {}))
-            layout_plan["reply"] += " " + (explanation if layout=="ai" else "로컬에서 처리했습니다.")
+            changes, parts, warnings, skipped_edits, reply = reflow_range.prepare(
+                document, original, pdf_pages, selected, layout_options or {},
+                ai, confirm_scope, stop, progress, on_batch)
+        return _finish_preview(pdf, source, output, document, pdf_stamp, changes, parts,
+                               warnings, skipped_edits, reply, progress, stop)
 
     selected_ids = {p.id for p in selected}
     batches = list(_batches(selected))
@@ -542,7 +542,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
         raise ValueError("선택 범위에 편집 가능한 문단이 없습니다.")
     alignment = QUICK_ALIGN.get(instruction.strip())
     changes, parts, shift = [], set(), 0
-    if not alignment and not layout:
+    if not alignment:
         request = client or subscriptions.client(provider)
         model = model_name or (subscriptions.model(provider) if client is None else "document-editor")
     plans, warnings = [], []
@@ -559,9 +559,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
                 raise InterruptedError("편집 미리보기를 중단했습니다.")
             if not any(p.editable for p in batch):
                 continue
-            if layout:
-                candidate = plan = layout_plan
-            elif alignment:
+            if alignment:
                 candidate = _align_plan(batch, alignment)
                 plan = validate_plan(candidate, batch, document.styles)
             else:
@@ -605,6 +603,15 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
                 on_batch(staged)
             plans.append(plan)
             warnings.extend(plan["warnings"])
+    reply = (f"{instruction.strip()} · 로컬 처리" if alignment else "") or "\n\n".join(p["reply"] for p in plans if p["reply"])
+    return _finish_preview(pdf, source, output, document, pdf_stamp, changes, parts,
+                           warnings, skipped_edits, reply, progress, stop)
+
+
+def _finish_preview(pdf, source, output, document, pdf_stamp, changes, parts,
+                    warnings, skipped_edits, reply, progress, stop):
+    if stop and stop():
+        raise InterruptedError("편집 미리보기를 중단했습니다.")
     if _stamp(pdf) != pdf_stamp or sha256(source.read_bytes()).digest() != sha256(document.archive.data).digest():
         raise ValueError("편집안을 만드는 동안 입력 파일이 바뀌었습니다.")
     progress("편집안을 적용하고 HWPX를 다시 열어 확인합니다.")
@@ -613,7 +620,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     except Exception:
         output.unlink(missing_ok=True)
         raise
-    return Preview((f"{instruction.strip()} · 로컬 처리" if alignment else "") or "\n\n".join(p["reply"] for p in plans if p["reply"]),
+    return Preview(reply,
                    tuple(dict.fromkeys(warnings)), changes, pdf, source,
                    sha256(document.archive.data).digest(), pdf_stamp, output,
                    sha256(output.read_bytes()).digest() if changes else None, skipped_edits)
