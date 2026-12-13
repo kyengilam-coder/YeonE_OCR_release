@@ -269,13 +269,12 @@ class Document:
             _append_text(etree.SubElement(run, HP + "t"), (value for _, value in group))
         return p
 
-    def apply(self, plans, path):
+    def stage(self, plans, shift=0):
         edits = sorted((edit for plan in plans for edit in plan["edits"]), key=lambda e: e["start"])
         if any(b["start"] <= a["end"] for a, b in zip(edits, edits[1:])):
             raise ValueError("편집 범위가 겹칩니다.")
         changes = []
         parts = set()
-        shift = 0
         for edit in edits:
             start, end = edit["start"], edit["end"]
             paragraphs = self.paragraphs[start - 1:end]
@@ -295,6 +294,13 @@ class Document:
             changes.append(Change(start, end, paragraphs, after))
             shift += len(after) - len(paragraphs)
             parts.add(part)
+        return tuple(changes), parts, shift
+
+    def apply(self, plans, path):
+        changes, parts, _ = self.stage(plans)
+        return self.finish(changes, parts, path)
+
+    def finish(self, changes, parts, path):
         if changes:
             self.archive.roots[self.header_name] = self.header
             if self.alignments:
@@ -471,9 +477,22 @@ def _evidence(pdf, numbers):
     return images, pages
 
 
+QUICK_ALIGN = {"왼쪽 정렬": "LEFT", "가운데 정렬": "CENTER", "오른쪽 정렬": "RIGHT", "양쪽 정렬": "JUSTIFY"}
+
+
+def _align_plan(batch, alignment):
+    edits = []
+    for p in batch:
+        if p.editable and p.alignment != alignment:
+            row = {"base": p.id, "style": "", "alignment": alignment, "page_break": "keep",
+                   "pieces": [{"id": p.id, "text": ""}]}
+            edits.append({"start": p.id, "end": p.id, "rows": [row]})
+    return {"reply": "", "warnings": [], "edits": edits}
+
+
 def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_paragraphs="",
                     history=(), provider="chatgpt", model_name="", client=None,
-                    stop=None, progress=lambda message: None):
+                    stop=None, progress=lambda message: None, on_batch=None):
     """Ask the selected provider for plans and materialize them on a local copy."""
     import pymupdf
     from . import subscriptions
@@ -493,65 +512,78 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     batches = list(_batches(selected))
     if not any(p.editable for batch in batches for p in batch):
         raise ValueError("선택 범위에 편집 가능한 문단이 없습니다.")
-    request = client or subscriptions.client(provider)
-    model = model_name or (subscriptions.model(provider) if client is None else "document-editor")
+    alignment = QUICK_ALIGN.get(instruction.strip())
+    changes, parts, shift = [], set(), 0
+    if not alignment:
+        request = client or subscriptions.client(provider)
+        model = model_name or (subscriptions.model(provider) if client is None else "document-editor")
     plans, warnings = [], []
     skipped_edits = 0
-    if len(batches) > 1:
+    if not alignment and len(batches) > 1:
         warnings.append("여러 구간으로 나누어 검토했습니다. 구간을 가로지르는 편집은 해당 문단을 함께 지정해 다시 요청할 수 있습니다.")
     with pymupdf.open(pdf) as original:
         numbers = list(parse_pages(pdf_pages.strip() or None, len(original)))
         if not numbers:
             raise ValueError("참조할 PDF 쪽을 지정하십시오.")
-        lookup = _make_page_index(original, numbers) if len(numbers) > 4 else {}
+        lookup = _make_page_index(original, numbers) if not alignment and len(numbers) > 4 else {}
         for j, batch in enumerate(batches):
             if stop and stop():
                 raise InterruptedError("편집 미리보기를 중단했습니다.")
             if not any(p.editable for p in batch):
                 continue
-            numbers_for_batch = _batch_pages(batch, lookup, numbers, j, len(batches))
-            progress(f"{j + 1}/{len(batches)} 구간 · HWPX {batch[0].id}–{batch[-1].id}번 문단 분석 중")
-            images, evidence = _evidence(original, numbers_for_batch)
-            prompt = {"user_instruction": instruction, "previous_chat": list(history)[-8:],
-                      "reference_pdf": evidence, "style_names": list(document.styles),
-                      "editable_scope": [vars(p) for p in batch],
-                      "neighbor_context_only": [
-                          {"id": p.id, "text": p.text[:1000]}
-                          for p in (*document.paragraphs[max(0, batch[0].id - 3):batch[0].id - 1],
-                                    *document.paragraphs[batch[-1].id:batch[-1].id + 2])
-                          if p.id in selected_ids]}
-            for attempt in range(2):
-                raw, complete, reason, _, _ = request.request(
-                    model_name=model, system=SYSTEM, prompt=json.dumps(prompt, ensure_ascii=False),
-                    images=images, schema=SCHEMA)
-                if stop and stop():
-                    raise InterruptedError("편집 미리보기를 중단했습니다.")
-                try:
-                    if not complete or not isinstance(raw, str) or len(raw) > 1000000:
-                        raise ValueError(f"AI 응답이 완성되지 않았습니다. {reason or ''}")
-                    candidate = json.loads(raw)
-                    plan = validate_plan(candidate, batch, document.styles, keep_unmatched=bool(attempt))
-                    break
-                except (TypeError, ValueError) as exc:
-                    if attempt:
-                        raise ValueError(f"{batch[0].id}–{batch[-1].id}번 문단의 편집안을 적용할 수 없습니다. {exc}") from exc
-                    prompt["retry_validation_error"] = str(exc)
-                    if isinstance(exc, UnmatchedPiece):
-                        prompt["retry_validation_error"] += (
-                            " 서식만 바꿀 때는 원문 id와 빈 text를 쓰세요. 분리할 때는 원문의 공백과 "
-                            "부호를 그대로 복사하고 반복 문구에 앞뒤 글자를 포함하세요.")
+            if alignment:
+                candidate = _align_plan(batch, alignment)
+                plan = validate_plan(candidate, batch, document.styles)
+            else:
+                numbers_for_batch = _batch_pages(batch, lookup, numbers, j, len(batches))
+                progress(f"{j + 1}/{len(batches)} 구간 · HWPX {batch[0].id}–{batch[-1].id}번 문단 분석 중")
+                images, evidence = _evidence(original, numbers_for_batch)
+                prompt = {"user_instruction": instruction, "previous_chat": list(history)[-8:],
+                          "reference_pdf": evidence, "style_names": list(document.styles),
+                          "editable_scope": [vars(p) for p in batch],
+                          "neighbor_context_only": [
+                              {"id": p.id, "text": p.text[:1000]}
+                              for p in (*document.paragraphs[max(0, batch[0].id - 3):batch[0].id - 1],
+                                        *document.paragraphs[batch[-1].id:batch[-1].id + 2])
+                              if p.id in selected_ids]}
+                for attempt in range(2):
+                    raw, complete, reason, _, _ = request.request(
+                        model_name=model, system=SYSTEM, prompt=json.dumps(prompt, ensure_ascii=False),
+                        images=images, schema=SCHEMA)
+                    if stop and stop():
+                        raise InterruptedError("편집 미리보기를 중단했습니다.")
+                    try:
+                        if not complete or not isinstance(raw, str) or len(raw) > 1000000:
+                            raise ValueError(f"AI 응답이 완성되지 않았습니다. {reason or ''}")
+                        candidate = json.loads(raw)
+                        plan = validate_plan(candidate, batch, document.styles, keep_unmatched=bool(attempt))
+                        break
+                    except (TypeError, ValueError) as exc:
+                        if attempt:
+                            raise ValueError(f"{batch[0].id}–{batch[-1].id}번 문단의 편집안을 적용할 수 없습니다. {exc}") from exc
+                        prompt["retry_validation_error"] = str(exc)
+                        if isinstance(exc, UnmatchedPiece):
+                            prompt["retry_validation_error"] += (
+                                " 서식만 바꿀 때는 원문 id와 빈 text를 쓰세요. 분리할 때는 원문의 공백과 "
+                                "부호를 그대로 복사하고 반복 문구에 앞뒤 글자를 포함하세요.")
             skipped_edits += len(candidate['edits']) - len(plan['edits'])
+            # Batches are disjoint and ordered by original paragraph number.
+            staged, modified, shift = document.stage([plan], shift)
+            parts.update(modified)
+            changes.extend(staged)
+            if on_batch:
+                on_batch(staged)
             plans.append(plan)
             warnings.extend(plan["warnings"])
     if _stamp(pdf) != pdf_stamp or sha256(source.read_bytes()).digest() != sha256(document.archive.data).digest():
         raise ValueError("편집안을 만드는 동안 입력 파일이 바뀌었습니다.")
     progress("편집안을 적용하고 HWPX를 다시 열어 확인합니다.")
     try:
-        changes = document.apply(plans, output)
+        changes = document.finish(changes, parts, output)
     except Exception:
         output.unlink(missing_ok=True)
         raise
-    return Preview("\n\n".join(p["reply"] for p in plans if p["reply"]),
+    return Preview((f"{instruction.strip()} · 로컬 처리" if alignment else "") or "\n\n".join(p["reply"] for p in plans if p["reply"]),
                    tuple(dict.fromkeys(warnings)), changes, pdf, source,
                    sha256(document.archive.data).digest(), pdf_stamp, output,
                    sha256(output.read_bytes()).digest() if changes else None, skipped_edits)

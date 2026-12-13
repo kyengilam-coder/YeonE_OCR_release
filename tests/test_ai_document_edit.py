@@ -174,12 +174,14 @@ def test_repeated_mismatch_preserves_other_batches_and_original_text(tmp_path, m
         original.save(pdf)
     before = Document(source)
     start = next(p.id for p in before.paragraphs if p.text == "첫째")
-    calls = []
+    calls, streamed = [], []
 
     class Client:
         def request(self, **kwargs):
             prompt = json.loads(kwargs["prompt"])
             batch = prompt["editable_scope"]
+            if batch[0]["id"] > start:
+                assert streamed[0][0].start == start
             calls.append(batch[0]["id"])
             edits = []
             for paragraph in batch:
@@ -188,12 +190,101 @@ def test_repeated_mismatch_preserves_other_batches_and_original_text(tmp_path, m
                 edits.append({"start": n, "end": n, "rows": [row(n, (n, piece), alignment="CENTER")]})
             return json.dumps({"reply": "", "warnings": [], "edits": edits}), True, "", {}, "test"
 
-    preview = prepare_preview(pdf, source, tmp_path / "draft.hwpx", "가운데 정렬",
+    preview = prepare_preview(pdf, source, tmp_path / "draft.hwpx", "모든 제목을 가운데 정렬", on_batch=streamed.append,
                               client=Client(), hwpx_paragraphs=f"{start}-{start + 4}")
     assert calls == [start, start + 2, start + 2, start + 4]
+    assert tuple(c for chunk in streamed for c in chunk) == preview.changes
     assert preview.skipped_edits == 1
     assert any(f"{start + 2}번" in note for note in preview.warnings)
     result = Document(preview.save(tmp_path / "saved.hwpx"))
     assert [p.text for p in result.paragraphs] == [p.text for p in before.paragraphs]
     assert result.paragraphs[start + 1] == before.paragraphs[start + 1]
     assert all(result.paragraphs[start - 1 + i].alignment == "CENTER" for i in (0, 1, 3, 4))
+
+    local = prepare_preview(pdf, source, tmp_path / "local.hwpx", "가운데 정렬",
+                            hwpx_paragraphs=str(start), client=object())
+    assert len(local.changes) == 1
+    assert local.changes[0].after[0].alignment == "CENTER"
+    assert local.changes[0].after[0].text == "첫째"
+
+
+def test_editor_shows_first_batch_before_save(tmp_path):
+    import subprocess
+    import sys
+    if sys.platform != "win32":
+        pytest.skip("Windows editor")
+    subprocess.run([sys.executable, "-c",
+                    "from tests.test_ai_document_edit import _check_stream; _check_stream()",
+                    str(tmp_path)], check=True, timeout=60)
+
+
+def _check_stream():
+    import sys
+    import time
+    import tkinter as tk
+    from pathlib import Path
+    from threading import Event
+    from yeone_ocr import ai_document_edit as edit
+    from yeone_ocr.gui_ai_document_edit import AIDocumentEditor
+
+    directory = Path(sys.argv[1])
+    source, pdf = directory / "test.hwpx", directory / "test.pdf"
+    with HwpxDocument.new() as doc:
+        doc.add_paragraph("첫 번째")
+        doc.add_paragraph("두 번째")
+        doc.save_to_path(source)
+    with pymupdf.open() as original:
+        original.new_page()
+        original.save(pdf)
+
+    release = Event()
+    edit.PARAGRAPH_LIMIT = 1
+
+    class Client:
+        def request(self, **kwargs):
+            paragraph, = json.loads(kwargs["prompt"])["editable_scope"]
+            n = paragraph["id"]
+            if paragraph["text"] == "두 번째":
+                assert release.wait(15)
+            result = {"reply": "", "warnings": [], "edits": [
+                {"start": n, "end": n, "rows": [row(n, (n, ""), alignment="RIGHT")]}]}
+            return json.dumps(result), True, "", {}, "test"
+
+    from yeone_ocr import subscriptions
+    subscriptions.client = lambda provider: Client()
+    subscriptions.model = lambda provider: "offline"
+    root = tk.Tk()
+    root.withdraw()
+    editor = AIDocumentEditor(root, pdf=pdf, hwpx=source)
+
+    def wait(check):
+        deadline = time.monotonic() + 15
+        while not check():
+            assert time.monotonic() < deadline, editor.status.get()
+            editor.after(30, editor.quit)
+            editor.mainloop()
+
+    try:
+        wait(lambda: editor.hwpx_index)
+        assert editor._scope()[0] == "1" and editor._scope()[1]
+        editor.scope_mode.set("custom")
+        editor._scope_changed()
+        editor.paragraph_range.set("")
+        with pytest.raises(ValueError):
+            editor._scope()
+        editor.scope_mode.set("all")
+        editor._scope_changed()
+        assert editor._scope() == ("", "")
+        editor.instruction.insert("1.0", "두 문단 모두 오른쪽 정렬해줘")
+        editor._send()
+        assert editor.tabs.select() == str(editor.after_edit)
+        wait(lambda: editor.stream_count == 1)
+        assert "첫 번째" in editor.after_edit.get("1.0", "end")
+        assert editor.busy and editor.save_button.instate(["disabled"])
+        release.set()
+        wait(lambda: not editor.busy)
+        assert editor.stream_count == 2 and editor.save_button.instate(["!disabled"])
+        assert editor.after_edit.get("1.0", "end").count("두 번째") == 1
+    finally:
+        release.set()
+        root.destroy()
