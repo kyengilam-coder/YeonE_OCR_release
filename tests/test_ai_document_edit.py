@@ -142,3 +142,58 @@ def _check_windows_prompt():
         assert prompt.get("1.0", "end-1c") == text + "\n" + text
     finally:
         root.destroy()
+
+def test_repeated_piece_uses_original_character_offsets_and_rejects_ambiguity():
+    from yeone_ocr.ai_document_edit import Paragraph
+    source = Paragraph(209, "s", "책명서문책명목차책명", "", "LEFT", True)
+    edit = {"start": 209, "end": 209,
+            "rows": [row(209, (209, part)) for part in ("책명", "서문", "책명", "목차", "책명")]}
+    plan = {"reply": "", "warnings": [], "edits": [edit]}
+    checked = validate_plan(plan, [source], ())
+    pieces = [r["pieces"][0] for r in checked["edits"][0]["rows"]]
+    assert [p["_offset"] for p in pieces] == [0, 2, 4, 6, 8]
+    edit["rows"] = [row(209, (209, "책명"))]
+    with pytest.raises(ValueError, match="반복"):
+        validate_plan(plan, [source], ())
+    plan["edits"].append(edit)
+    with pytest.raises(ValueError, match="범위"):
+        validate_plan(plan, [source], (), keep_unmatched=True)
+
+
+def test_repeated_mismatch_preserves_other_batches_and_original_text(tmp_path, monkeypatch):
+    from yeone_ocr import ai_document_edit
+    monkeypatch.setattr(ai_document_edit, "PARAGRAPH_LIMIT", 2)
+    source = tmp_path / "book.hwpx"
+    pdf = tmp_path / "book.pdf"
+    with HwpxDocument.new() as doc:
+        for text in ("첫째", "둘째", "책명 하나 책명 둘", "넷째", "마지막"):
+            doc.add_paragraph(text)
+        doc.save_to_path(source)
+    with pymupdf.open() as original:
+        original.new_page()
+        original.save(pdf)
+    before = Document(source)
+    start = next(p.id for p in before.paragraphs if p.text == "첫째")
+    calls = []
+
+    class Client:
+        def request(self, **kwargs):
+            prompt = json.loads(kwargs["prompt"])
+            batch = prompt["editable_scope"]
+            calls.append(batch[0]["id"])
+            edits = []
+            for paragraph in batch:
+                n = paragraph["id"]
+                piece = "책명" if n == start + 2 else ""
+                edits.append({"start": n, "end": n, "rows": [row(n, (n, piece), alignment="CENTER")]})
+            return json.dumps({"reply": "", "warnings": [], "edits": edits}), True, "", {}, "test"
+
+    preview = prepare_preview(pdf, source, tmp_path / "draft.hwpx", "가운데 정렬",
+                              client=Client(), hwpx_paragraphs=f"{start}-{start + 4}")
+    assert calls == [start, start + 2, start + 2, start + 4]
+    assert preview.skipped_edits == 1
+    assert any(f"{start + 2}번" in note for note in preview.warnings)
+    result = Document(preview.save(tmp_path / "saved.hwpx"))
+    assert [p.text for p in result.paragraphs] == [p.text for p in before.paragraphs]
+    assert result.paragraphs[start + 1] == before.paragraphs[start + 1]
+    assert all(result.paragraphs[start - 1 + i].alignment == "CENTER" for i in (0, 1, 3, 4))

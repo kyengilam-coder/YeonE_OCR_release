@@ -56,7 +56,10 @@ Use page_break 'keep' normally, 'start' for an explicitly requested new page, an
 to clear a page break. Alignment 'keep' preserves the current paragraph alignment.
 Use pieces to retain original text and its character formatting: {id: paragraph ID,
 text: exact unique substring}; an empty text copies that entire paragraph. Pieces can cite
-any editable paragraph inside that edit's range. Use literal pieces {id: 0, text: string}
+any editable paragraph inside that edit's range. For formatting only, always copy the
+entire paragraph with empty text. When splitting lists or contents, include the title,
+number and punctuation together so each piece is unique. Copy HWPX spelling exactly,
+including whitespace. Use literal pieces {id: 0, text: string}
 for punctuation and spaces and for user-requested or clearly corroborated text corrections
 or PDF recovery. Preserve printed page references and existing glyphs unless the user asks
 for changes. Never invent missing text, names, pages or attributions. A tab in a literal
@@ -98,6 +101,7 @@ class Preview:
     pdf_stamp: tuple[int, int]
     path: Path
     preview_hash: bytes | None
+    skipped_edits: int = 0
 
     def save(self, output):
         """Publish the exact preview without overwriting a file created by another writer."""
@@ -255,7 +259,7 @@ class Document:
             source = allowed[number]
             units = _units(self.archive.locations[number - 1][1])
             if text:
-                start = source.text.index(text)
+                start = piece["_offset"] if "_offset" in piece else source.text.index(text)
                 units = units[start:start + len(text)]
             chars.extend(units)
         if not chars:
@@ -318,15 +322,46 @@ class Document:
         return tuple(changes)
 
 
-def validate_plan(plan, paragraphs, style_names):
+class UnmatchedPiece(ValueError):
+    """A source reference could not be located without guessing."""
+
+
+def _locate_pieces(source, pieces):
+    # Independent, unique references may move freely. Repeated fragments must
+    # have exactly one possible ordered placement among their neighbours.
+    text = source.text
+    fragments = [piece["text"] or text for piece in pieces]
+    if all(text.find(part) >= 0 and text.find(part) == text.rfind(part) for part in fragments):
+        return
+    earliest = []
+    cursor = 0
+    for part in fragments:
+        pos = text.find(part, cursor)
+        if pos < 0:
+            raise UnmatchedPiece(f"{source.id}번 문단의 글 조각이 원문 또는 순서와 다릅니다.")
+        earliest.append(pos)
+        cursor = pos + len(part)
+    cursor = len(text)
+    for part, first in reversed(list(zip(fragments, earliest))):
+        if text.rfind(part, 0, cursor) != first:
+            raise UnmatchedPiece(f"{source.id}번 문단에서 같은 문구가 반복되어 위치를 확정할 수 없습니다.")
+        cursor = first
+    for piece, pos in zip(pieces, earliest):
+        if piece["text"]:
+            piece["_offset"] = pos
+
+
+def validate_plan(plan, paragraphs, style_names, *, keep_unmatched=False):
     if (not isinstance(plan, dict) or set(plan) != {"reply", "warnings", "edits"}
             or not isinstance(plan["reply"], str) or not isinstance(plan["warnings"], list)
             or not all(isinstance(w, str) for w in plan["warnings"]) or not isinstance(plan["edits"], list)):
         raise ValueError("AI 편집안의 응답 형식이 올바르지 않습니다.")
+    plan = deepcopy(plan)
     allowed = {p.id: p for p in paragraphs}
     if len(plan["edits"]) > len(allowed):
         raise ValueError("AI 편집안의 변경 범위가 너무 많습니다.")
     touched = set()
+    accepted, skipped = [], []
     for edit in plan["edits"]:
         if not isinstance(edit, dict) or set(edit) != {"start", "end", "rows"}:
             raise ValueError("편집 범위의 형식이 올바르지 않습니다.")
@@ -342,6 +377,7 @@ def validate_plan(plan, paragraphs, style_names):
         rows = edit["rows"]
         if not isinstance(rows, list) or len(rows) > 800:
             raise ValueError("편집 문단 목록이 올바르지 않습니다.")
+        references = defaultdict(list)
         for row in rows:
             if (not isinstance(row, dict) or set(row) != {"base", "alignment", "style", "page_break", "pieces"}
                     or type(row["base"]) is not int or row["base"] not in ids
@@ -357,13 +393,26 @@ def validate_plan(plan, paragraphs, style_names):
                     raise ValueError("문단의 글 조각 형식이 올바르지 않습니다.")
                 number, text = piece["id"], piece["text"]
                 if number != 0:
-                    if number not in ids or text and (text not in allowed[number].text
-                            or allowed[number].text.find(text) != allowed[number].text.rfind(text)):
-                        raise ValueError(f"{number}번 문단에 정확히 대응하는 글 조각을 찾지 못했습니다.")
+                    if number not in ids:
+                        raise ValueError(f"{number}번 문단은 편집 범위 밖입니다.")
+                    references[number].append(piece)
                     text = text or allowed[number].text
                 size += len(text)
             if size > 50000:
                 raise ValueError("편집 문단이 너무 깁니다.")
+        try:
+            for number, pieces in references.items():
+                _locate_pieces(allowed[number], pieces)
+        except UnmatchedPiece as exc:
+            if not keep_unmatched:
+                raise
+            skipped.append(f"{start}–{end}번 문단은 원문을 유지했습니다. {exc}")
+        else:
+            accepted.append(edit)
+    if skipped:
+        plan["edits"] = accepted
+        plan["reply"] = f"편집 {len(accepted)}건을 적용하고 {len(skipped)}건은 원문을 유지했습니다."
+        plan["warnings"].extend(skipped)
     return plan
 
 
@@ -447,6 +496,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     request = client or subscriptions.client(provider)
     model = model_name or (subscriptions.model(provider) if client is None else "document-editor")
     plans, warnings = [], []
+    skipped_edits = 0
     if len(batches) > 1:
         warnings.append("여러 구간으로 나누어 검토했습니다. 구간을 가로지르는 편집은 해당 문단을 함께 지정해 다시 요청할 수 있습니다.")
     with pymupdf.open(pdf) as original:
@@ -479,12 +529,18 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
                 try:
                     if not complete or not isinstance(raw, str) or len(raw) > 1000000:
                         raise ValueError(f"AI 응답이 완성되지 않았습니다. {reason or ''}")
-                    plan = validate_plan(json.loads(raw), batch, document.styles)
+                    candidate = json.loads(raw)
+                    plan = validate_plan(candidate, batch, document.styles, keep_unmatched=bool(attempt))
                     break
                 except (TypeError, ValueError) as exc:
                     if attempt:
                         raise ValueError(f"{batch[0].id}–{batch[-1].id}번 문단의 편집안을 적용할 수 없습니다. {exc}") from exc
                     prompt["retry_validation_error"] = str(exc)
+                    if isinstance(exc, UnmatchedPiece):
+                        prompt["retry_validation_error"] += (
+                            " 서식만 바꿀 때는 원문 id와 빈 text를 쓰세요. 분리할 때는 원문의 공백과 "
+                            "부호를 그대로 복사하고 반복 문구에 앞뒤 글자를 포함하세요.")
+            skipped_edits += len(candidate['edits']) - len(plan['edits'])
             plans.append(plan)
             warnings.extend(plan["warnings"])
     if _stamp(pdf) != pdf_stamp or sha256(source.read_bytes()).digest() != sha256(document.archive.data).digest():
@@ -498,4 +554,4 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     return Preview("\n\n".join(p["reply"] for p in plans if p["reply"]),
                    tuple(dict.fromkeys(warnings)), changes, pdf, source,
                    sha256(document.archive.data).digest(), pdf_stamp, output,
-                   sha256(output.read_bytes()).digest() if changes else None)
+                   sha256(output.read_bytes()).digest() if changes else None, skipped_edits)

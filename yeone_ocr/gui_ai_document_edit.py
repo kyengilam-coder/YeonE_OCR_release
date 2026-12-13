@@ -419,8 +419,11 @@ class AIDocumentEditor(tk.Toplevel):
         if draft.warnings:
             self._append(self.chat, "\n".join(f"• {item}" for item in draft.warnings) + "\n")
         self._append(self.chat, "\n")
+        if draft.skipped_edits:
+            self._append(self.chat, f"원문을 유지한 편집 {draft.skipped_edits}건이 있습니다. 위의 문단 번호를 확인하세요.\n")
         if not draft.changes:
-            self.status.set("이 요청에서 적용할 문단 변경이 없습니다.")
+            self.status.set("원문을 유지했습니다. 채팅에서 문단 번호를 확인하세요." if draft.skipped_edits
+                            else "이 요청에서 적용할 문단 변경이 없습니다.")
             return
         self.preview = draft
         self._buttons()
@@ -436,7 +439,10 @@ class AIDocumentEditor(tk.Toplevel):
                         align = "left"
                     self._append(widget, p.text + "\n", align)
         self.tabs.select(self.after_edit)
-        self.status.set(f"변경 구간 {len(draft.changes):,}개 · 편집 전후를 확인하고 새 HWPX로 저장하세요.")
+        if draft.skipped_edits:
+            self.status.set(f"변경 구간 {len(draft.changes):,}개 · 원문 유지 {draft.skipped_edits}건 · 채팅에서 문단 번호를 확인하세요.")
+        else:
+            self.status.set(f"변경 구간 {len(draft.changes):,}개 · 편집 전후를 확인하고 새 HWPX로 저장하세요.")
 
     def _open(self):
         if self.preview:
