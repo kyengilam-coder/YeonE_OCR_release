@@ -41,5 +41,12 @@ class PageContextTests(unittest.TestCase):
     def test_bad_donor_cannot_move_next_line_initial_into_previous_line(self):self.plan(orphan=True)
     def test_collapsed_text_is_rejected_even_when_all_characters_exist(self):
         lines=[tl.Line('h',[(c,(.1+i*.02,.8,.12+i*.02,.82)) for i,c in enumerate(text)],'ink',f'line-{n}',0) for n,text in enumerate(HLINES)]
-        with self.assertRaisesRegex(tl.TextlayerVerificationError,'글자 위치 겹침'):
+        with self.assertRaisesRegex(tl.TextlayerVerificationError,'글자 위치 겹침') as caught:
             tl._check_line_collisions(lines,238)
+        self.assertEqual(caught.exception.pages, [238])
+        self.assertEqual(caught.exception.details[238][0]["kind"], "line-overlap")
+
+    def test_repeated_index_entry_cannot_borrow_neighbouring_row(self):
+        chars = list("甲乙丙丁戊己")
+        adjacent = {"dir": "h", "chars": [(c, (10+i*2, 13, 12+i*2, 15)) for i,c in enumerate(chars)]}
+        self.assertIsNone(tl.by_layer(chars, (.1,.09,.23,.12), [adjacent], (0,0,100,100), "h", set()))

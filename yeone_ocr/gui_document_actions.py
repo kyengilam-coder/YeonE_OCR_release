@@ -19,49 +19,99 @@ def _show(app, menu, button):
         menu.grab_release()
 
 
-def make_hwpx(app):
-    """Start or continue OCR for the basic work, with HWPX output."""
-    if app.running or not app._need_pdf():
-        return
-    app.do_run()
+def start_ocr(app):
+    from .gui_run_start import recorded_pages
 
-
-def make_auto_hwpx(app):
-    from .book_output import LAYOUT_LABELS
-
-    app.v_layout.set(LAYOUT_LABELS['auto'])
-    make_hwpx(app)
-
-
-def export_menu(app, button):
     if app.running or not app._need_pdf():
         return
     current = app.selected_result_work()
+    if Path(app.pdf()).suffix.lower() == ".pdf" and recorded_pages(current):
+        decision = messagebox.askyesnocancel(
+            "기존 OCR 기록", "저장된 판독에서 혼합 글줄을 정밀 재인식할까요?\n\n"
+            "예 — 출력 형식을 선택하고 정밀 재인식한 사본 만들기\n"
+            "아니요 — 기본 작업에서 현재 설정대로 OCR 진행", parent=app)
+        if decision is None:
+            return
+        if decision:
+            choose_export(app, precise=True)
+            return
+    app.do_run()
+
+
+def choose_export(app, pdf_only=False, *, precise=False):
+    """Choose a saved reading folder and show the output location before export."""
+    if app.running or not app._need_pdf():
+        return
+    dialog = tk.Toplevel(app)
+    dialog.title("정밀 재인식" if precise else ("문자 PDF 만들기" if pdf_only else "HWPX로 출력"))
+    dialog.transient(app)
+    frame = ttk.Frame(dialog, padding=16)
+    frame.pack(fill="both", expand=True)
+    frame.columnconfigure(0, weight=1)
+    current = app.selected_result_work()
+    folder = tk.StringVar(dialog, str(current))
+    output = tk.StringVar(dialog)
+    as_pdf = tk.BooleanVar(dialog, pdf_only)
+
+    def set_folder(path):
+        folder.set(str(path))
+        output.set("저장 위치  " + str(public_root(path) / "out"))
+
+    def browse():
+        selected = filedialog.askdirectory(parent=dialog, title="OCR 결과 폴더 또는 작업자료 선택",
+                                            initialdir=str(Path(app.pdf()).parent))
+        if selected:
+            path = Path(selected)
+            set_folder(path if path.name == INTERNAL_DIR else work_dir_in(path))
+
+    def submit():
+        path = Path(folder.get())
+        if not (path / "source.json").is_file() or not any((path / "readings").glob("p*.json")):
+            messagebox.showerror("OCR 기록 없음", "판독 기록이 있는 폴더를 선택하거나 OCR을 먼저 실행하세요.", parent=dialog)
+            return
+        pdf = as_pdf.get()
+        dialog.destroy()
+        export_records(app, pdf_only=pdf, folder=path, precise=precise)
+
+    ttk.Label(frame, text="사용할 OCR 작업 폴더").grid(row=0, column=0, sticky="w")
+    ttk.Entry(frame, textvariable=folder, width=54, state="readonly").grid(row=1, column=0, sticky="ew", pady=6)
+    ttk.Button(frame, text="찾아보기…", command=browse).grid(row=1, column=1, padx=(6, 0))
+    if app.work() != current:
+        sources = ttk.Frame(frame)
+        sources.grid(row=2, column=0, sticky="w")
+        for label, path in (("현재 결과", current), ("기본 작업", app.work())):
+            ttk.Button(sources, text=label, command=lambda p=path: set_folder(p)).pack(side="left")
+    set_folder(current)
+    ttk.Label(frame, textvariable=output, wraplength=520).grid(row=3, column=0, columnspan=2, sticky="w", pady=8)
+    if precise:
+        formats = ttk.Frame(frame)
+        formats.grid(row=4, column=0, sticky="w")
+        for label, value in (("원본 배치 HWPX", False), ("문자 PDF", True)):
+            ttk.Radiobutton(formats, text=label, variable=as_pdf, value=value).pack(side="left")
+    buttons = ttk.Frame(frame)
+    buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+    ttk.Button(buttons, text="취소", command=dialog.destroy).pack(side="left", padx=6)
+    ttk.Button(buttons, text="정밀 재인식 시작" if precise else "만들기", command=submit).pack(side="left")
+    dialog.bind("<Escape>", lambda event: dialog.destroy())
+    dialog.grab_set()
+
+
+def export_menu(app, button):
+    from .gui import App, REVIEW_ONLY_TEXT
+    from .gui_run_start import recorded_pages
+
+    if app.running or not app._need_pdf():
+        return
     menu = tk.Menu(app, tearoff=False)
-    state = 'normal' if (current / 'source.json').is_file() else 'disabled'
-    menu.add_command(label='현재 결과 → HWPX', state=state,
-                     command=lambda: export_records(app, folder=current))
-    menu.add_command(label='현재 결과 → 문자 PDF', state=state,
-                     command=lambda: export_records(app, pdf_only=True, folder=current))
-    basic = app.work()
-    if basic != current:
-        basic_state = 'normal' if (basic / 'source.json').is_file() else 'disabled'
-        menu.add_command(label='기본 OCR 작업 → HWPX', state=basic_state,
-                         command=lambda: export_records(app, folder=basic))
-        menu.add_command(label='기본 OCR 작업 → 문자 PDF', state=basic_state,
-                         command=lambda: export_records(app, pdf_only=True, folder=basic))
-    other = tk.Menu(menu, tearoff=False)
-    other.add_command(label='HWPX 만들기…', command=app.do_reuse_build)
-    other.add_command(label='문자 PDF 만들기…', command=app.do_reuse_textlayer)
-    menu.add_cascade(label='다른 OCR 작업 폴더에서 내보내기', menu=other)
-    menu.add_separator()
-    menu.add_command(label='자동 정리 HWPX 만들기', command=lambda: make_auto_hwpx(app))
-    if Path(app.pdf()).suffix.lower() == '.pdf':
-        menu.add_separator()
-        precise = tk.Menu(menu, tearoff=False)
-        precise.add_command(label='원본 배치 HWPX', command=lambda: export_records(app, folder=current, precise=True))
-        precise.add_command(label='문자 PDF', command=lambda: export_records(app, pdf_only=True, folder=current, precise=True))
-        menu.add_cascade(label='정밀 재인식한 후 별도 내보내기', menu=precise, state=state)
+    gemini = tk.Menu(menu, tearoff=False)
+    gemini.add_command(label="남은 쪽을 Gemini 앱용 PDF로 내보내기…", command=lambda: _gemini_export(app))
+    gemini.add_command(label="복사한 Gemini 판독 가져오기", command=lambda: _gemini_import(app, clipboard=True))
+    gemini.add_command(label="Gemini 판독 파일 가져오기…", command=lambda: _gemini_import(app))
+    menu.add_cascade(label="Gemini 앱으로 판독", menu=gemini)
+    available = App._local_first(app) and recorded_pages(app.work())
+    menu.add_command(label=REVIEW_ONLY_TEXT, command=lambda: app.do_run_pdf(review_only=True),
+                     state="normal" if available else "disabled")
+    menu.add_command(label="OCR 후 문자 PDF 만들기", command=app.do_run_pdf)
     _show(app, menu, button)
 
 
@@ -102,17 +152,6 @@ def open_ai_document_editor(app):
                 app._append(f"AI 편집본 저장 · {path}\n")
 
     AIDocumentEditor(app, pdf=source, hwpx=hwpx, output_directory=directory, on_saved=saved)
-
-
-def gemini_app_menu(app, button):
-    if app.running or vars(app).get("_planning") or not app._need_pdf():
-        return
-    menu = tk.Menu(app, tearoff=False)
-    menu.add_command(label="남은 쪽을 Gemini 앱용 PDF로 내보내기…", command=lambda: _gemini_export(app))
-    menu.add_separator()
-    menu.add_command(label="복사한 Gemini 판독 가져오기", command=lambda: _gemini_import(app, clipboard=True))
-    menu.add_command(label="Gemini 판독 파일 가져오기…", command=lambda: _gemini_import(app))
-    _show(app, menu, button)
 
 
 def _gemini_task(app, caption, operation, *args):
@@ -245,7 +284,7 @@ def export_records(app, pdf_only=False, folder=None, *, precise=False):
         return
     app._env_need_key = False
     if app._prepare_env() and (precise or (template_ok(app) and preset_ok(app))):
-        options = ['--layout', 'source'] + precision_option if precise else app._build_opts()
+        options = ['--layout', 'source'] + precision_option if precise else [opt for opt in app._build_opts() if opt != '--textlayer-pdf']
         app.start(['build', app.pdf(), '--work', str(folder), '--reuse-records', '--no-context-model']
                   + app._pages() + options, '정밀 재인식 HWPX 만들기' if precise else '기존 OCR로 HWPX 만들기',
                   open_after=out_dir)

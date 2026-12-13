@@ -109,3 +109,36 @@ def test_cached_multi_column_reset_counts_a_page_only_after_last_column():
         rows.append(("section", p))
     assert _cached_layout(SimpleNamespace(archive=SimpleNamespace(locations=rows))) == (
         2, [(0,), (0,), (0,), (0,), (1,), (1,)])
+
+
+def test_windows_prompt_preserves_committed_ime_characters():
+    import sys
+    if sys.platform != "win32":
+        import pytest
+        pytest.skip("Windows IME")
+    import subprocess
+    # Start with a fresh Tcl interpreter, isolated from other GUI fixtures.
+    subprocess.run([sys.executable, "-c",
+                    "from tests.test_ai_document_edit import _check_windows_prompt; _check_windows_prompt()"],
+                   check=True, timeout=30)
+
+
+def _check_windows_prompt():
+    import tkinter as tk
+    from yeone_ocr.windows_prompt import WindowsPrompt, send
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        prompt = WindowsPrompt(root, lambda: None)
+        text = "스타일과 문단 등을 편집해서 원본 pdf와 비슷하게 만들어줘. 人蔘"
+        for character in text:
+            # WM_IME_CHAR for committed CJK, WM_CHAR for Latin and spaces.
+            send(prompt.handle, 0x286 if ord(character) > 127 else 0x102, ord(character), 0)
+            root.update()
+        assert prompt.get("1.0", "end-1c") == text
+        prompt.delete("1.0", "end")
+        prompt.insert("1.0", text + "\n" + text)
+        assert prompt.get("1.0", "end-1c") == text + "\n" + text
+    finally:
+        root.destroy()

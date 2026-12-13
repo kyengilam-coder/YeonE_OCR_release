@@ -83,7 +83,7 @@ HELP = f"""{APP_NAME} · 연어OCR {__version__}
 PDF에서 편집용 HWPX와 문자 PDF 만들기
 1. [일반 OCR]에서 [PDF 고르기…]로 책을 엽니다. 쪽 범위를 비우면 책 전체를 판독합니다.
 2. [이 책 설정]에서 [분석하고 HWPX·문자 PDF 만들기]를 누릅니다. 출력 양식 HWPX가 있다면 [양식·출력]에서 선택합니다.
-3. 먼저 확인하려면 [먼저 분석 결과 보기]와 [HWPX 미리보기]를 사용합니다. 이미 읽은 쪽만 출력하려면 [저장된 판독 내보내기]를 사용합니다.
+3. 먼저 확인하려면 [먼저 분석 결과 보기]와 [HWPX 미리보기]를 사용합니다. 이미 읽은 쪽은 [문자 PDF 만들기]나 [HWPX로 출력]에서 작업 폴더를 선택합니다.
 4. [HWPX 열기]와 [문자 PDF 열기]로 결과를 확인합니다. [검수·편집]에서 원본과 결과를 나란히 대조합니다.
 
 기존 OCR과 재판독
@@ -535,14 +535,12 @@ def elide_middle(text: str, font, px: int) -> str:
 # 이 책의 설정 판: 짜임 규칙 이름 아래 한 줄 설명(예전 이름은 그 내장의 설명, 규칙 파일은 파일 이름)
 PRESET_HINTS = {"basic": "대제목·중제목·소제목 · 문단-1~5", "regions": "제목 1~3단계 · 본문 · 소주 · 그림 제목", "kaibao": "약재명 제목 · 주석 · 출처 · 本經/別錄"}
 # 실행 카드(디자인 명세 §6.1): 두 실행은 모두 판독부터 해서 돈이 든다(인주) — HWPX 가 주(채움 48), 문자 PDF 가 버금(테두리 40), [■ 중지]는 둘 아래 하나
-RUN_TEXT, RUN_PDF_TEXT = "OCR 시작", "OCR 후 문자 PDF 만들기"
+RUN_TEXT, RUN_PDF_TEXT = "OCR 시작", "문자 PDF 만들기"
 RESUME_TEXT = '남은 쪽 OCR 이어서 하기'
 REVIEW_ONLY_TEXT = '보류된 AI 검증만 이어서 하기'
-EXPORT_TEXT = '저장된 판독 내보내기 ▾'
+EXPORT_TEXT = '기타 ▾'
 RUN_TIP = ("준비 → 판독(1차·2차) → 3차 글자 판별 → 문서 → 검수 화면 → 보고까지 이어서 합니다. "
            "먼저 판독·모델 단계의 예상 비용을 한 창에 보여 주고 묻습니다.")
-RUN_PDF_TIP = ("판독(1차·2차) → 3차 글자 판별 → 원본 모양 그대로 찾기·복사가 되는 PDF(out\\<이름>_글자층.pdf)까지 이어서 합니다. "
-               "양식·짜임·HWPX 자동 교정은 쓰지 않습니다. 먼저 예상 비용을 한 창에 보여 주고 묻습니다.")
 PARTIAL_LABEL = '저장된 판독으로 HWPX 내보내기'
 STOP_TIP = "진행 중인 판독을 멈추고 저장된 쪽을 보존합니다. 다시 실행하면 남은 쪽부터 이어서 합니다."
 READY_CAP = "OCR은 기본 작업에서 이어갑니다. 내보내기에서는 저장된 판독으로 문서를 만듭니다."
@@ -2433,7 +2431,7 @@ class App(ResultNavigation, tk.Tk):
             cb = ttk.Combobox(parent, textvariable=self.v_local_resume, values=RESUME_CHOICES, state="readonly", width=chars(280))
             Tip(cb, RESUME_TIP, self)
             return cb
-        R["resume"] = row(b, "이어서 할 때", "판독 기록이 있는 쪽을 어떻게 지날지 · 실행 카드에서도 고름", resume)
+        R["resume"] = row(b, "이어서 할 때", "판독 기록이 있는 쪽을 어떻게 처리할지 선택", resume)
 
         # ---- AI 판독기(모든 책 공통): 실제로 연결하는 차례대로 ① 구독 계정 → ② API 키 → ③ 검증 횟수·넘김, 세부 설정(접힘), 판독 뒤 모델 단계 ----
         s = S["ai"] = self._settings_section(common, "AI 판독기", "위에서부터 차례로 연결 — ① 구독 계정 → ② API 키 · 둘 다 없으면 로컬 결과만 · 모든 책 공통",
@@ -3894,35 +3892,24 @@ class App(ResultNavigation, tk.Tk):
         Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Antigravity(Google) → ChatGPT → Claude 순으로 "
                                 "쓰고(API 요금 없음), 구독을 쓸 수 없으면(한도·로그인 풀림) 설정 「AI 판독기」 ② 의 API 키와 모델로 넘어갑니다"
                                 "(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
-        # 이어서 할 때: 이 책에 판독 기록이 있을 때만(중간에 멈춘 실행) — 설정 「인식」의 같은 칸
-        self._resume_row = tk.Frame(top, bg=C["PANEL"])
-        L(self._resume_row, '이어 읽기 방식', 'CAP', 'MUTED').pack(anchor='w', pady=(P(6), P(2)))
-        self.cb_resume = ttk.Combobox(self._resume_row, textvariable=self.v_local_resume, values=RESUME_CHOICES,
-                                      state="readonly", width=1)
-        self.cb_resume.pack(fill="x")
-        Tip(self.cb_resume, RESUME_TIP, self)
-        from .gui_document_actions import make_hwpx, export_menu, review_menu, gemini_app_menu, open_ai_document_editor
-        self.b_run = self._btn(b, RUN_TEXT, lambda: make_hwpx(self), style="Seal.TButton",
-                               tip="기본 OCR 작업에서 기록을 이어 쓰고 HWPX를 만듭니다.")
+        from .gui_document_actions import start_ocr, choose_export, export_menu, review_menu, open_ai_document_editor
+        self.b_run = self._btn(b, RUN_TEXT, lambda: start_ocr(self), style="Seal.TButton", tip=RUN_TIP)
         self.b_run.grid(row=2, column=0, sticky="ew", pady=(P(8), 0))
-        self.b_run_pdf = self._btn(b, RUN_PDF_TEXT, self.do_run_pdf, style="SealOut.TButton", tip=RUN_PDF_TIP)
+        self.b_run_pdf = self._btn(b, RUN_PDF_TEXT, lambda: choose_export(self, pdf_only=True),
+                                   style="SealOut.TButton", tip="저장된 판독 기록으로 검색 가능한 PDF를 만듭니다.")
         actions = tk.Frame(b, bg=C["PANEL"])
         actions.grid(row=4, column=0, sticky="ew", pady=(P(6), 0))
-        self.b_export = self._btn(actions, EXPORT_TEXT, lambda: export_menu(self, self.b_export),
-                                  tip="현재 또는 다른 폴더의 판독으로 HWPX·문자 PDF를 만듭니다.")
-        self.b_export.pack(fill="x")
-        self.b_gemini_app = self._btn(actions, "Gemini 앱으로 판독 ▾",
-                                    lambda: gemini_app_menu(self, self.b_gemini_app),
-                                    tip="남은 쪽을 Gemini 앱에 직접 올릴 PDF로 내보내고, 답변을 기본 OCR 작업에 합칩니다.")
-        self.b_gemini_app.pack(fill="x", pady=(P(6), 0))
-        self.b_review_pending = self._btn(actions, REVIEW_ONLY_TEXT, lambda: self.do_run_pdf(review_only=True),
-            tip='기본 OCR 작업에서 저장된 쪽의 미완료 AI 검증만 진행합니다. 새 쪽을 판독하거나 문서를 다시 만들지 않습니다.')
+        self.b_hwpx_export = self._btn(actions, "HWPX로 출력", lambda: choose_export(self),
+                                       style="SealOut.TButton", tip="저장된 판독 기록에 이 책의 문서 짜임과 양식을 적용합니다.")
+        self.b_hwpx_export.pack(fill="x")
+        self.b_export = self._btn(actions, EXPORT_TEXT, lambda: export_menu(self, self.b_export))
+        self.b_export.pack(fill="x", pady=(P(6), 0))
         self.b_run_pdf.grid(row=3, column=0, sticky="ew", pady=(P(6), 0))
         stops = tk.Frame(b, bg=C["PANEL"]); stops.grid(row=5, column=0, sticky="ew", pady=(P(6), 0))
         self.b_stop = ttk.Button(stops, text="■  중지", command=self.do_stop, state="disabled", style="Stop.TButton", cursor="hand2")
         self.b_stop.pack(fill="x")
         Tip(self.b_stop, STOP_TIP, self)
-        for btn in (self.b_run, self.b_run_pdf, self.b_stop, self.b_review_pending, self.b_export, self.b_gemini_app):
+        for btn in (self.b_run, self.b_run_pdf, self.b_stop, self.b_hwpx_export, self.b_export):
             btn.configure(width=1)                                          # 글 길이로 오른쪽 단(340)을 넓히지 않는다 — 단 너비를 다 쓰고, 긴 글(실행 중)은 끝을 줄임
         self.t_run_status = App._rich_line(self, b)                        # 중지를 누른 뒤·끝난 뒤(·입력을 비운 뒤의 안내)만 — v_status
         self.l_run_cap = L(b, "", "CAP", "MUTED", wrap=True); self.l_run_cap.grid(row=7, column=0, sticky="ew", pady=(P(8), 0))
@@ -3998,7 +3985,7 @@ class App(ResultNavigation, tk.Tk):
         self.l_led_total_name = L(tr, "합계", "BODY_B"); self.l_led_total_name.pack(side="left")
         self.l_led_total = L(tr, "—", "BODY_B"); self.l_led_total.pack(side="right")
         # 원본이 있어야 눌리는 단추: 실행 둘·[비용 미리 보기](실행 중에도 잠김), 열기 넷(열기만 함 — 실행 중에도 눌림)
-        self._src_locked = [self.b_run, self.b_run_pdf, self.b_export, self.b_gemini_app, self.b_review_pending, self.b_estimate]
+        self._src_locked = [self.b_run, self.b_run_pdf, self.b_export, self.b_hwpx_export, self.b_estimate]
         self._src_open = [self.b_open_hwpx, self.b_open_pdf, self.b_open_review, self.b_open_work, self.b_open_result_editor]
         return run
 
@@ -4017,22 +4004,6 @@ class App(ResultNavigation, tk.Tk):
             coverage = d.get('_ocr_coverage')
             has_saved = records or (coverage and coverage[0] == self.pdf() and coverage[2])
             self.b_run.configure(text=RESUME_TEXT if has_saved and counts.get('to_read', 1) else RUN_TEXT)
-        row = d.get("_resume_row")
-        if row is not None:
-            self.cb_resume.configure(state="disabled" if running else "readonly")      # 실행 중에는 잠근다(읽기 전용 칸)
-            resumes = records and App._local_first(self)
-            if resumes and not row.winfo_manager():
-                row.pack(fill="x")
-            elif not resumes and row.winfo_manager():
-                row.pack_forget()
-        pending = d.get('b_review_pending')
-        if pending is not None:
-            if has and records and App._local_first(self):
-                if not pending.winfo_manager():
-                    pending.pack(fill='x', pady=(P(6), 0))
-                pending.configure(text='보류된 AI 검증 진행 중' if running and d.get('_running_cmd') == 'review-only' else REVIEW_ONLY_TEXT)
-            elif pending.winfo_manager():
-                pending.pack_forget()
         parts = []
         if running and d.get("_stop_requested"):
             parts = [(self.v_status.get(), "plain")]
@@ -7403,7 +7374,7 @@ class App(ResultNavigation, tk.Tk):
             if n and messagebox.askyesno(APP_NAME, f"중지했습니다. 지금까지 판독 기록이 있는 {n:,}쪽으로 HWPX를 만들까요?\n\n"
                                          "모델을 부르지 않고 읽은 쪽만 문서로 만듭니다(AI 검증 차례를 기다리던 쪽은 엔진 판독 그대로). "
                                          "남은 쪽은 [한 번에 인식]을 다시 누르면 이어서 읽습니다.\n\n"
-                                         '나중에는 [저장된 판독 내보내기]에서 만들 수 있습니다.'):
+                                         '나중에는 [HWPX로 출력]에서 만들 수 있습니다.'):
                 self.after(50, lambda: App.do_partial(self))
         self.open_after = None
 
@@ -8283,7 +8254,7 @@ class App(ResultNavigation, tk.Tk):
                         argv.append('--local-review-only')
                     if '--local-ai-review' not in argv:
                         argv.append('--local-ai-review')
-                self.start(argv, REVIEW_ONLY_TEXT if review_only else RUN_PDF_TEXT,
+                self.start(argv, REVIEW_ONLY_TEXT if review_only else "OCR 후 문자 PDF 만들기",
                            open_after=None if review_only else out)
             self._with_plan('review-only' if review_only else 'run-pdf', go)
 

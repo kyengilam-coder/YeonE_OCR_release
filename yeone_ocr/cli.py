@@ -2577,7 +2577,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                     return 1
                 excluded += failed
                 todo = [n for n in todo if n not in failed]
-                log(f"  주의: {', '.join(map(str, failed))}쪽은 넣은 글이 그대로 다시 읽히지 않아 이 쪽들을 빼고 다시 만듭니다"
+                log(f"  주의: {', '.join(map(str, failed))}쪽은 글자 위치 또는 재추출 검증에 실패해 해당 쪽의 기존 배치를 유지합니다"
                     f"(그 쪽은 원본 그대로 · 쪽별 원인: {report_path}).")
                 doc.close()
                 doc = open_pdf(args.pdf)                      # an untouched copy: page_data reads this one too

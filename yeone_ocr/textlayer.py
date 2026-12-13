@@ -187,6 +187,10 @@ def by_layer(chars, frac, layer_lines: list[dict], frame, want: str, used: set) 
     rx0, ry0, rx1, ry1 = frac
     if want == "v": rx0, rx1, ry0, ry1 = rx0 - 0.03, rx1 + 0.03, ry0 - 0.02, ry1 + 0.02
     else: ry0, ry1, rx0, rx1 = ry0 - 0.03, ry1 + 0.03, rx0 - 0.02, rx1 + 0.02
+    # Adjacent rows in a dense index often have near-identical wording.
+    # Only borrow a line whose centre lies in the measured row or column.
+    axis = 0 if want == "v" else 1
+    origin, scale = (fx0, fw) if axis == 0 else (fy0, fh)
     src = "".join(fold(c) for c in chars); best = None
     for li, ln in enumerate(layer_lines):
         if ln.get("dir") != want or li in used:
@@ -194,6 +198,9 @@ def by_layer(chars, frac, layer_lines: list[dict], frame, want: str, used: set) 
         cs = [(c, bb) for c, bb in ln.get("chars") or []
               if rx0 <= ((bb[0] + bb[2]) / 2 - fx0) / fw <= rx1 and ry0 <= ((bb[1] + bb[3]) / 2 - fy0) / fh <= ry1]
         if len(cs) < 2:
+            continue
+        centre = sum((b[axis] + b[axis + 2]) / 2 for _, b in cs) / len(cs)
+        if not frac[axis] <= (centre - origin) / scale <= frac[axis + 2]:
             continue
         r = SequenceMatcher(None, src, "".join(fold(c) for c, _ in cs), autojunk=False).ratio()
         if r >= 0.5 and (best is None or r > best[0]):
@@ -569,7 +576,10 @@ def _check_line_collisions(lines, number):
             if area>0 and overlap/area>.75:
                 collided.update((key,other))
     if len(collided)>=max(3,len(logical)*.5):
-        raise TextlayerVerificationError(f'문자 PDF 글자 위치 겹침: {number}쪽 ({len(collided)}/{len(logical)}줄)')
+        raise TextlayerVerificationError(
+            f'문자 PDF 글자 위치 겹침: {number}쪽 ({len(collided)}/{len(logical)}줄)',
+            pages=[number], details={number: [{"kind": "line-overlap", "collided": len(collided),
+                                               "lines": len(logical)}]})
 
 
 # ---- 쓰기 ----
@@ -924,7 +934,14 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
         else:
             pr, img, frame, vertical = page_data(n)
             plans[n] = plan_page(pr, img, frame, layer_chars(doc, n) if state == "hidden" else None, vertical); frames[n] = frame
-            _check_line_collisions(plans[n], n)
+            try:
+                _check_line_collisions(plans[n], n)
+            except TextlayerVerificationError:
+                if state != "hidden":
+                    raise
+                plans[n] = plan_page(pr, img, frame, None, vertical)
+                _check_line_collisions(plans[n], n)
+                log(f"  {n}쪽은 기존 글자층 좌표가 겹쳐 원본 이미지로 다시 배치했습니다.")
             stats["bad_chars"] += drop_bad_chars(plans[n])
             del img
         if step: step(i + 1, total)

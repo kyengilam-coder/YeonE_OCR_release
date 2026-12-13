@@ -61,38 +61,54 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
         monkeypatch.setattr(app, "_prepare_env", lambda: True)
         launch = Mock()
         monkeypatch.setattr(app, "start", launch)
-        with patch.object(gui_document_actions, "_show") as popup:
+        def click(label):
+            import tkinter as tk
+            def children(parent):
+                for child in parent.winfo_children():
+                    yield child
+                    yield from children(child)
+            dialog = app.grab_current()
+            assert isinstance(dialog, tk.Toplevel)
+            next(w for w in children(dialog) if 'text' in w.keys() and w.cget('text') == label).invoke()
+
+        with patch.object(gui_document_actions.messagebox, "askyesnocancel", side_effect=[False, None, True, True]):
             with patch.object(app, 'do_run') as run:
                 app.b_run.invoke()
                 run.assert_called_once_with()
-                popup.assert_not_called()
-            app.b_export.invoke()
-            menu = popup.call_args.args[1]
-            menu.invoke(0)
+                app.b_run.invoke()
+                run.assert_called_once_with()
+            app.b_hwpx_export.invoke()
+            click("만들기")
             args = launch.call_args.args[0]
-            assert args[0] == 'build' and '--reuse-records' in args
+            assert args[0] == 'build' and '--reuse-records' in args and '--textlayer-pdf' not in args
             parsed = cli.build_parser().parse_args(args)
             assert Path(parsed.work) == active.dir
             assert Path(parsed.template) == template and Path(parsed.preset) == rule
             assert parsed.layout == 'flow'
-            menu.invoke(1)
-            pdf_args = launch.call_args.args[0]
-            assert pdf_args[0] == "textlayer"
-            parsed = cli.build_parser().parse_args(pdf_args)
-            assert Path(parsed.work) == active.dir and Path(parsed.out).parent == active.out_dir
-            menu.invoke(2)
+            app.b_run_pdf.invoke()
+            click("만들기")
+            parsed = cli.build_parser().parse_args(launch.call_args.args[0])
+            assert parsed.cmd == "textlayer" and Path(parsed.work) == active.dir
+            assert Path(parsed.out).parent == active.out_dir
+            app.b_hwpx_export.invoke()
+            click("기본 작업")
+            click("만들기")
             assert Path(cli.build_parser().parse_args(launch.call_args.args[0]).work) == original.dir
-            entry = menu.index("end")
-            assert menu.entrycget(entry, "label") == "정밀 재인식한 후 별도 내보내기"
-            precise_menu = menu.nametowidget(menu.entrycget(entry, "menu"))
-            assert precise_menu.entrycget(0, "label") == "원본 배치 HWPX"
-            precise_menu.invoke(0)
+            app.b_run.invoke()
+            click("정밀 재인식 시작")
             precise_hwpx = cli.build_parser().parse_args(launch.call_args.args[0])
             assert precise_hwpx.mixed_line_recheck and precise_hwpx.layout == "source"
             assert Path(precise_hwpx.work) == active.dir
-            precise_menu.invoke(1)
+            app.b_run.invoke()
+            click("문자 PDF")
+            click("정밀 재인식 시작")
             precise_pdf = cli.build_parser().parse_args(launch.call_args.args[0])
             assert precise_pdf.mixed_line_recheck and precise_pdf.cmd == "textlayer"
+        with patch.object(gui_document_actions, "_show") as popup:
+            app.b_export.invoke()
+            menu = popup.call_args.args[1]
+            assert menu.entrycget(0, "label") == "Gemini 앱으로 판독"
+            assert menu.entrycget(1, "label") == gui.REVIEW_ONLY_TEXT
         assert cli.main(args) == 0
         output, = active.out_dir.glob("*.hwpx")
         with ZipFile(output) as package:

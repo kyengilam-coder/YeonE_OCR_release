@@ -1,6 +1,7 @@
 """The AI document editor's PDF reference, chat, and before/after preview."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -112,9 +113,13 @@ class AIDocumentEditor(tk.Toplevel):
         ttk.Checkbutton(controls, text="직전 미리보기에서 이어서 편집",
                         variable=self.continue_draft, command=self._load_hwpx_pages).pack(side="left")
         ttk.Label(footer, text="선택한 AI에 참조 쪽 이미지, 편집 범위의 문단, 채팅 지시를 보냅니다.").pack(anchor="w")
-        self.instruction = ScrolledText(footer, height=4, wrap="word", undo=True)
+        if sys.platform == "win32":
+            from .windows_prompt import WindowsPrompt
+            self.instruction = WindowsPrompt(footer, self._send)
+        else:
+            self.instruction = ScrolledText(footer, height=4, wrap="word", undo=True)
+            self.instruction.bind("<Control-Return>", lambda event: self._send() or "break")
         self.instruction.pack(fill="x", pady=4)
-        self.instruction.bind("<Control-Return>", lambda event: self._send() or "break")
         buttons = ttk.Frame(footer)
         buttons.pack(fill="x")
         self.send_button = ttk.Button(buttons, text="편집 요청 · 미리보기", command=self._send)
