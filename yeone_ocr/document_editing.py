@@ -571,6 +571,37 @@ def _separate_entry_fields(block, entry_field):
     return [*result, tail]
 
 
+def _citation_prefix(b):
+    number=r'[0-9０-９]{1,3}\s*[.．、)）]\s*'
+    return rf'(?:{number})?' if b.role=='citation_source' else number
+
+
+def format_paragraph_punctuation(b):
+    """Shared final punctuation pass for OCR export and editable PDF reflow."""
+    source_title=r'(?:『[^『』\r\n]+』|《[^《》\r\n]+》)'
+    prefix = _citation_prefix(b)
+    # A contents leader connects an entry to a page number; it is
+    # not an omission mark in prose. Keep it available to TOC checks.
+    if not TOC.search(b.text):
+        _replace(b,r'[ \t]*(?:…(?:[ \t]*…)*|⋯(?:[ \t]*⋯)*|[.．]{3,}|[·]{3,})[ \t]*',
+                 lambda m,t:' … ',protect=True)
+    def comma(m,text):
+        # Preserve an existing numeric separator, including 1,000.
+        if m.end()==m.start()+1 and m.start()>0 and m.end()<len(text) and text[m.start()-1].isdigit() and text[m.end()].isdigit():
+            return None
+        return ', '
+    _replace(b,r',[^\S\r\n]*',comma,protect=True)
+    # Citation labels: 元素 曰 : 原文 → 元素曰: 原文.
+    # Restrict this to Chinese labels; times, drive paths and URLs
+    # retain their own colon conventions.
+    _replace(b,rf'(?<=[{HAN}])[^\S\r\n]+(?=曰[^\S\r\n]*[:：])',lambda m,t:'',protect=True)
+    _replace(b,rf'(?<=[{HAN}》』」])[^\S\r\n]*[:：][^\S\r\n]*',lambda m,t:': ',protect=True)
+    # A source label has its quotation on the following paragraph;
+    # its trailing colon is redundant. Keep inline 曰: 原文 intact.
+    if re.fullmatch(rf'\s*{prefix}{source_title}[^\S\r\n]*[:：][^\S\r\n]*',b.text):
+        _replace(b,r'[^\S\r\n]*[:：][^\S\r\n]*$',lambda m,t:'',protect=True)
+
+
 def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rules=HwpxOutputRules(), field_labels=None):
     """Inline herb headings, keep one blank paragraph, and remap all evidence."""
     from .index_layout import join_detached_index_entries
@@ -644,31 +675,10 @@ def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rul
                 if output and output[-1].type!='spacer':
                     output.append(Block(type='spacer',page=b.page));stats['blank_paragraphs']+=1
                 stats['entries']+=1
-            source_title=r'(?:『[^『』\r\n]+』|《[^《》\r\n]+》)'
-            number=r'[0-9０-９]{1,3}\s*[.．、)）]\s*'
-            prefix=rf'(?:{number})?' if b.role=='citation_source' else number
+            prefix = _citation_prefix(b)
             if re.fullmatch(rf'\s*{prefix}(?:『綱目』|《綱目》)[^\S\r\n]*(?:[:：][^\S\r\n]*)?',b.text):
                 _replace(b,r'(?<=[『《])綱目(?=[』》])',lambda m,t:'本草綱目',protect=True)
             if punctuation:
-                # A contents leader connects an entry to a page number; it is
-                # not an omission mark in prose. Keep it available to TOC checks.
-                if not TOC.search(b.text):
-                    _replace(b,r'[ \t]*(?:…(?:[ \t]*…)*|⋯(?:[ \t]*⋯)*|[.．]{3,}|[·]{3,})[ \t]*',
-                             lambda m,t:' … ',protect=True)
-                def comma(m,text):
-                    # Preserve an existing numeric separator, including 1,000.
-                    if m.end()==m.start()+1 and m.start()>0 and m.end()<len(text) and text[m.start()-1].isdigit() and text[m.end()].isdigit():
-                        return None
-                    return ', '
-                _replace(b,r',[^\S\r\n]*',comma,protect=True)
-                # Citation labels: 元素 曰 : 原文 → 元素曰: 原文.
-                # Restrict this to Chinese labels; times, drive paths and URLs
-                # retain their own colon conventions.
-                _replace(b,rf'(?<=[{HAN}])[^\S\r\n]+(?=曰[^\S\r\n]*[:：])',lambda m,t:'',protect=True)
-                _replace(b,rf'(?<=[{HAN}》』」])[^\S\r\n]*[:：][^\S\r\n]*',lambda m,t:': ',protect=True)
-                # A source label has its quotation on the following paragraph;
-                # its trailing colon is redundant. Keep inline 曰: 原文 intact.
-                if re.fullmatch(rf'\s*{prefix}{source_title}[^\S\r\n]*[:：][^\S\r\n]*',b.text):
-                    _replace(b,r'[^\S\r\n]*[:：][^\S\r\n]*$',lambda m,t:'',protect=True)
+                format_paragraph_punctuation(b)
         output.append(b)
     return output,stats

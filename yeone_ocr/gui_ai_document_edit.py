@@ -20,6 +20,27 @@ from .output_names import next_document_path
 PROVIDERS = {"ChatGPT (Codex CLI)": "chatgpt", "Claude (Claude Code)": "claude"}
 
 
+def _layout_options(app, pdf):
+    """Read controls on Tk's thread. A different PDF has its own book settings."""
+    from .hwpx_output_rules import conversion_enabled
+    from .normalization import load_punctuation_rules
+    from .state import load_book_settings, work_dir_in
+    source = getattr(app, "pdf", lambda: None)()
+    path = Path(pdf)
+    if source and Path(source).resolve() == path.resolve():
+        settings = {**vars(app).get("_hwpx_output_rules", {}),
+                    **vars(app).get("_book_conversion_rules", {})}
+    else:
+        settings = load_book_settings(work_dir_in(path.with_name(path.stem + "_YeonE_OCR")))
+    original = settings.get("hwpx_original_text", False)
+    enabled = not original and conversion_enabled(app, "v_punctuation", settings)
+    variable = vars(app).get("v_punctuation_rules")
+    rules_path = variable.get().strip() if variable is not None else ""
+    return dict(original_text=original, punctuation=enabled,
+                source_typography=settings.get("hwpx_source_typography", True),
+                punctuation_rules=load_punctuation_rules(rules_path) if enabled and rules_path else None)
+
+
 class AIDocumentEditor(tk.Toplevel):
     def __init__(self, app, *, pdf="", hwpx="", output_directory=None, on_saved=None):
         super().__init__(app)
@@ -135,7 +156,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.quick = quick
         self.match_button = ttk.Button(controls, text="PDF 원본 맞춤", command=lambda: self._send("PDF 원본 맞춤"))
         self.match_button.pack(side="right", padx=4)
-        ttk.Label(footer, text="PDF 원본 맞춤은 현재 PDF 쪽을 로컬에서 재구성합니다. AI 요청 시 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
+        ttk.Label(footer, text="원본 맞춤은 PDF 배치와 HWPX 출력 규칙을 따릅니다. AI 요청 시 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
         if sys.platform == "win32":
             from .windows_prompt import WindowsPrompt
             self.instruction = WindowsPrompt(footer, self._send)
@@ -415,6 +436,7 @@ class AIDocumentEditor(tk.Toplevel):
                 and not re.search("교정|오탈자|번역|추가|삭제|수정해|교체",text)):
             layout = "ai"
         try:
+            layout_options = _layout_options(self.master, pdf) if layout else None
             if layout:
                 pages, paras = str(self.pdf_page_number), self._visible_range()
             else:
@@ -456,7 +478,7 @@ class AIDocumentEditor(tk.Toplevel):
             try:
                 draft = prepare_preview(pdf, hwpx, target, text, pdf_pages=pages, hwpx_paragraphs=paras,
                                         provider=provider, history=history, stop=self.stop.is_set,
-                                        layout=layout, confirm_scope=confirm_scope,
+                                        layout=layout, confirm_scope=confirm_scope, layout_options=layout_options,
                                         on_batch=lambda rows: self.events.put(("batch", rows)),
                                         progress=lambda message: self.events.put(("progress", message)))
                 self.events.put(("result", (text, draft)))

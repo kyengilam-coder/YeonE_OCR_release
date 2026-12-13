@@ -176,8 +176,10 @@ def typography(doc, rows, selected):
     return size, spacing
 
 
-def style_for(doc, role, size, spacing):
+def style_for(doc, role, size, spacing, *, fixed_spaces=False):
     name = f"원본 {role} {size/100:g}·{spacing}"
+    if fixed_spaces and ROLES[role] == "JUSTIFY":
+        name += " 왼쪽"
     if name in doc.styles:
         return name
     styles = doc.header.find(".//"+HH+"styles")
@@ -191,7 +193,7 @@ def style_for(doc, role, size, spacing):
     char.set("textColor","#000000")
     char.set("shadeColor","none")
     prop = _add(doc.para_props, doc.properties[base.get("paraPrIDRef")])
-    prop.find(HH+"align").set("horizontal", ROLES[role])
+    prop.find(HH+"align").set("horizontal", "LEFT" if fixed_spaces and ROLES[role]=="JUSTIFY" else ROLES[role])
     for key,value in {"intent": 2*size if role=="본문" else 0,
                       "right": 2*size if role in ("서명","날짜") else 0,
                       "left":0, "prev":size//3 if role in ("서명","제목","소제목") else 0,
@@ -216,33 +218,64 @@ def style_for(doc, role, size, spacing):
     return name
 
 
-def layout_plan(doc, selected, rows, groups):
+def output_punctuation(text, rules=None):
+    """Follow the HWPX output conventions without converting already edited Han characters."""
+    from .blocks import Block
+    from .document_editing import format_paragraph_punctuation, HAN
+    from .marks import MARK_RE
+    from .normalization import default_punctuation_rules
+
+    defaults = rules is None
+    if defaults:
+        rules = default_punctuation_rules()
+
+    def convert(chunk):
+        for rule in rules:
+            find, replacement = rule["find"], rule["replace"]
+            if defaults and replacement.endswith(" "):
+                # A second preview must not append another space after e.g. ';'.
+                chunk = re.sub(re.escape(find) + r" *", lambda _: replacement, chunk)
+            else:
+                chunk = chunk.replace(find, replacement)
+        if defaults:
+            # Earlier reflow copies removed spaces after ASCII sentence marks.
+            chunk = re.sub(rf"(?<=[{HAN}』」”）)])([.;!?]) *(?=[{HAN}『「“（(])", r"\1 ", chunk)
+        return chunk
+
+    pieces, last = [], 0
+    for mark in MARK_RE.finditer(text):
+        pieces.extend((convert(text[last:mark.start()]), mark.group()))
+        last = mark.end()
+    pieces.append(convert(text[last:]))
+    block = Block(type="para", text="".join(pieces))
+    format_paragraph_punctuation(block)
+    return block.text.rstrip(" ")
+
+
+def layout_plan(doc, selected, rows, groups, *, punctuation=True, punctuation_rules=None,
+                original_text=False, source_typography=True):
     from .ai_document_edit import validate_plan
     size,spacing = typography(doc,rows,selected)
     start,end = selected[0].id,selected[-1].id
     before = "".join(p.text for p in selected)
+    # In Han-dominant prose, a line may contain just one word space.
+    # Justification in Hancom stretches it to fill the entire remaining width.
+    from .document_editing import HAN
+    fixed_spaces = len(re.findall(f"[{HAN}]", before)) > len(before) / 2
     if "".join(before.split()) != "".join("".join(t.split()) for _,t in groups):
         raise ValueError("원문 글자가 바뀌어 편집을 중단했습니다.")
     output = []
     for i,(role,text) in enumerate(groups):
-        # Latin spaces introduced by OCR are stretched first by Hancom.
-        # Remove them only between a CJK phrase ending and the next CJK phrase.
-        if role == "본문" or role == "이어지는 본문":
-            text = re.sub(r"(?<=[一-鿿』”）])([,.:;!?，。：；！？]) +(?=[一-鿿『“（])", r"\1", text)
-        if role == "날짜":
+        if punctuation and not original_text:
+            text = output_punctuation(text, punctuation_rules)
+        if role == "날짜" and not original_text:
             text = re.sub(r"(?<=[年月])(?=\d)", " ", text)
             text = re.sub(r"(?<=日)(?=[一-鿿])", "   ", text)
-        name = style_for(doc,role,size,spacing)
-        output.append(dict(base=start,alignment="keep",style=name,
-                           page_break="start" if not i else "flow",pieces=[dict(id=0,text=text)]))
+        name = style_for(doc, role, size, spacing, fixed_spaces=fixed_spaces) if source_typography else selected[0].style
+        output.append(dict(base=start,alignment="keep" if source_typography else ROLES[role],style=name,
+                           page_break="keep" if not i else "flow",pieces=[dict(id=0,text=text)]))
     plan = dict(reply=f"원문 {start}–{end}번 문단을 {len(groups)}개 문단으로 정리했습니다.",
                 warnings=[],edits=[dict(start=start,end=end,rows=output)])
-    # Keep the next printed page from flowing into the footer of this one.
-    if end < len(doc.archive.locations):
-        part, following = doc.archive.locations[end]
-        if part == selected[-1].section and following.get("pageBreak") != "1":
-            following.set("pageBreak","1")
-            plan["warnings"].append(f"원본 쪽 경계를 유지하기 위해 다음 문단({end+1}번)을 새 쪽에서 시작합니다.")
     return validate_plan(plan,selected,doc.styles)
 
 

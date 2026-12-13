@@ -492,7 +492,8 @@ def _align_plan(batch, alignment):
 
 def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_paragraphs="",
                     history=(), provider="chatgpt", model_name="", client=None,
-                    stop=None, progress=lambda message: None, on_batch=None, layout=None, confirm_scope=None):
+                    stop=None, progress=lambda message: None, on_batch=None, layout=None, confirm_scope=None,
+                    layout_options=None):
     """Ask the selected provider for plans and materialize them on a local copy."""
     import pymupdf
     from . import subscriptions
@@ -532,7 +533,7 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
                 groups, explanation = pdf_reflow.refine(client or subscriptions.client(provider),
                                            model_name or ("document-editor" if client else subscriptions.model(provider)),
                                            instruction,history,page,groups,stop)
-            layout_plan = pdf_reflow.layout_plan(document,selected,rows,groups)
+            layout_plan = pdf_reflow.layout_plan(document, selected, rows, groups, **(layout_options or {}))
             layout_plan["reply"] += " " + (explanation if layout=="ai" else "로컬에서 처리했습니다.")
 
     selected_ids = {p.id for p in selected}
