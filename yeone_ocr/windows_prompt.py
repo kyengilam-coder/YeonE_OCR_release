@@ -1,4 +1,5 @@
 """Use the Windows Unicode edit control for Korean IME composition."""
+from collections import deque
 import ctypes as ct
 from ctypes import wintypes as w
 import tkinter as tk
@@ -40,6 +41,7 @@ class WindowsPrompt(tk.Frame):
         line = font.nametofont("TkDefaultFont").metrics("linespace")
         super().__init__(parent, height=4 * line + 10, takefocus=True)
         self.submit = submit
+        self._actions = deque()
         # WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
         self.handle = create(0x200, "EDIT", "", 0x50201044, 0, 0, 1, 1, self.winfo_id(), None, None, None)
         if not self.handle:
@@ -54,23 +56,39 @@ class WindowsPrompt(tk.Frame):
         self.bind("<Configure>", lambda e: move(self.handle, 0, 0, e.width, e.height, True))
         self.bind("<FocusIn>", lambda e: focus(self.handle))
         self.bind("<Destroy>", self._release)
+        self._timer = self.after(25, self._dispatch)
+
+    def _dispatch(self):
+        # Only Tk's event loop may call Tcl. Even after_idle() inside the
+        # native subclass can clear _tkinter's saved Python thread state.
+        self._timer = self.after(25, self._dispatch)
+        if not self._actions:
+            return
+        action = self._actions.popleft()
+        if action == "submit":
+            self.submit()
+        else:
+            target = self.tk_focusPrev() if action == "prev" else self.tk_focusNext()
+            if target:
+                target.focus_set()
 
     def _message(self, hwnd, msg, key, flags, subclass_id, data):
         # WM_CHAR is delivered after Windows has processed composition.
         if msg == 0x102:
             if key in (10, 13) and key_state(0x11) < 0:
-                self.after_idle(self.submit)
+                self._actions.append("submit")
                 return 0
             if key == 1:  # Ctrl+A
                 send(hwnd, 0xB1, 0, -1)
                 return 0
             if key == 9:
-                target = self.tk_focusPrev() if key_state(0x10) < 0 else self.tk_focusNext()
-                self.after_idle(target.focus_set)
+                self._actions.append("prev" if key_state(0x10) < 0 else "next")
                 return 0
         return default_proc(hwnd, msg, key, flags)
 
     def _release(self, event):
+        self.after_cancel(self._timer)
+        self._actions.clear()
         if self._font:
             free_font(self._font)
             self._font = None

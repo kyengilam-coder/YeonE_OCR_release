@@ -140,6 +140,19 @@ def _check_windows_prompt():
         prompt.delete("1.0", "end")
         prompt.insert("1.0", text + "\n" + text)
         assert prompt.get("1.0", "end-1c") == text + "\n" + text
+        from yeone_ocr import windows_prompt as win
+        post = win.function(win.user, "PostMessageW", win.w.BOOL, win.w.HWND,
+                            win.w.UINT, win.w.WPARAM, win.w.LPARAM)
+        actions = []
+        prompt.tk_focusNext = lambda: actions.append("next")
+        prompt.tk_focusPrev = lambda: actions.append("prev")
+        for shift in (False, True):
+            win.key_state = lambda key: -1 if shift and key == 0x10 else 0
+            assert post(prompt.handle, 0x102, 9, 0)
+            root.after(150, root.quit)
+            root.mainloop()
+        assert actions == ["next", "prev"]
+        assert prompt.get("1.0", "end-1c") == text + "\n" + text
     finally:
         root.destroy()
 
@@ -276,7 +289,14 @@ def _check_stream():
         editor._scope_changed()
         assert editor._scope() == ("", "")
         editor.instruction.insert("1.0", "두 문단 모두 오른쪽 정렬해줘")
-        editor._send()
+        # Post into the native message loop. SendMessage from a Tk callback
+        # alone cannot reproduce the lost thread state in 1.2.74.
+        from yeone_ocr import windows_prompt as win
+        post = win.function(win.user, "PostMessageW", win.w.BOOL, win.w.HWND,
+                            win.w.UINT, win.w.WPARAM, win.w.LPARAM)
+        win.key_state = lambda key: -1 if key == 0x11 else 0
+        assert post(editor.instruction.handle, 0x102, 10, 0)
+        wait(lambda: editor.busy)
         assert editor.tabs.select() == str(editor.after_edit)
         wait(lambda: editor.stream_count == 1)
         assert "첫 번째" in editor.after_edit.get("1.0", "end")
