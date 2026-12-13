@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import re
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -46,6 +47,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.hwpx_index = None
         self.hwpx_index_path = None
         self.hwpx_index_generation = 0
+        self.follow_paragraph = None
         self.pdf_page_count = 0
         self.pdf_page_number = 1
         self.hwpx_page_number = 1
@@ -131,7 +133,9 @@ class AIDocumentEditor(tk.Toplevel):
         quick.configure(menu=menu)
         quick.pack(side="right")
         self.quick = quick
-        ttk.Label(footer, text="편집 지시  ·  예) 제목만 가운데로 옮겨줘     |     바로 정렬 외에는 PDF 쪽 이미지와 문단, 대화를 AI에 보냅니다.").pack(anchor="w")
+        self.match_button = ttk.Button(controls, text="PDF 원본 맞춤", command=lambda: self._send("PDF 원본 맞춤"))
+        self.match_button.pack(side="right", padx=4)
+        ttk.Label(footer, text="PDF 원본 맞춤은 현재 PDF 쪽을 로컬에서 재구성합니다. AI 요청 시 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
         if sys.platform == "win32":
             from .windows_prompt import WindowsPrompt
             self.instruction = WindowsPrompt(footer, self._send)
@@ -389,7 +393,7 @@ class AIDocumentEditor(tk.Toplevel):
             self._append(self.paragraphs, str(exc))
 
     def _buttons(self):
-        for control in [self.quick, *self.scope_buttons, *self.ranges.winfo_children()]:
+        for control in [self.quick, self.match_button, *self.scope_buttons, *self.ranges.winfo_children()]:
             control.configure(state="disabled" if self.busy else "normal")
         self.send_button.configure(state="disabled" if self.busy else "normal")
         self.stop_button.configure(state="normal" if self.busy and not self.stop.is_set() else "disabled")
@@ -405,12 +409,22 @@ class AIDocumentEditor(tk.Toplevel):
             self.status.set("원본 PDF, 기존 HWPX와 편집 지시가 필요합니다.")
             return
         pdf, hwpx = self.pdf.get(), self._input_hwpx()
+        layout = "local" if quick == "PDF 원본 맞춤" else None
+        if (not quick and self.scope_mode.get()=="page" and re.search(r"원본|pdf", text, re.I)
+                and re.search("비슷|같게|같이|처럼|동일|맞춰|똑같|재현",text)
+                and not re.search("교정|오탈자|번역|추가|삭제|수정해|교체",text)):
+            layout = "ai"
         try:
-            pages, paras = self._scope()
+            if layout:
+                pages, paras = str(self.pdf_page_number), self._visible_range()
+            else:
+                pages, paras = self._scope()
         except ValueError as exc:
             self.status.set(str(exc))
             return
         target_label = f"PDF {pages}쪽 · HWPX {paras}번 문단" if pages else "문서 전체"
+        if layout:
+            target_label = f"PDF {pages}쪽 · 본문 자동 대조"
         provider = PROVIDERS[self.provider.get()]
         self.request_number += 1
         target = Path(self.work.name) / f"AI 편집 미리보기 {self.request_number}.hwpx"
@@ -421,17 +435,28 @@ class AIDocumentEditor(tk.Toplevel):
         self.chat.see("end")
         self.stream_count = 0
         self.request_title = f"{target_label} · {text[:80]}"
-        self._reset_views("정렬 중…" if text in QUICK_ALIGN else "AI 응답 대기 중…")
+        self._reset_views("PDF와 본문 대조 중…" if layout else "정렬 중…" if text in QUICK_ALIGN else "AI 응답 대기 중…")
         self.tabs.select(self.after_edit)
         self.stop.clear()
         self.busy = True
         self._buttons()
         self.status.set("대상 문단과 참조 PDF 쪽을 준비합니다.")
 
+        def confirm_scope(span, excerpt):
+            response = Queue()
+            self.events.put(("confirm", (pages,span,excerpt,response)))
+            while not self.stop.is_set():
+                try:
+                    return response.get(timeout=.1)
+                except Empty:
+                    pass
+            return False
+
         def worker():
             try:
                 draft = prepare_preview(pdf, hwpx, target, text, pdf_pages=pages, hwpx_paragraphs=paras,
                                         provider=provider, history=history, stop=self.stop.is_set,
+                                        layout=layout, confirm_scope=confirm_scope,
                                         on_batch=lambda rows: self.events.put(("batch", rows)),
                                         progress=lambda message: self.events.put(("progress", message)))
                 self.events.put(("result", (text, draft)))
@@ -449,6 +474,14 @@ class AIDocumentEditor(tk.Toplevel):
         try:
             for _ in range(8):
                 kind, value = self.events.get_nowait()
+                if kind == "confirm":
+                    page,span,excerpt,response = value
+                    response.put(not self.stop.is_set() and messagebox.askyesno(
+                        "원본과 일치하는 본문 확인",
+                        f"PDF {page}쪽은 현재 HWPX 쪽과 내용이 다릅니다.\n\n"
+                        f"찾은 문단 {span}번\n{excerpt}…\n\n이 문단과 PDF {page}쪽을 AI에 보내 편집할까요?",
+                        parent=self))
+                    continue
                 if kind == "batch":
                     if not self.stop.is_set():
                         self._show_changes(value)
@@ -467,6 +500,11 @@ class AIDocumentEditor(tk.Toplevel):
                     self.hwpx_index = result
                     self.hwpx_index_path = path
                     count = len(result.pages)
+                    if self.follow_paragraph:
+                        self.hwpx_page_number = next((i for i,rows in enumerate(result.pages,1)
+                                                      if any(p.paragraph == self.follow_paragraph for p in rows)),
+                                                     self.hwpx_page_number)
+                        self.follow_paragraph = None
                     self.hwpx_page.set(str(min(self.hwpx_page_number, count)) if count else "1")
                     self.hwpx_page_note.set(result.mode)
                     self._show_hwpx_page(select_tab=False)
@@ -511,7 +549,13 @@ class AIDocumentEditor(tk.Toplevel):
                     self._append(widget, "문단 삭제\n", "position")
                 for p in rows:
                     align = p.alignment.lower()
-                    self._append(widget, p.text + "\n", align if align in ("center", "right") else "left")
+                    tag = align if align in ("center","right") else "left"
+                    if p.style.startswith("원본 "):
+                        tag = p.style
+                        widget.tag_configure(tag, justify=align if align in ("center","right") else "left",
+                                             lmargin1=36 if tag.startswith("원본 본문 ") else 0,
+                                             rmargin=36 if align=="right" else 0,spacing1=5,spacing2=3)
+                    self._append(widget, p.text + "\n", tag)
         self.stream_count += len(changes)
 
     def _receive(self, prompt, draft):
@@ -538,6 +582,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.preview = draft
         self._buttons()
         if self.continue_draft.get():
+            self.follow_paragraph = draft.changes[0].start
             self._load_hwpx_pages()
         if not self.stream_count:
             self._show_changes(draft.changes)

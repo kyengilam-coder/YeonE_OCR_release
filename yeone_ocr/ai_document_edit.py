@@ -303,7 +303,7 @@ class Document:
     def finish(self, changes, parts, path):
         if changes:
             self.archive.roots[self.header_name] = self.header
-            if self.alignments:
+            if self.alignments or getattr(self, "header_changed", False):
                 parts.add(self.header_name)
             # The old thumbnail may still be visible in Explorer, but the text
             # preview must agree with the newly written section paragraphs.
@@ -492,7 +492,7 @@ def _align_plan(batch, alignment):
 
 def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_paragraphs="",
                     history=(), provider="chatgpt", model_name="", client=None,
-                    stop=None, progress=lambda message: None, on_batch=None):
+                    stop=None, progress=lambda message: None, on_batch=None, layout=None, confirm_scope=None):
     """Ask the selected provider for plans and materialize them on a local copy."""
     import pymupdf
     from . import subscriptions
@@ -508,13 +508,40 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
     pdf_stamp = _stamp(pdf)
     document = Document(source)
     selected = document.scope(hwpx_paragraphs)
+    if layout:
+        from . import pdf_reflow
+        progress("PDF의 줄 위치와 HWPX 본문을 대조하는 중…")
+        with pymupdf.open(pdf) as original:
+            if not pdf_pages.isdecimal() or not 1 <= int(pdf_pages) <= len(original):
+                raise ValueError("원본 맞춤은 PDF 한 쪽을 선택하세요.")
+            page = original[int(pdf_pages)-1]
+            rows = pdf_reflow.lines(page)
+            matched = pdf_reflow.match(rows, document.paragraphs)
+            span = f"{matched[0].id}-{matched[-1].id}"
+            if layout == "ai" and matched != selected:
+                if not confirm_scope or not confirm_scope(span,matched[0].text[:40]):
+                    raise ValueError(f"PDF {pdf_pages}쪽은 HWPX {span}번 문단과 대응합니다. 전송하지 않았습니다.")
+            selected = matched
+            if len(selected)>PARAGRAPH_LIMIT or sum(len(p.text) for p in selected)>CHARACTER_LIMIT:
+                raise ValueError("한 쪽의 문단이 너무 많습니다. 범위를 나누어 지정하세요.")
+            if stop and stop():
+                raise InterruptedError("편집을 중단했습니다.")
+            groups = pdf_reflow.structure(rows,selected)
+            if layout == "ai":
+                progress(f"PDF {pdf_pages}쪽 · HWPX {span}번 문단의 배치와 역할을 AI로 확인합니다.")
+                groups, explanation = pdf_reflow.refine(client or subscriptions.client(provider),
+                                           model_name or ("document-editor" if client else subscriptions.model(provider)),
+                                           instruction,history,page,groups,stop)
+            layout_plan = pdf_reflow.layout_plan(document,selected,rows,groups)
+            layout_plan["reply"] += " " + (explanation if layout=="ai" else "로컬에서 처리했습니다.")
+
     selected_ids = {p.id for p in selected}
     batches = list(_batches(selected))
     if not any(p.editable for batch in batches for p in batch):
         raise ValueError("선택 범위에 편집 가능한 문단이 없습니다.")
     alignment = QUICK_ALIGN.get(instruction.strip())
     changes, parts, shift = [], set(), 0
-    if not alignment:
+    if not alignment and not layout:
         request = client or subscriptions.client(provider)
         model = model_name or (subscriptions.model(provider) if client is None else "document-editor")
     plans, warnings = [], []
@@ -531,7 +558,9 @@ def prepare_preview(pdf, source, output, instruction, *, pdf_pages="", hwpx_para
                 raise InterruptedError("편집 미리보기를 중단했습니다.")
             if not any(p.editable for p in batch):
                 continue
-            if alignment:
+            if layout:
+                candidate = plan = layout_plan
+            elif alignment:
                 candidate = _align_plan(batch, alignment)
                 plan = validate_plan(candidate, batch, document.styles)
             else:
