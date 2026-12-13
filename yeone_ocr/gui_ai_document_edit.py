@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import re
+import time
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
@@ -525,13 +526,20 @@ class AIDocumentEditor(tk.Toplevel):
                     pass
             return False
 
+        def report(message):
+            self.events.put(("progress", message))
+            if layout:
+                # Give the native input callback and Tk a turn between CPU-heavy
+                # pages. Yield only on the worker, never in the window procedure.
+                time.sleep(.001)
+
         def worker():
             try:
                 draft = prepare_preview(pdf, hwpx, target, text, pdf_pages=pages, hwpx_paragraphs=paras,
                                         provider=provider, history=history, stop=self.stop.is_set,
                                         layout=layout, confirm_scope=confirm_scope, layout_options=layout_options,
                                         on_batch=lambda rows: self.events.put(("batch", rows)),
-                                        progress=lambda message: self.events.put(("progress", message)))
+                                        progress=report)
                 self.events.put(("result", (text, draft)))
             except Exception as exc:
                 self.events.put(("error", ("" if quick else text, str(exc))))
@@ -545,7 +553,11 @@ class AIDocumentEditor(tk.Toplevel):
 
     def _poll(self):
         try:
-            for _ in range(8):
+            # Yield back to the message pump between larger preview batches.
+            deadline = time.perf_counter() + .012
+            for i in range(8):
+                if i and time.perf_counter() >= deadline:
+                    break
                 kind, value = self.events.get_nowait()
                 if kind == "confirm":
                     page,span,excerpt,response = value
