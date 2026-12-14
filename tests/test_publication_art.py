@@ -92,6 +92,8 @@ def test_preserves_scope_and_existing_breaks(tmp_path):
     args.no_page_breaks = False
     args.display = "simple"
     assert cover_blocks(blocks, args, records, tmp_path) == (blocks, {})
+    args.hwpx_publication = True
+    assert cover_blocks(blocks, args, records, tmp_path)[1] == {1: "원문", 3: "원문", 4: "원문"}
     args.display = "standard"
     result, archive = cover_blocks(blocks, args, [records[2]], tmp_path)
     assert archive == {3: "원문"} and result[0] is first and result[2] is third

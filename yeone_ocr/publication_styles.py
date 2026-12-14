@@ -5,13 +5,13 @@ from .ai_document_edit import HH, HP, HC
 from .pdf_reflow import _add, _text_width, _bold_ref
 from .pdf_sheets import _tab, GAP
 
-CHAPTERS = {"장제목", "권제목", "차례 제목", "서목 제목", "색인 제목", "명단 제목", "판권 제목"}
+CHAPTERS = {"부록 제목", "장제목", "권제목", "차례 제목", "서목 제목", "색인 제목", "명단 제목", "판권 제목"}
 STARTS = CHAPTERS | {"총서", "책 제목"}
-LEADERS = {"차례 항목", "차례 상위", "색인 항목"}
-SUBHEADS = {"약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "주석 표제"}
+LEADERS = {"차례 한 단", "차례 항목", "차례 상위", "색인 항목"}
+SUBHEADS = {"부록 소제목", "약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "주석 표제"}
 STRONG = CHAPTERS | SUBHEADS | {"책 제목"}
-CENTER = STARTS | {"중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "색인 표제"}
-COMPACT = LEADERS | {"서목 항목", "서목 분류", "색인 표제", "명단", "판권"}
+CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "색인 표제"}
+COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "명단", "판권"}
 
 
 class Styles:
@@ -37,6 +37,12 @@ class Styles:
                 "명단 제목": (item+50, 145, 550, 500),
                 "판권 제목": (b+50, 145, 550, 700),
             }.get(role, (chapter, 155, 800, 1450))
+        if role in ("그림 설명","그림 속 글자"):
+            return (small if role=="그림 설명" else max(850,small-100)), 105, 230, 400
+        if role=="부록 소제목":
+            return item, 155, 500, 850
+        if role=="참고문헌":
+            return b, self.leading, 0, 200
         if role in ("차례 항목","색인 항목","서목 항목"):
             return min(1100,max(950,b-50)), 172, 0, 90
         if role in COMPACT:
@@ -86,6 +92,7 @@ class Styles:
                               "pageBreakBefore": "0", "breakNonLatinWord": "BREAK_WORD", "breakLatinWord": "BREAK_WORD"})
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
         indent = (self.design.indent*b if role in ("본문","해설") else
+                  -2*height if role=="참고문헌" else
                   -height if role in ("주석","차례 항목","서목 항목","색인 항목") else 0)
         for key, value in dict(intent=indent,left=inset,right=inset,prev=before,next=after).items():
             for margin in prop.iter(HC+key):
@@ -94,7 +101,7 @@ class Styles:
         for ls in prop.iter(HH+"lineSpacing"):
             ls.attrib.update({"type":"PERCENT","value":str(spacing)})
         if role in LEADERS:
-            _tab(doc, prop, (self.width-GAP)//2)
+            _tab(doc, prop, self.width if role=="차례 한 단" else (self.width-GAP)//2)
         doc.properties[prop.get("id")] = prop
         chars = doc.header.find(".//"+HH+"charProperties")
         char = _add(chars, next(c for c in chars if c.get("id")==base.get("charPrIDRef")))

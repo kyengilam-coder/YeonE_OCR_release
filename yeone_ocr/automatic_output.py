@@ -388,17 +388,21 @@ def format_staged(staged, originals, trace, args, verify, *, stop, log, client=N
         raise OCRCancelled("한글 자동 정리 중지") from exc
     except Exception as exc:
         report["pages"].clear()
-        for key in ("running","publication","roles","joined","bookmarks","check"):
+        for key in ("running","publication","roles","joined","bookmarks","check","figures","figure_checks","repairs","proofed"):
             report.pop(key,None)
         report["paragraph_delta"] = 0
         report.pop("page_breaks", None)
         report["held"] = {str(r["pdf_page"]):"기본 편집본 유지" for r in originals}
         report["fallback"] = type(exc).__name__
-        log(f"자동 정리 검증을 통과하지 못해 기본 편집본을 유지합니다. {type(exc).__name__} {str(exc)[:150]}")
+        detail = "출판용 편집 검사를 통과하지 못해 저장을 중단합니다." if getattr(args,"_publication_dir",None) else "자동 정리 검증을 통과하지 못해 기본 편집본을 유지합니다."
+        log(f"{detail} {type(exc).__name__} {str(exc)[:150]}")
     if report.get("ai_notice"):
         log(report["ai_notice"])
     total = len(report["pages"])
     designed = sum(v["ai_sample"] is not None for v in report["pages"].values())
+    if report.get("repairs"):
+        applied = sum(v.startswith("AI 대조") for v in report["repairs"].values())
+        log(f"AI 자동 보완 · {applied}쪽 반영 · {len(report['repairs'])-applied}쪽 기존 배치 유지")
     log(f"HWPX 자동 정리 · {total}쪽 반영(AI 설계 {designed}쪽 포함) · 기본 편집 유지 {len(report['held'])}쪽")
     return report
 
@@ -412,14 +416,22 @@ def layout_report(name, report):
     labels.update(title="표제지",art="표지·도판",credits="판권·명단",bibliography="서목",
                   volume="권 시작",chapter="장·서문",entries="항목·해설")
     pages, held = report["pages"], report["held"]
+    labels.update(appendix="부록", references="참고문헌")
     summary = ""
     if spec := report.get("publication"):
         summary = (f"<h2>출판용 편집</h2><p>본문 함초롬바탕 {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
                    f"첫 줄 {spec['indent']}자 들여쓰기<br>장 제목 {spec['chapter']:g}pt · 항목명 {spec['item']:g}pt · "
                    f"책갈피 {report.get('bookmarks',0)}개 · 쪽 사이 문단 연결 {report.get('joined',0)}건</p>")
+        repairs = report.get("repairs",{})
+        summary += (f"<p>이어하기 {report.get('resumed',0)}쪽 · AI 보완 반영 "
+                    f"{sum(v.startswith('AI 대조') for v in repairs.values())}쪽 · "
+                    f"원본 그림 {sum(map(len,report.get('figures',{}).values()))}개</p>")
+        if report.get('figure_checks'):
+            listing = ", ".join(str(int(n)) for n in report['figure_checks'])
+            summary += f"<p>그림 경계 확인이 필요한 PDF 쪽 {listing}</p>"
         if report.get("ai_pages"):
             summary += "<p>AI 대표 쪽에서 받은 서식 제안을 책 전체에 적용하고 각 쪽의 원문과 대조했습니다.</p>"
-    for key, title in (("check","원본과 대조할 제목·차례"),("decisions","대표 쪽별 AI 설계"),("art","표지·도판으로 보존한 쪽의 OCR 문구"),
+    for key, title in (("check","원본과 대조할 제목·차례"),("proofed","로컬 교정표를 적용한 목차 항목 번호"),("repairs","AI 자동 보완 결과"),("decisions","대표 쪽별 AI 설계"),("art","표지·도판으로 보존한 쪽의 OCR 문구"),
                        ("running","본문에서 분리한 인쇄 쪽수와 쪽머리")):
         if items := report.get(key):
             listing = "".join(f"<tr><td>{int(n)}쪽</td><td style='white-space:pre-wrap'>{escape(items[n])}</td></tr>"
@@ -429,6 +441,8 @@ def layout_report(name, report):
     for n in sorted(pages, key=int):
         p = pages[n]
         ai = f"AI 대표 {p['ai_sample']}쪽" if p["ai_sample"] is not None else "PC"
+        if report.get("repairs",{}).get(n,"").startswith("AI 대조"):
+            ai = "AI 보완"
         rows.append(f"<tr><td>{int(n)}</td><td>{labels.get(p['kind'],'기타')}</td>"
                     f"<td>{p['first']}–{p['last']}</td><td>{ai}</td></tr>")
     holds = "".join(f"<tr><td>{int(n)}</td><td>{escape(held[n])}</td></tr>" for n in sorted(held,key=int))

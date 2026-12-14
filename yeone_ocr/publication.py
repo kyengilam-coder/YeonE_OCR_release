@@ -8,7 +8,7 @@ import re
 from lxml import etree
 
 from .ai_document_edit import Document, HP, _editable, _normalized
-from .automatic_output import _item, _text, _typeset
+from .automatic_output import _text
 from .pdf_reflow import _bold_ref
 from .publication_design import Design, request
 from .publication_styles import Styles, STARTS, CHAPTERS, LEADERS
@@ -181,12 +181,11 @@ def _passages(groups):
 
 def _row_plan(styles, selected, groups, breaks, first, after_art):
     rows = []
-    columns = None
-    role0 = groups[0][0]
+    column_starts = []
     for i,(raw, text) in enumerate(groups):
         role = raw.removeprefix("오른쪽 ")
         if role != raw:
-            columns = i
+            column_starts.append(i)
         name = styles.get(role)
         if role=="차례 항목" and re.fullmatch(r"[.…⋯· ]*[—一二三四五六七八九十百千〇零\d]{1,6}",text):
             text = "\t"+text.lstrip(".…⋯· ")
@@ -195,6 +194,8 @@ def _row_plan(styles, selected, groups, breaks, first, after_art):
         # A series heading and its book title belong together, as do the
         # volume and its first chapter. Separate only independent openers.
         new = (role in STARTS and (not i or groups[i-1][0] not in STARTS)) or (not i and after_art)
+        if role in _LIST_TITLES and i:
+            new = False
         row = dict(base=selected[0].id,alignment="keep",style=name,
                    page_break="start" if breaks and new and (i or not first) else "flow",
                    pieces=[dict(id=0,text=text)],_role=role)
@@ -205,13 +206,17 @@ def _row_plan(styles, selected, groups, breaks, first, after_art):
         if role=="해설" and (m := re.match(r"^[㐀-鿿豈-﫿](?: ?[㐀-鿿豈-﫿]){1,3}(?=：)",text)):
             row["_bold"] = (_bold_ref(styles.doc,name), [(0,m.end())])
         rows.append(row)
-    if columns is not None:
-        start = int(role0 in _LIST_TITLES)
-        if not start < columns < len(rows):
+    previous = -1
+    for middle in column_starts:
+        start = next((i+1 for i in range(middle-1,-1,-1) if rows[i]["_role"] in _LIST_TITLES),0)
+        end = next((i-1 for i in range(middle+1,len(rows)) if rows[i]["_role"] in _LIST_TITLES | {"차례 한 단"}),len(rows)-1)
+        if not previous < start < middle <= end:
             raise ValueError("두 단 경계를 확인할 수 없습니다.")
-        rows[start]["_columns"] = (columns-start,len(rows)-1-start)
+        previous = end
+        rows[start]["_columns"] = (middle-start,end-start)
         if breaks:
-            rows[start]["_sheet_end"] = True
+            if end==len(rows)-1:
+                rows[start]["_sheet_end"] = True
             if not first:
                 rows[0]["page_break"] = "start"
     return dict(edits=[dict(start=selected[0].id,end=selected[-1].id,rows=rows)])
@@ -229,12 +234,16 @@ def _join(plans, n, selected, rows):
     prev, plan = plans[-1]
     edit = plan["edits"][0]
     last = edit["rows"][-1]
-    if (prev != n-1 or edit["end"]+1 != selected[0].id or last.get("_role") not in _CONTINUE
-            or _END.search(last["pieces"][0]["text"])):
+    # A continued journal title or folio belongs to the previous reference,
+    # even after a period. Never fuse two consecutive numbered items.
+    citation = last.get("_role")=="참고문헌" and rows[1].get("_role") in ("참고문헌","부록 소제목")
+    if (prev != n-1 or edit["end"]+1 != selected[0].id
+            or not citation and (last.get("_role") not in _CONTINUE or _END.search(last["pieces"][0]["text"]))
+            or re.match(r"^\d{1,4}[.．、]\s*[^\d\s]",rows[0]["pieces"][0]["text"])):
         return False
     text = last["pieces"][0]["text"]
     next_text = rows.pop(0)["pieces"][0]["text"]
-    sep = " " if re.search(r"[,:，：A-Za-z가-힣]$",text) else ""
+    sep = " " if re.search(r"[,:，：A-Za-z가-힣]$",text) or citation and text.endswith((";",".")) else ""
     last["pieces"][0]["text"] = text + sep + next_text
     return True
 
@@ -254,7 +263,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     all_records = {r["pdf_page"]:r for r in originals}
     held, finished = report["held"],report["pages"]
     selected, pages, plans = {}, {}, []
-    breaks = not getattr(args,"no_page_breaks",False) and getattr(args,"display",None)!="simple"
+    breaks = not getattr(args,"no_page_breaks",False)
     rules = HwpxOutputRules.from_args(args)
     review = not getattr(args,"no_highlight",False) and rules.review_colors
     for n,record in all_records.items():
@@ -275,8 +284,20 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             continue
         pages[n] = ([p.text for p in selected[n]],record)
 
+    from .publication_progress import Progress, digest
+    from .reflow_range import numbers_for
+    progress = args._publication_progress = Progress(args,all_records,doc,trace,log)
     with pymupdf.open(args.pdf) as pdf:
-        design = _design(pdf,all_records,args,stop,client,report,log)
+        allowed = set()
+        if getattr(args,"hwpx_repair_ai",None):
+            spec = getattr(args,"hwpx_repair_pages","")
+            if not spec.strip():
+                raise ValueError("AI 자동 보완에 전송할 PDF 범위를 지정하세요.")
+            allowed = set(numbers_for(spec,len(pdf)))
+            if not allowed.issubset(all_records):
+                raise ValueError("AI 보완 대상의 판독 기록이 없습니다.")
+        design = progress.choose_design(lambda: _design(pdf,all_records,args,stop,client,report,log),report)
+        progress.design = digest(vars(design))
         styles = Styles(doc,args,design)
         log("출판용 편집 · 책 전체의 표제지·목차·장·절·항목 위계 대조")
         classified = _classify(pages,design,rules)
@@ -300,50 +321,58 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             if not info or len(info)%25==0:
                 log(f"출판용 편집 · 새 쪽·문단 스타일 적용 {n}쪽")
             sel,record = selected[n],all_records[n]
+            key = str(n)
+            from .publication_sections import decide, materialize, ERRORS
             try:
-                citation = None
-                if rules.entry_paragraphs and (n not in classified or classified[n][0] in ("entries","prose")):
-                    citation = _commentary(pdf[n-1],record,sel)
-                if citation:
-                    kind, groups = "commentary",citation
-                elif n in classified:
-                    kind, groups = classified[n]
+                decision = progress.read(n)
+                provider = getattr(args,"hwpx_repair_ai",None) if n in allowed else None
+                fresh = not decision or (provider and not decision.get("repair","").startswith("AI 대조"))
+                if fresh:
+                    decision = decide(pdf[n-1],sel,record,classified.get(n),rules,
+                                      any(trace[i][4] for i in ids),provider,client,stop,log,
+                                      records=all_records,bodies=pages,generated_headings=True)
+                    if key in progress.proof:
+                        from .publication_proof import apply_proof
+                        apply_proof(decision,progress.proof[key])
+                    decision["design"] = progress.design
                 else:
-                    item = _item(pdf[n-1],record,sel,rules.entry_paragraphs)
-                    kind, groups = item.kind,item.groups
-                    if kind=="prose":
-                        aliases = {"제목":"장제목","소제목":"분류","이어지는 본문":"계속","편자":"저자","난외주":"주석"}
-                        groups = [(aliases.get(r,r),t) for r,t in groups]
-                if any(trace[i][4] for i in ids) and kind not in ("contents","index","bibliography"):
-                    raise ValueError("기존 목록 유지")
-                if citation or n in classified or kind=="prose":
-                    visible, marginal = (citation,"") if citation else _literal(sel,groups)
-                    if kind in ("entries","volume"):
-                        visible = list(_passages(visible))
-                    front = kind in ("prose","chapter","title","credits","contents")
-                    split = breaks and (rules.front_pages or not front or prior_art)
-                    plan = _row_plan(styles,sel,visible,split,ids[0]==first_id,prior_art)
-                    check = []
-                    for role,text in visible:
+                    progress.hits += 1
+                kind = decision["kind"]
+                plan = materialize(decision,doc,sel,styles,args,ids[0]==first_id,prior_art,breaks,rules)
+                checks = list(decision.get("warnings",[]))
+                if decision.get("partial"):
+                    checks.append("그림 설명 분리 후 본문 확인 · "+decision["partial"])
+                if not decision.get("legacy"):
+                    for role,text in decision["groups"]:
                         if role in ("분류","항목") and re.fullmatch(r"\d+[.．、]",text):
-                            check.append(f"제목 글자 확인 · {text}")
+                            checks.append(f"제목 글자 확인 · {text}")
                         if role.endswith("차례 항목") and "\t" not in text:
-                            check.append(f"항목명·참조 쪽 확인 · {text[:60]}")
-                    if check:
-                        report["check"][str(n)] = "\n".join(check)
+                            checks.append(f"항목명·참조 쪽 확인 · {text[:60]}")
                     if review:
                         preserve_marks(doc,sel,plan)
                     elif not getattr(args,"no_join_pages",False) and _join(plans,n,sel,plan["edits"][0]["rows"]):
                         collapsed.add(n)
-                    if marginal:
-                        report["running"][str(n)] = marginal
-                else:
-                    plan = _typeset(doc,item,None,args)
+                if checks:
+                    report["check"][key] = "\n".join(checks)
+                if decision.get("marginal"):
+                    report["running"][key] = decision["marginal"]
+                if decision.get("repair"):
+                    report.setdefault("repairs",{})[key] = decision["repair"]
+                if decision.get("proofed"):
+                    report.setdefault("proofed",{})[key] = ", ".join(map(str,decision["proofed"]))
+                if fresh:
+                    progress.write(n,decision)
                 info[n] = kind
                 plans.append((n,plan))
-            except (ValueError,IndexError,TypeError,AttributeError,KeyError) as exc:
-                held[str(n)] = str(exc)[:155] if isinstance(exc,ValueError) else "원본 배치 확인 필요"
+            except ERRORS as exc:
+                if stop():
+                    raise InterruptedError from exc
+                held[key] = str(exc)[:155] if isinstance(exc,ValueError) else "원본 배치 확인 필요 · "+type(exc).__name__
             prior_art = False
+
+    report["resumed"] = progress.hits
+    if progress.hits:
+        log(f"편집 이어하기 · 저장된 분석 {progress.hits}쪽 재사용")
 
     if not plans:
         for n in art:
@@ -369,7 +398,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             if not role:
                 continue
             roles[role] += 1
-            if role not in CHAPTERS|{"책 제목","분류","항목","약재명"} and not page_number:
+            if role not in CHAPTERS|{"책 제목","분류","항목","약재명","부록 소제목"} and not page_number:
                 continue
             node = nodes[p.id-1]
             if node.tag!=HP+"p" or node.get("styleIDRef")!=doc.styles[row["style"]].get("id"):
@@ -377,7 +406,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             if page_number and role not in ("총서","책 제목","표제 저자","발행처","발행지","저자","판권 제목","판권","명단 제목","명단"):
                 _control(node,"pageNum",pos="BOTTOM_CENTER",formatType="DIGIT",sideChar="-")
                 page_number = False
-            if (role in CHAPTERS|{"책 제목","분류","항목","약재명"} and getattr(args,"hwpx_bookmarks","legacy")!="none"
+            if (role in CHAPTERS|{"책 제목","분류","항목","약재명","부록 소제목"} and getattr(args,"hwpx_bookmarks","legacy")!="none"
                     and len(p.text)<=60):
                 name = re.sub(r"[\s\t]+"," ",p.text).strip()
                 stem = name
@@ -390,6 +419,11 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     for n in art:
         id_ = indices[n][0]+1+sum(v for k,v in offsets.items() if indices[k][0]<indices[n][0])
         finished[str(n)] = dict(kind="art",first=id_,last=id_,ai_sample=None)
+    if stop():
+        raise InterruptedError
+    from .publication_figures import embed_figures
+    log("출판용 편집 · 원본 그림과 설명 대조")
+    embed_figures(doc,args.pdf,all_records,report,stop,cache=progress.cache)
     if stop():
         raise InterruptedError
     doc.finish(changes,parts,candidate)

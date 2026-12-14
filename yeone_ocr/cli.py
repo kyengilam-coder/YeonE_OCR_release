@@ -1953,9 +1953,21 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
                     verify_written_note_cues(candidate, note_evidence)
             stats["editing_layout"] = format_staged(staged, originals, trace, args, verify_candidate,
                                                     stop=CANCEL.is_set, log=log, art=art)
+            layout = stats["editing_layout"]
+            if getattr(args,"hwpx_publication",False):
+                if layout.get("fallback"):
+                    raise ValueError("출판 편집 검사 실패 · 기존 정상본과 진행 기록은 보존했습니다. 편집 이어하기로 다시 시도하세요.")
+                extra = sum(len(items) for items in layout.get("figures",{}).values())
+                for key in ("images","images_in_file"):
+                    stats[key] = stats.get(key,0)+extra
             stats["paragraphs"] += stats["editing_layout"].get("paragraph_delta", 0)
             stats["page_breaks"] = stats["editing_layout"].get("page_breaks", stats["page_breaks"])
+        if CANCEL.is_set() and trace is not None:
+            raise InterruptedError("문서 저장 중지 · 편집 기록은 유지합니다.")
         write_atomic_with(target, staged.replace)
+        if trace is not None and getattr(args,"hwpx_publication",False):
+            from .publication_progress import finish
+            finish(args,stats["editing_layout"])
         for key in ("list_review_html", "list_review_json"):
             if stats.get(key):
                 report = Path(stats[key])
@@ -2052,6 +2064,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             # prepare_records builds its own view. Keep the verified pre-merge
             # geometry for the last formatting pass, including custom work dirs.
             automatic_records = {item["pdf_page"]: item for item in records}
+            if getattr(args, "hwpx_publication",False):
+                args._publication_dir = work.dir / "publication-progress"
             if bookmark_policy == "legacy":
                 bookmark_policy = "headings"
         else:
@@ -2293,6 +2307,12 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             if st.get("editing_layout") is not None:
                 quality["editing_layout"] = st["editing_layout"]
         except Exception as exc:
+            if getattr(args,"_publication_progress",None):
+                args._publication_progress.close()
+                args._publication_progress = None
+            if CANCEL.is_set() and not interim and getattr(args,"hwpx_publication",False):
+                log("편집을 중지했습니다. 저장된 OCR과 편집 기록으로 이어갈 수 있습니다.")
+                return False
             template_name = f" (양식 {Path(template).name})" if template and not interim else ""
             log(f"오류: HWPX 저장·검증 실패: {out_h.name}{template_name} · {type(exc).__name__}: {exc}")
             return False
@@ -2405,6 +2425,10 @@ def _check_document(args) -> str | None:
     template = getattr(args, "template", None)
     if getattr(args, "hwpx_publication", False):
         args.hwpx_auto_layout = True
+    if getattr(args,"hwpx_resume",False) or getattr(args,"hwpx_repair_ai",None) or getattr(args,"hwpx_repair_pages",""):
+        from .publication_progress import validate_options
+        if error := validate_options(args):
+            return error
     if getattr(args, "hwpx_design_instruction", "") and (
             not getattr(args, "hwpx_layout_ai", None) or len(args.hwpx_design_instruction)>1200):
         return "배치 설계 지시는 대표 쪽과 AI를 지정하고 1,200자 이내로 입력하세요."
@@ -3284,6 +3308,10 @@ def build_parser():
         p.add_argument("--hwpx-body-pt", type=float, choices=[n/2 for n in range(18,31)], default=11.5, metavar="PT")
         p.add_argument("--hwpx-line-percent",type=int,choices=range(140,201),default=165,metavar="PERCENT")
         p.add_argument("--hwpx-design-instruction", default="", help="대표 쪽 AI 설계에 사용할 편집 지시")
+        p.add_argument("--hwpx-resume", action="store_true", help="같은 원본·판독·서식의 편집 기록 이어하기")
+        p.add_argument("--hwpx-repair-ai", choices=("chatgpt","claude"),
+                       help="해당 범위에서만 원본 이미지·판독 문구로 미흡한 문단을 AI 자동 보완")
+        p.add_argument("--hwpx-repair-pages", default="", help="AI 자동 보완 전송 허용 범위 (예 10,18-20)")
         p.add_argument("--hwpx-layout-ai", choices=("chatgpt", "claude"),
                        help="지정한 대표 쪽 이미지와 본문을 선택한 외부 AI에 보내 한 번만 서식 설계")
         p.add_argument("--hwpx-layout-pages", default="", help="외부 AI에 보낼 PDF 쪽 번호(편집 범위에서 최대 6쪽, 예 3,9,21)")
