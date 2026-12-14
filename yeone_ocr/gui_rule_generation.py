@@ -6,6 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from .gui_book_form import BookForm, section
 from .rule_library import rules_dir
 from .book_output import LAYOUT_LABELS, select_template
 from .hwpx_output_rules import (CONVERSION_LABELS, CONVERSION_RULES, DEFAULTS as HWPX_DEFAULTS,
@@ -26,11 +27,12 @@ class BookRuleDialog(tk.Toplevel):
         self.template = app.v_template
         self.reference = getattr(app, 'v_reference_hwpx', None) or tk.StringVar(master=self)
         self.layout = getattr(app, 'v_layout', None) or tk.StringVar(master=self, value=LAYOUT_LABELS['flow'])
-        self.plan = tk.StringVar(master=self, value=plan if plan in ('auto', 'chatgpt', 'gemini', 'claude') else 'auto')
+        from .gui import AI_PLAN_LABELS, App, work_area
+        self.plans = {**AI_PLAN_LABELS, '로컬만': '로컬만'}
+        self.plan = tk.StringVar(master=self, value=self.plans.get(plan, self.plans['auto']))
         self.status = tk.StringVar(master=self)
         self.include_json = tk.BooleanVar(master=self)
         self.build_after_analysis = False
-        from .gui import App
         self.companion = tk.BooleanVar(master=self, value=App._companion_pdf(app))
         review = vars(app).get('_book_source_review')
         self.source_review = tk.BooleanVar(master=self, value=True if review is None else review)
@@ -48,70 +50,148 @@ class BookRuleDialog(tk.Toplevel):
                                  for key in CONVERSION_RULES}
         self.title('이 책 설정')
         self.transient(app)
-        from .gui import work_area
         width, height = work_area(self)
-        self.geometry(f'{min(740, width - 36)}x{min(600, height - 76)}')
+        self.px = getattr(app, 'px', round)
+        p = self.px
+        self.geometry(f'{min(p(840), width - 36)}x{min(p(736), height - 76)}')
+        self.minsize(min(p(650), width - 36), min(p(420), height - 76))
         self.protocol('WM_DELETE_WINDOW', self.close)
 
-        frame = ttk.Frame(self, padding=12)
-        frame.pack(fill='both', expand=True)
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=1)
-        ttk.Label(frame, text=Path(pdf).name, wraplength=600).grid(row=0, column=0, sticky='w', pady=(0, 8))
-        tabs = ttk.Notebook(frame)
-        tabs.grid(row=1, column=0, sticky='nsew')
-        materials = ttk.Frame(tabs, padding=12)
-        output = ttk.Frame(tabs, padding=12)
-        hwpx_rules = ttk.Frame(tabs, padding=12)
-        analysis = ttk.Frame(tabs, padding=12)
-        tabs.add(analysis, text='원본 분석·만들기')
-        tabs.add(materials, text='책 자료')
-        tabs.add(output, text='양식·출력')
-        tabs.add(hwpx_rules, text='고급 편집')
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        navy = '#0D1930'
+        header = tk.Frame(self, background=navy, padx=p(20), pady=p(11))
+        header.grid(row=0, column=0, sticky='ew')
+        icon = tk.Canvas(header, background=navy, width=p(32), height=p(35), highlightthickness=0)
+        icon.pack(side='left', padx=(0, p(12)))
+        icon.create_rectangle(p(3), p(2), p(28), p(32), fill='#D9F4ED', outline='')
+        icon.create_rectangle(p(3), p(2), p(8), p(32), fill='#3FC5A7', outline='')
+        for y, end in ((11, 24), (16, 24), (21, 20)):
+            icon.create_line(p(12), p(y), p(end), p(y), fill='#007865', width=p(2))
+        fonts = vars(app).get('fonts', {})
+        tk.Label(header, text='이 책 설정', background=navy, foreground='#82DFC8',
+                 font=fonts.get('CAP_B', 'TkDefaultFont'), anchor='w', padx=0, pady=0).pack(fill='x')
+        tk.Label(header, text=Path(pdf).name, background=navy, foreground='white', anchor='w',
+                 font=fonts.get('SECTION', 'TkHeadingFont'), padx=0, pady=0).pack(fill='x')
+
+        self.nav = ttk.Frame(self, style='Panel.TFrame', padding=(p(12), 0))
+        self.nav.grid(row=1, column=0, sticky='ew')
+        self.current_tab = tk.IntVar(self, 0)
+        tabs = self.tabs = ttk.Notebook(self, style='Hidden.TNotebook', takefocus=False)
+        tabs.grid(row=2, column=0, sticky='nsew')
+        tabs.bind('<<NotebookTabChanged>>', lambda event: self.current_tab.set(tabs.index('current')))
+        self.basic = self._tab('판독·서식')
+        materials = self._tab('책 자료')
+        output = self._tab('양식·출력')
+        hwpx_rules = self._tab('고급 편집')
+        analysis = self._tab('원본 분석·만들기')
+        self.form = BookForm(self, self.basic)
         self._materials(materials)
         self._output(output)
         self._hwpx_rules(hwpx_rules)
-        self._analysis(analysis)
-        ttk.Button(analysis, text='출력 양식 고르기…', command=lambda: tabs.select(output)).pack(anchor='w', pady=(5, 0))
-        ttk.Label(frame, textvariable=self.status, wraplength=600).grid(row=2, column=0, sticky='w', pady=4)
-        footer = ttk.Frame(frame)
-        footer.grid(row=3, column=0, sticky='ew')
-        self.save = ttk.Button(footer, text='이 책 설정 저장', command=self.save_selection)
+        self._analysis(analysis, output)
+        message = ttk.Label(self, textvariable=self.status, wraplength=p(720), style='Status.TLabel')
+        message.grid(row=3, column=0, sticky='ew', padx=p(20), pady=p(6))
+        message.grid_remove()
+        status_trace = self.status.trace_add('write', lambda *_: message.grid() if self.status.get() else message.grid_remove())
+        footer = ttk.Frame(self, style='Panel.TFrame', padding=(p(18), p(12)))
+        footer.grid(row=4, column=0, sticky='ew')
+        self.save = ttk.Button(footer, text='이 책 설정 저장', command=self.save_selection, style='Accent.TButton')
         self.save.pack(side='right')
-        self.settings = ttk.Button(footer, text='설정 → 이 책', command=self.open_settings)
+        self.sample = ttk.Button(footer, text='HWPX 미리보기', command=self.build_preview, style='Emph.TButton')
+        self.sample.pack(side='right', padx=p(8))
+        self.settings = ttk.Button(footer, text='저장 후 전체 설정 열기', command=self.open_settings, style='Link.TButton')
         self.settings.pack(side='left')
 
         self.traces = [(variable, variable.trace_add('write', self.invalidate_result))
                        for variable in (self.template, self.reference, self.pages, self.plan)]
+        self.traces.append((self.status, status_trace))
+        self.form.watch(self.traces)
         pdf_variable = app._input_vars[0]['pdf']
         self.traces.append((pdf_variable, pdf_variable.trace_add('write', self.book_changed)))
         self.poll_id = self.after(100, self.poll)
 
+    def _tab(self, title):
+        """Leave the Save button visible even on short screens and at high DPI."""
+        outer = ttk.Frame(self.tabs)
+        index = len(self.tabs.tabs())
+        self.tabs.add(outer, text=title)
+        tab = ttk.Radiobutton(self.nav, text=title, value=index, variable=self.current_tab,
+                              command=lambda: self.tabs.select(index), style='SubTab.TRadiobutton',
+                              cursor='hand2')
+        tab.pack(side='left', padx=self.px(4))
+        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0, background='#F0F4F8')
+        bar = ttk.Scrollbar(outer, command=canvas.yview, orient='vertical')
+        canvas.configure(yscrollcommand=bar.set)
+        outer.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+        canvas.grid(row=0, column=0, sticky='nsew')
+        frame = ttk.Frame(canvas, padding=(self.px(16), self.px(12)))
+        frame.tab = outer
+        pane = canvas.create_window(0, 0, window=frame, anchor='nw')
+
+        def resize(_event):
+            height = max(frame.winfo_reqheight(), canvas.winfo_height())
+            width = canvas.winfo_width()
+            canvas.itemconfigure(pane, width=width, height=height)
+            canvas.configure(scrollregion=(0, 0, width, height))
+            if height > canvas.winfo_height():
+                bar.grid(row=0, column=1, sticky='ns')
+            else:
+                bar.grid_remove()
+                canvas.yview_moveto(0)
+
+        def wheel(event):
+            if not canvas.winfo_ismapped() or not bar.winfo_ismapped():
+                return
+            if isinstance(event.widget, (tk.Text, ttk.Combobox)):
+                return
+            if event.num == 4 or event.delta > 0:
+                canvas.yview_scroll(-1, 'units')
+            elif event.num == 5 or event.delta < 0:
+                canvas.yview_scroll(1, 'units')
+
+        for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+            self.bind(event, wheel, add='+')
+        frame.bind('<Configure>', resize)
+        canvas.bind('<Configure>', resize)
+        return frame
+
+    def _valid_form(self):
+        try:
+            self.form.validate()
+            return True
+        except ValueError as exc:
+            self.tabs.select(0)
+            messagebox.showerror(self.title(), str(exc), parent=self)
+            return False
+
     def _materials(self, frame):
-        ttk.Label(frame, text='원본 PDF').pack(anchor='w')
-        ttk.Label(frame, text=self.pdf, wraplength=580).pack(anchor='w', pady=(2, 4))
-        self.change_pdf = ttk.Button(frame, text='다른 PDF 선택…', command=self.choose_pdf)
-        self.change_pdf.pack(anchor='w')
-        ttk.Label(frame, text='참고 OCR HWPX · 이 책의 이전 판독문').pack(anchor='w', pady=(16, 4))
-        row = ttk.Frame(frame)
-        row.pack(fill='x')
-        self.reference_entry = ttk.Entry(row, textvariable=self.reference)
+        source = section(frame, '원본 PDF')
+        ttk.Label(source, text=self.pdf, style='Field.TLabel', wraplength=self.px(700)).pack(anchor='w')
+        self.change_pdf = ttk.Button(source, text='다른 PDF 선택…', command=self.choose_pdf)
+        self.change_pdf.pack(anchor='w', pady=(10, 0))
+
+        reference = section(frame, '참고 OCR HWPX', '이 책의 이전 판독문이 있을 때 선택하세요.')
+        self.reference_entry = ttk.Entry(reference, textvariable=self.reference)
         self.reference_entry.pack(side='left', fill='x', expand=True)
-        self.reference_pick = ttk.Button(row, text='고르기…', command=self.pick_reference)
-        self.reference_pick.pack(side='right', padx=(6, 0))
-        ttk.Label(frame, text='선택한 OCR 작업 폴더').pack(anchor='w', pady=(16, 2))
-        ttk.Label(frame, text=str(self.work_dir), wraplength=580).pack(anchor='w')
-        self.recheck = ttk.Button(frame, text='기존 OCR 재검수·재판독…', command=self.open_recheck)
-        self.recheck.pack(anchor='w', pady=6)
+        self.reference_pick = ttk.Button(reference, text='고르기…', command=self.pick_reference)
+        self.reference_pick.pack(side='right', padx=(8, 0))
+
+        work = section(frame, '선택한 OCR 작업 폴더')
+        ttk.Label(work, text=str(self.work_dir), style='Field.TLabel', wraplength=self.px(700)).pack(anchor='w')
+        self.recheck = ttk.Button(work, text='기존 OCR 재검수·재판독…', command=self.open_recheck)
+        self.recheck.pack(anchor='w', pady=(10, 0))
 
     def _output(self, frame):
-        ttk.Label(frame, text='HWPX 용도').pack(anchor='w')
-        self.layout_box = ttk.Combobox(frame, textvariable=self.layout, values=list(LAYOUT_LABELS.values()),
+        form = section(frame, '문서 양식')
+        ttk.Label(form, text='HWPX 용도', style='Field.TLabel').pack(anchor='w')
+        self.layout_box = ttk.Combobox(form, textvariable=self.form.layout, values=list(LAYOUT_LABELS.values()),
                                       state='readonly')
-        self.layout_box.pack(fill='x', pady=(2, 8))
-        ttk.Label(frame, text='출력 양식 HWPX · 선택하면 편집용 문서에 적용').pack(anchor='w')
-        row = ttk.Frame(frame)
-        row.pack(fill='x')
+        self.layout_box.pack(fill='x', pady=(3, 10))
+        ttk.Label(form, text='출력 양식 HWPX  ·  편집용 문서에 적용', style='Field.TLabel').pack(anchor='w')
+        row = ttk.Frame(form, style='Panel.TFrame')
+        row.pack(fill='x', pady=(3, 0))
         # Only a deliberate edit selects flow; restoring saved settings does not.
         def editing(reason, value):
             if reason == 'key' and value.strip():
@@ -122,61 +202,62 @@ class BookRuleDialog(tk.Toplevel):
         self.template_entry.pack(side='left', fill='x', expand=True)
         self.pick = ttk.Button(row, text='고르기…', command=self.pick_template)
         self.pick.pack(side='right', padx=(6, 0))
-        ttk.Label(frame, text='양식을 비우면 원본 용지와 문단 구조로 기본 HWPX를 구성합니다.',
-                  wraplength=560).pack(anchor='w', pady=(6, 0))
-        self.companion_check = ttk.Checkbutton(frame, text='이 책은 HWPX와 문자 PDF를 함께 만들기',
+        ttk.Label(form, text='양식을 비우면 원본의 용지와 문단 구조를 사용합니다.',
+                  style='Hint.TLabel').pack(anchor='w', pady=(6, 0))
+        output = section(frame, '함께 내보낼 항목')
+        self.companion_check = ttk.Checkbutton(output, text='HWPX와 문자 PDF를 함께 만들기',
                                                variable=self.companion)
-        self.companion_check.pack(anchor='w', pady=(8, 0))
-        row = ttk.Frame(frame)
+        self.companion_check.pack(anchor='w')
+        row = ttk.Frame(output, style='Panel.TFrame')
         row.pack(fill='x', pady=(8, 0))
-        ttk.Label(row, text='HWPX 책갈피').pack(side='left')
+        ttk.Label(row, text='HWPX 책갈피', style='Field.TLabel').pack(side='left')
         self.bookmark_box = ttk.Combobox(row, textvariable=self.bookmarks, values=list(BOOKMARK_LABELS.values()),
                                         state='readonly', width=18)
         self.bookmark_box.pack(side='left', padx=8)
-        conversion = ttk.LabelFrame(frame, text='HWPX 글자 변환', padding=6)
-        conversion.pack(anchor='w', fill='x', pady=(10, 0))
+        conversion = section(frame, 'HWPX 글자 변환')
+        conversion.columnconfigure((0, 1), weight=1, uniform='conversion')
         self.conversion_controls = []
         for index, (key, (label, _, _)) in enumerate(CONVERSION_RULES.items()):
             row, column = divmod(index, 2)
-            ttk.Label(conversion, text=label).grid(row=row, column=column * 2, sticky='w', padx=(3, 5), pady=3)
-            control = ttk.Combobox(conversion, textvariable=self.conversion_rules[key],
-                                   values=tuple(CONVERSION_LABELS.values()), state='readonly', width=15)
-            control.grid(row=row, column=column * 2 + 1, sticky='w', padx=(0, 9), pady=3)
+            cell = ttk.Frame(conversion, style='Panel.TFrame')
+            cell.grid(row=row, column=column, sticky='ew', padx=(12 if column else 0, 0), pady=(0, 8))
+            ttk.Label(cell, text=label, style='Field.TLabel').pack(anchor='w')
+            control = ttk.Combobox(cell, textvariable=self.conversion_rules[key],
+                                   values=tuple(CONVERSION_LABELS.values()), state='readonly', width=1)
+            control.pack(fill='x', pady=(3, 0))
             self.conversion_controls.append(control)
-        self.norm = ttk.Button(frame, text='공통 자동 교정 규칙 열기…', command=self.open_normalization)
-        self.norm.pack(anchor='w', pady=(8, 0))
+        self.norm = ttk.Button(conversion, text='공통 자동 교정 규칙 열기…', command=self.open_normalization,
+                               style='Link.TButton')
+        self.norm.grid(row=(len(CONVERSION_RULES)+1)//2, column=0, columnspan=2, sticky='w')
 
     def _hwpx_rules(self, frame):
-        ttk.Label(frame, text='자동 분석 결과의 HWPX 적용 범위를 조정합니다. '
-                              '항목 나누기는 이 PDF에서 확인한 표지를 사용합니다.',
-                  wraplength=560).pack(anchor='w', pady=(0, 10))
+        rules = section(frame, '문단과 검수 표시', '항목은 이 PDF에서 확인한 표지에 따라 나눕니다.')
         self.hwpx_controls = []
         for key, (label, _) in HWPX_OUTPUT_RULES.items():
-            check = ttk.Checkbutton(frame, text=label, variable=self.hwpx_rules[key])
-            check.pack(anchor='w', pady=(0, 5))
+            check = ttk.Checkbutton(rules, text=label, variable=self.hwpx_rules[key])
+            check.pack(anchor='w', pady=(0, 3))
             self.hwpx_controls.append(check)
-        self.recommend_hwpx = ttk.Button(frame, text='추천값 선택', command=self._select_hwpx_recommendation)
-        self.recommend_hwpx.pack(anchor='w', pady=(6, 10))
-        ttk.Label(frame, text='책·권·장에는 장 제목, 서문·절·목차에는 절 제목을 우선 적용합니다. '
-                              '목차·색인의 행·열 배치는 원본과 구조 분석 결과를 참고합니다.',
-                  wraplength=560).pack(anchor='w')
+        self.recommend_hwpx = ttk.Button(rules, text='추천값 선택', command=self._select_hwpx_recommendation)
+        self.recommend_hwpx.pack(anchor='w', pady=(6, 0))
+
+        structure = section(frame, '짜임 규칙과 스타일')
         if getattr(self.app, 'v_preset', None) is not None:
-            ttk.Label(frame, textvariable=self.app.v_preset).pack(anchor='w', pady=(8, 0))
-        row = ttk.Frame(frame)
-        row.pack(anchor='w', pady=6)
+            ttk.Label(structure, textvariable=self.app.v_preset, style='Field.TLabel').pack(anchor='w', pady=(0, 6))
+        ttk.Label(structure, text='책·권·장은 장 제목으로, 서문·절·목차는 절 제목으로 정리합니다. '
+                                  '목차와 색인의 행과 열은 원본과 구조 분석 결과를 참고합니다.',
+                  wraplength=self.px(630), style='Hint.TLabel').pack(anchor='w')
+        row = ttk.Frame(structure, style='Panel.TFrame')
+        row.pack(anchor='w', pady=(10, 0))
         self.rules = ttk.Button(row, text='책별 짜임 규칙 관리 ▾', command=self.choose_rule)
         self.rules.pack(side='left')
         self.styles = ttk.Button(row, text='양식 스타일 연결…', command=self.edit_styles)
-        self.styles.pack(side='left', padx=(6, 0))
-        row = ttk.Frame(frame)
-        row.pack(anchor='w', pady=(8, 2))
-        self.sample = ttk.Button(row, text='이 책의 HWPX 미리보기', command=self.build_preview)
-        self.sample.pack(side='left')
-        self.refine = ttk.Button(row, text='AI와 출력 다듬기…', command=self.open_refinement)
-        self.refine.pack(side='left', padx=(6, 0))
-        ttk.Label(frame, text='저장된 판독이나 PDF 글자층의 대표 쪽에 현재 규칙과 양식을 적용해 엽니다. '
-                              '[AI와 출력 다듬기]는 지시를 주고받으며 규칙·출력 설정을 고치고, 적용할 때만 이 책에 저장합니다.',
-                  wraplength=560).pack(anchor='w')
+        self.styles.pack(side='left', padx=(8, 0))
+        refine = section(frame, 'AI와 출력 다듬기')
+        ttk.Label(refine, text='대표 쪽을 미리 보면서 AI와 대화로 규칙과 출력 설정을 다듬습니다. '
+                               '적용한 내용만 이 책에 저장합니다.',
+                  wraplength=self.px(630), style='Hint.TLabel').pack(anchor='w')
+        self.refine = ttk.Button(refine, text='AI와 출력 다듬기…', command=self.open_refinement)
+        self.refine.pack(anchor='w', pady=(10, 0))
 
     def open_refinement(self):
         if self.busy or self.app.running:
@@ -197,6 +278,10 @@ class BookRuleDialog(tk.Toplevel):
         return {key: choices[variable.get()] for key, variable in self.conversion_rules.items()}
 
     def _preview_options(self):
+        if 'v_hwpx_auto_layout' in vars(self.app):
+            draft = {**self.form.values(), **self._hwpx_values(), **self._conversion_values(),
+                     'hwpx_bookmarks': self._bookmark_policy()}
+            return self.app._build_opts(draft=draft)
         rule_flags = {flag for _, flag in HWPX_OUTPUT_RULES.values()}
         rule_flags.update(flag for _, _, flag in CONVERSION_RULES.values())
         opts = [opt for opt in self.app._build_opts() if opt not in rule_flags and opt not in ('--source-review', '--no-highlight')]
@@ -209,49 +294,54 @@ class BookRuleDialog(tk.Toplevel):
     def _bookmark_policy(self):
         return next((key for key, label in BOOKMARK_LABELS.items() if label == self.bookmarks.get()), 'headings')
 
-    def _analysis(self, frame):
-        ttk.Label(frame, text='PDF 전체의 배치를 훑고 대표 쪽을 AI로 검토합니다. '
-                              '제목, 문단 경계, 목록, 주석을 파악하고 선택한 양식에서 맞는 스타일을 찾습니다.',
-                  wraplength=570).pack(anchor='w')
-        row = ttk.Frame(frame)
-        row.pack(fill='x', pady=(8, 4))
-        self.build_both = ttk.Button(row, text='분석하고 HWPX·문자 PDF 만들기', command=self.analyze_and_build)
-        self.build_both.pack(side='left')
-        self.analysis_sample = ttk.Button(row, text='HWPX 미리보기', command=self.build_preview)
-        self.analysis_sample.pack(side='left', padx=6)
-        self.review_check = ttk.Checkbutton(frame, text='원본 대조 · OCR 오독 교정 · 각주 뒤 쪽 경계 검수',
-                                            variable=self.source_review)
-        self.review_check.pack(anchor='w', pady=(4, 0))
-        ttk.Label(frame, text='설치된 OCR로 원본과 대조합니다. 확정하기 어려운 글자와 쪽 경계는 보고서에 남깁니다.',
-                  wraplength=560).pack(anchor='w')
-        ttk.Label(frame, text='대표 쪽 직접 지정 · 비우면 자동 선택 (최대 12쪽, 예 1-3, 20)').pack(anchor='w', pady=(8, 2))
-        self.page_entry = ttk.Entry(frame, textvariable=self.pages)
+    def _analysis(self, frame, output):
+        analysis = section(frame, '원본 구조 분석')
+        ttk.Label(analysis, text='PDF 전체의 제목과 문단, 목록, 주석을 분석하고 양식에 맞는 스타일을 찾습니다.',
+                  style='Hint.TLabel', wraplength=self.px(640)).pack(anchor='w')
+        ttk.Label(analysis, text='대표 쪽  ·  비우면 자동 선택  ·  최대 12쪽  ·  예시 1-3, 20',
+                  style='Field.TLabel').pack(anchor='w', pady=(12, 3))
+        self.page_entry = ttk.Entry(analysis, textvariable=self.pages)
         self.page_entry.pack(fill='x')
-        row = ttk.Frame(frame)
-        row.pack(fill='x', pady=6)
-        ttk.Label(row, text='대표 쪽 분석 · 선택한 AI에 이미지 전송').pack(side='left')
-        self.plan_box = ttk.Combobox(row, textvariable=self.plan, state='readonly', width=12,
-                                    values=('auto', 'chatgpt', 'gemini', 'claude', '로컬만'))
-        self.plan_box.pack(side='left', padx=6)
+
+        row = ttk.Frame(analysis, style='Panel.TFrame')
+        row.pack(fill='x', pady=(10, 4))
+        ttk.Label(row, text='분석 방법', style='Field.TLabel').pack(side='left')
+        self.plan_box = ttk.Combobox(row, textvariable=self.plan, state='readonly', width=1,
+                                    values=tuple(self.plans.values()))
+        self.plan_box.pack(side='left', fill='x', expand=True, padx=8)
         self.manual = ttk.Button(row, text='수동 검토 자료…', command=lambda: self.app.make_book_rule_manual())
         self.manual.pack(side='right')
-        row = ttk.Frame(frame)
-        row.pack(fill='x')
-        self.generate = ttk.Button(row, text='먼저 분석 결과 보기', command=self.start)
+        ttk.Label(analysis, text='AI 분석은 대표 쪽 이미지를 전송합니다. 전송하지 않으려면 ‘로컬만’을 선택하세요.',
+                  wraplength=self.px(640), style='Hint.TLabel').pack(anchor='w')
+        row = ttk.Frame(analysis, style='Panel.TFrame')
+        row.pack(fill='x', pady=(12, 0))
+        self.generate = ttk.Button(row, text='먼저 분석 결과 보기', command=self.start, style='Emph.TButton')
         self.generate.pack(side='left')
         self.cancel = ttk.Button(row, text='중지', state='disabled', command=self.cancel_generation)
-        self.cancel.pack(side='left', padx=4)
-        self.apply = ttk.Button(row, text='이 책에 분석 결과 적용', state='disabled', command=self.apply_result)
-        self.apply.pack(side='left')
-        ttk.Checkbutton(frame, text='규칙 JSON 보기', variable=self.include_json,
-                        command=self.show_result).pack(anchor='w', pady=4)
-        area = ttk.Frame(frame)
+        self.cancel.pack(side='left', padx=8)
+        ttk.Button(row, text='출력 양식 고르기…', command=lambda: self.tabs.select(output.tab),
+                   style='Link.TButton').pack(side='right')
+
+        results = section(frame, '분석 결과')
+        area = ttk.Frame(results, style='Panel.TFrame')
         area.pack(fill='both', expand=True)
-        self.preview = tk.Text(area, wrap='word', height=6, state='disabled')
+        self.preview = tk.Text(area, wrap='word', height=7, width=1, state='disabled',
+                               background='#F0F4F8', foreground='#0D1930', relief='flat',
+                               font='TkTextFont', padx=10, pady=8, spacing3=3)
         self.preview.pack(side='left', fill='both', expand=True)
         scrollbar = ttk.Scrollbar(area, command=self.preview.yview)
         scrollbar.pack(side='right', fill='y')
         self.preview.configure(yscrollcommand=scrollbar.set)
+        ttk.Checkbutton(results, text='규칙 JSON 보기', variable=self.include_json,
+                        command=self.show_result).pack(anchor='w', pady=(6, 10))
+        row = ttk.Frame(results, style='Panel.TFrame')
+        row.pack(fill='x')
+        self.apply = ttk.Button(row, text='이 책에 분석 결과 적용', state='disabled', command=self.apply_result)
+        self.apply.pack(side='left')
+        self.build_both = ttk.Button(row, text='분석하고 HWPX·문자 PDF 만들기', command=self.analyze_and_build,
+                                     style='Accent.TButton')
+        self.build_both.pack(side='right')
+        self.show_result()
 
     def book_changed(self, *_):
         if self.app._input_vars[0]['pdf'].get().strip() != self.pdf:
@@ -294,8 +384,11 @@ class BookRuleDialog(tk.Toplevel):
             self.reference.set(path)
 
     def save_selection(self):
-        if self.busy or self.app.running or self.app._input_vars[0]['pdf'].get().strip() != self.pdf:
+        if (self.busy or self.app.running or vars(self.app).get('_active_input', 0) != 0
+                or self.app._input_vars[0]['pdf'].get().strip() != self.pdf):
             messagebox.showinfo(self.title(), '원래 PDF를 선택하고 진행 중인 작업이 끝난 뒤 저장하십시오.', parent=self)
+            return False
+        if not self._valid_form():
             return False
         try:
             template, reference = self.template.get().strip(), self.reference.get().strip()
@@ -313,6 +406,10 @@ class BookRuleDialog(tk.Toplevel):
         reference_variable = getattr(self.app, 'v_reference_hwpx', None)
         if reference_variable is not None and reference_variable.get() != reference:
             reference_variable.set(reference)
+        previous_form = None
+        if 'v_hwpx_auto_layout' in vars(self.app):
+            previous_form = self.app._book_values()
+            self.app._apply_book(self.form.values())
         previous_rules = getattr(self.app, '_hwpx_output_rules', {})
         previous_conversion = vars(self.app).get('_book_conversion_rules', {})
         previous_pdf = vars(self.app).get('_book_textlayer_pdf')
@@ -329,9 +426,13 @@ class BookRuleDialog(tk.Toplevel):
             self.app._book_textlayer_pdf = previous_pdf
             self.app._book_source_review = previous_review
             self.app._book_hwpx_bookmarks = previous_bookmarks
+            if previous_form is not None:
+                self.app._apply_book(previous_form)
             self.status.set('책 설정을 저장하지 못했습니다. 진행 기록의 저장 경로·오류를 확인하십시오.')
             return False
-        self.status.set('이 책의 자료와 출력 설정을 저장했습니다.')
+        if previous_form is not None:
+            self.app._sync_run_card()
+        self.status.set('이 책의 판독과 편집 설정을 저장했습니다. 창을 닫고 OCR이나 HWPX 출력을 시작하세요.')
         return True
 
     def reload_selection(self):
@@ -355,10 +456,11 @@ class BookRuleDialog(tk.Toplevel):
 
     def set_busy(self, busy):
         self.busy = busy
-        for button in (self.generate, self.build_both, self.analysis_sample, self.pick, self.manual, self.page_entry, self.template_entry,
+        self.form.set_busy(busy)
+        for button in (self.generate, self.build_both, self.pick, self.manual, self.page_entry, self.template_entry,
                        self.reference_entry, self.reference_pick, self.save, self.rules, self.styles,
                        self.change_pdf, self.settings, self.recheck, self.sample, self.refine, self.norm,
-                       self.recommend_hwpx, self.companion_check, self.review_check, *self.hwpx_controls):
+                       self.recommend_hwpx, self.companion_check, *self.hwpx_controls):
             button.configure(state='disabled' if busy else 'normal')
         self.plan_box.configure(state='disabled' if busy else 'readonly')
         for control in self.conversion_controls:
@@ -369,10 +471,11 @@ class BookRuleDialog(tk.Toplevel):
         self.apply.configure(state='normal' if not busy and self.result else 'disabled')
 
     def build_preview(self):
-        if self.busy or self.app.running:
+        if self.busy or self.app.running or not self._valid_form():
             return
         from .book_output import preview_document
         options = self._preview_options()
+        page_spec = self.form.pages.get().strip()
         draft = self.result
         self.stop.clear()
         self.set_busy(True)
@@ -381,11 +484,11 @@ class BookRuleDialog(tk.Toplevel):
         def worker():
             try:
                 path, origin, numbers = preview_document(self.pdf, self.work_dir, options, self.preferred_pages,
-                                                         analysis=draft)
+                                                         analysis=draft, page_spec=page_spec)
                 if self.stop.is_set():
                     path.unlink(missing_ok=True)
                 else:
-                    self.events.put(('sample', (path, origin, numbers, options)))
+                    self.events.put(('sample', (path, origin, numbers, options, page_spec)))
             except Exception as exc:
                 self.events.put(('error', str(exc)))
         threading.Thread(target=worker, name='book-output-preview', daemon=True).start()
@@ -404,17 +507,20 @@ class BookRuleDialog(tk.Toplevel):
         if self.app.running or self.app._input_vars[0]['pdf'].get().strip() != self.pdf:
             messagebox.showinfo(self.title(), '원래 PDF를 선택하고 진행 중인 작업이 끝난 뒤 규칙을 생성하십시오.', parent=self)
             return
+        if not self._valid_form():
+            return
         from .rule_generation import generate_rule
         self.build_after_analysis = build
         self.result = None
         self.show_result()
         self.stop.clear()
         self.set_busy(True)
-        pages, template, plan = self.pages.get(), self.template.get().strip(), self.plan.get()
+        pages, template = self.pages.get(), self.template.get().strip()
+        plan = next((key for key, label in self.plans.items() if self.plan.get() in (key, label)), '로컬만')
         reference = self.reference.get().strip()
         self.analysis_selection = (template, reference, pages)
         gemini_model = self.app.cfg.get('gemini_subscription_model') or None
-        self.status.set('AI 자동 생성을 준비하고 있습니다…')
+        self.status.set('원본 구조 분석을 준비하고 있습니다…')
         def worker():
             try:
                 result = generate_rule(self.pdf, template, pages, self.work_dir, plan=plan,
@@ -440,8 +546,8 @@ class BookRuleDialog(tk.Toplevel):
                 elif kind == 'sample':
                     from .gui import open_path
                     self.set_busy(False)
-                    path, origin, numbers, options = value
-                    if self._preview_options() != options:
+                    path, origin, numbers, options, page_spec = value
+                    if self._preview_options() != options or self.form.pages.get().strip() != page_spec:
                         path.unlink(missing_ok=True)
                         self.status.set('출력 설정이 바뀌었습니다. 미리보기를 다시 여십시오.')
                         continue
@@ -515,6 +621,9 @@ class BookRuleDialog(tk.Toplevel):
             if self.include_json.get():
                 text.extend(['규칙 JSON', json.dumps(value['rule'], ensure_ascii=False, indent=2)])
             self.preview.insert('1.0', '\n\n'.join(text))
+        else:
+            self.preview.tag_configure('hint', foreground='#52647C')
+            self.preview.insert('1.0', '‘먼저 분석 결과 보기’를 누르면 이곳에서 제목과 문단의 편집 방식을 확인할 수 있습니다.', 'hint')
         self.preview.configure(state='disabled')
 
     def cancel_generation(self):
@@ -528,6 +637,8 @@ class BookRuleDialog(tk.Toplevel):
         if self.app.running or self.app._input_vars[0]['pdf'].get().strip() != self.pdf:
             messagebox.showinfo(self.title(), '선택한 PDF가 바뀌었거나 OCR이 실행 중입니다. 원래 PDF를 선택하고 작업이 끝난 뒤 적용하십시오.', parent=self)
             return
+        if not self._valid_form():
+            return False
         result = self.result
         template = result['rule']['template']
         if template and not Path(template).is_file():
@@ -536,6 +647,8 @@ class BookRuleDialog(tk.Toplevel):
         from .rule_generation import save_generated
         try:
             path = save_generated(result, rules_dir())
+            if 'v_hwpx_auto_layout' in vars(self.app):
+                self.app._apply_book(self.form.values())
             if build:
                 from .gui import MODE_LABELS
                 if self.app.use_book_rule(str(path), save=False) is False:

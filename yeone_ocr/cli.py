@@ -397,9 +397,11 @@ def resolve_mode(args, doc, work: "Work | None" = None) -> str:
     args.mode = mode
     args._resolved_mode = mode
     if work and (old_mode != mode or st.get("mode_detection") != metadata):
-        st["mode"] = mode
-        st["mode_detection"] = metadata
-        work.save_state(st)
+        with work.state_writer():
+            st = work.load_state()
+            st["mode"] = mode
+            st["mode_detection"] = metadata
+            work.save_state(st)
     apply_mode(args)
     return mode
 
@@ -576,9 +578,10 @@ def cmd_remerge(args, work: Work | None = None, doc=None):
         if m["uncertain"] or any(i["level"] == "error" for i in rec["verify"]):
             work.set_status(n, "판독 확인 필요")
         else:
-            st = work.load_state(); p = st["pages"].get(str(n))
-            if p and "판독 확인 필요" in p["statuses"]:
-                p["statuses"].remove("판독 확인 필요"); work.save_state(st)
+            with work.state_writer():
+                st = work.load_state(); p = st["pages"].get(str(n))
+                if p and "판독 확인 필요" in p["statuses"]:
+                    p["statuses"].remove("판독 확인 필요"); work.save_state(st)
         log(f"  {n}쪽: 확인 필요 {before} → {len(m['uncertain'])}건 · 열 비교 {ms.get('columns_compared')}열 중 {ms.get('columns_differ')}열 불일치"
             + (f" · 1차에만 {ms.get('columns_only_pass1')}열, 2차에만 {ms.get('columns_only_pass2')}열" if ms.get('columns_only_pass1') or ms.get('columns_only_pass2') else "")
             + (f" · 3차 확정 위치 못 찾음 {ms['unmapped']}(표시 그대로)" if ms.get("unmapped") else ""))
@@ -1300,11 +1303,12 @@ def read_one(work: Work, doc, reader, reader2, n: int, args) -> dict:
     if pp.exists():                                   # 새 기록이 부분 기록을 대신한다(2차 일부 실패면 1차는 기록의 pass1_raw 에)
         try: pp.unlink()
         except OSError: pass
-    work.set_status(n, "영역 분류 완료"); work.set_status(n, "1차 OCR 완료")
+    flags = ["영역 분류 완료", "1차 OCR 완료"]
     if rereads and not failed2:
-        work.set_status(n, "2차 독립 판독 비교 완료")
+        flags.append("2차 독립 판독 비교 완료")
     if merged.uncertain or any(i["level"] == "error" for i in issues):
-        work.set_status(n, "판독 확인 필요", remove=["2차 독립 판독 비교 완료"] if failed2 else None)     # 2차가 덜 된 쪽에 '완료' 를 남기지 않는다(지침 33)
+        flags.append("판독 확인 필요")
+    work.set_statuses(n, flags, remove=["2차 독립 판독 비교 완료"] if failed2 else None)
     return rec
 
 
@@ -1397,7 +1401,7 @@ def cmd_read(args, work: Work | None = None, doc=None, checkpoint_fn=None):
     def n429() -> int:
         return sum(getattr(r, "n_429", 0) for r in readers)
     seen_429 = n429(); clean_since = 0; pause_until = 0.0; exhausted = False
-    with ThreadPoolExecutor(max_workers=ceiling) as ex:
+    with work.status_batch(), ThreadPoolExecutor(max_workers=ceiling) as ex:
         def submit_next() -> bool:
             nonlocal exhausted
             if fatal is not None or CANCEL.is_set() or exhausted:
@@ -1956,7 +1960,7 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
             layout = stats["editing_layout"]
             if getattr(args,"hwpx_publication",False):
                 if layout.get("fallback"):
-                    raise ValueError("출판 편집 검사 실패 · 기존 정상본과 진행 기록은 보존했습니다. 편집 이어하기로 다시 시도하세요.")
+                    raise ValueError("편집 정교화 결과가 검사를 통과하지 못했습니다. 기존 정상본과 진행 기록은 보존했습니다. 편집 이어하기로 다시 시도하세요.")
                 extra = sum(len(items) for items in layout.get("figures",{}).values())
                 for key in ("images","images_in_file"):
                     stats[key] = stats.get(key,0)+extra
@@ -3092,7 +3096,9 @@ def cmd_run(args, work: Work | None = None, doc=None):
         else:
             off = detect_print_offset(doc)
             if off is not None:
-                args.print_offset = off; st["print_offset"] = off; work.save_state(st)
+                args.print_offset = off
+                with work.state_writer():
+                    st = work.load_state(); st["print_offset"] = off; work.save_state(st)
                 log(f"인쇄 쪽수 = PDF 쪽수 + {off} (글자층의 쪽번호 표기로 자동 판정)")
             else:
                 log("인쇄 쪽수 차이는 글자층으로 알 수 없어, 판독한 쪽번호가 모이면 판정합니다.")
@@ -3120,7 +3126,9 @@ def cmd_run(args, work: Work | None = None, doc=None):
     if auto_offset and getattr(args, "print_offset", None) is None:
         recs = work.records(pages); off = offset_from_records(recs)
         if off is not None:
-            args.print_offset = off; st = work.load_state(); st["print_offset"] = off; work.save_state(st)
+            args.print_offset = off
+            with work.state_writer():
+                st = work.load_state(); st["print_offset"] = off; work.save_state(st)
             flagged = flag_print_mismatch(work, recs, off)
             log(f"인쇄 쪽수 = PDF 쪽수 + {off} (판독한 쪽번호로 판정)" + (f" · 어긋난 쪽 {flagged}개를 확인 항목으로" if flagged else ""))
     if args.reader != "mock" and not getattr(args, "no_adjudicate", False):
@@ -3304,7 +3312,7 @@ def build_parser():
         p.add_argument("--hwpx-auto-layout", action="store_true",
                        help="편집용 기본 HWPX를 저장하기 전에 PDF와 OCR 위치를 대조하여 문단·열·목차를 정리")
         p.add_argument("--hwpx-publication",action="store_true",
-                       help="출판용 편집 · 책 전체의 표제 위계, 글꼴, 주석, 쪽 나누기를 한글 스타일로 적용")
+                       help="편집 정교화 · 책 전체의 표제 위계, 글꼴, 주석, 쪽 나누기를 한글 스타일로 적용")
         p.add_argument("--hwpx-body-pt", type=float, choices=[n/2 for n in range(18,31)], default=11.5, metavar="PT")
         p.add_argument("--hwpx-line-percent",type=int,choices=range(140,201),default=165,metavar="PERCENT")
         p.add_argument("--hwpx-design-instruction", default="", help="대표 쪽 AI 설계에 사용할 편집 지시")

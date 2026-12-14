@@ -11,9 +11,9 @@ def preview_page_count(path: str) -> int:
         with pymupdf.open(path) as document:
             return document.page_count
     from PIL import Image
+    from .pdfio import image_frame_count
     with Image.open(path) as source:
-        # MPO may contain HDR gain maps or previews; OCR uses only its main picture.
-        return 1 if source.format == "MPO" else (getattr(source, "n_frames", 1) or 1)
+        return image_frame_count(source)
 
 
 def preview_image(path: str, size: tuple[int, int], page_index: int = 0):

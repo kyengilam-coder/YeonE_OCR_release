@@ -394,7 +394,7 @@ def format_staged(staged, originals, trace, args, verify, *, stop, log, client=N
         report.pop("page_breaks", None)
         report["held"] = {str(r["pdf_page"]):"기본 편집본 유지" for r in originals}
         report["fallback"] = type(exc).__name__
-        detail = "출판용 편집 검사를 통과하지 못해 저장을 중단합니다." if getattr(args,"_publication_dir",None) else "자동 정리 검증을 통과하지 못해 기본 편집본을 유지합니다."
+        detail = "편집 정교화 결과가 검사를 통과하지 못해 저장을 중단합니다." if getattr(args,"_publication_dir",None) else "자동 정리 검증을 통과하지 못해 기본 편집본을 유지합니다."
         log(f"{detail} {type(exc).__name__} {str(exc)[:150]}")
     if report.get("ai_notice"):
         log(report["ai_notice"])
@@ -419,7 +419,7 @@ def layout_report(name, report):
     labels.update(appendix="부록", references="참고문헌")
     summary = ""
     if spec := report.get("publication"):
-        summary = (f"<h2>출판용 편집</h2><p>본문 함초롬바탕 {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
+        summary = (f"<h2>편집 정교화</h2><p>본문 함초롬바탕 {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
                    f"첫 줄 {spec['indent']}자 들여쓰기<br>장 제목 {spec['chapter']:g}pt · 항목명 {spec['item']:g}pt · "
                    f"책갈피 {report.get('bookmarks',0)}개 · 쪽 사이 문단 연결 {report.get('joined',0)}건</p>")
         repairs = report.get("repairs",{})

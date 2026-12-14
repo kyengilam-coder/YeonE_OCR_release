@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from weakref import WeakSet
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -47,8 +48,12 @@ class AIDocumentEditor(tk.Toplevel):
     def __init__(self, app, *, pdf="", hwpx="", output_directory=None, on_saved=None):
         super().__init__(app)
         self.title("AI 문서 편집")
-        self.geometry("1120x790")
-        self.minsize(790, 590)
+        from .gui import work_area
+        px = getattr(app, "px", round)
+        width, height = work_area(self)
+        width, height = min(px(1120), width - 24), min(px(790), height - 52)
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(width, px(790)), min(height, px(590)))
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.output_directory = output_directory
         self.on_saved = on_saved
@@ -83,67 +88,88 @@ class AIDocumentEditor(tk.Toplevel):
         self._build()
         self._show_page()
         self._load_hwpx_pages()
+        self._unsaved = False
+        vars(app).setdefault("_ai_edit_windows", WeakSet()).add(self)
         self.after(100, self._poll)
 
     def _build(self):
-        outer = ttk.Frame(self, padding=12)
+        px = getattr(self.master, "px", round)
+        outer = ttk.Frame(self, padding=px(10))
         outer.pack(fill="both", expand=True)
-        files = ttk.Frame(outer)
+        files = ttk.Frame(outer, style="Card.TFrame", padding=(px(10), 6))
         files.pack(fill="x")
         files.columnconfigure(1, weight=1)
         for i, (label, variable, pattern) in enumerate((
                 ("원본 PDF", self.pdf, "*.pdf"), ("편집할 HWPX", self.hwpx, "*.hwpx"))):
-            ttk.Label(files, text=label).grid(row=i, column=0, sticky="w", pady=3)
+            ttk.Label(files, text=label, style="SetVal.TLabel").grid(row=i, column=0, sticky="w", pady=3)
             ttk.Entry(files, textvariable=variable, state="readonly").grid(
-                row=i, column=1, sticky="ew", padx=8)
-            ttk.Button(files, text="파일 열기…", command=lambda v=variable, p=pattern: self._choose(v, p)).grid(
+                row=i, column=1, sticky="ew", padx=8, pady=2)
+            ttk.Button(files, text="파일 열기…", style="Small.TButton",
+                       command=lambda v=variable, p=pattern: self._choose(v, p)).grid(
                 row=i, column=2, sticky="e")
-        options = ttk.Frame(outer)
-        options.pack(fill="x", pady=7)
+        scope = ttk.Frame(outer)
+        scope.pack(fill="x", pady=5)
+        options = ttk.Frame(scope)
+        options.grid(row=0, column=0, sticky="w")
+        details = ttk.Frame(scope)
+        details.grid(row=0, column=1, sticky="w", padx=6)
+
+        # Keep the custom page and paragraph fields together on narrow screens.
+        def fit_scope(event):
+            narrow = event.width < px(910)
+            if narrow != bool(int(details.grid_info()["row"])):
+                details.grid_configure(row=int(narrow), column=int(not narrow))
+
+        scope.bind("<Configure>", fit_scope)
         self.scope_mode = tk.StringVar(self, value="page")
-        ttk.Label(options, text="편집 범위").pack(side="left", padx=(0, 8))
+        ttk.Label(options, text="편집 범위", style="Status.TLabel").pack(side="left", padx=(6, 8))
         self.scope_buttons = []
         for label, mode in (("현재 쪽", "page"), ("PDF 범위", "pdf"), ("직접 지정", "custom"), ("문서 전체", "all")):
             button = ttk.Radiobutton(options, text=label, variable=self.scope_mode, value=mode,
-                                     command=self._scope_changed)
-            button.pack(side="left", padx=(0, 10))
+                                     style="Rail.TRadiobutton", padding=(px(8), 4), command=self._scope_changed)
+            button.pack(side="left", padx=(0, 3))
             self.scope_buttons.append(button)
-        self.ranges = ttk.Frame(options)
+        self.ranges = ttk.Frame(details)
         for label, variable in (("PDF 쪽", self.page_range), ("HWPX 문단", self.paragraph_range)):
             ttk.Label(self.ranges, text=label).pack(side="left", padx=4)
             ttk.Entry(self.ranges, width=11, textvariable=variable).pack(side="left")
         ttk.Label(self.ranges, text="  예 17-20,23").pack(side="left")
-        self.pdf_ranges = ttk.Frame(options)
+        self.pdf_ranges = ttk.Frame(details)
         self.pdf_spec = ttk.Entry(self.pdf_ranges, width=15, textvariable=self.page_range)
         self.pdf_spec.pack(side="left")
         ttk.Label(self.pdf_ranges, text="  예 186-188,190 · HWPX 문단 자동 대조").pack(side="left")
-        self.sample_options = ttk.Frame(options)
+        self.sample_options = ttk.Frame(details)
         ttk.Label(self.sample_options, text="AI 설계 대표 쪽").pack(side="left", padx=(4, 6))
         self.sample_field = ttk.Entry(self.sample_options, textvariable=self.design_pages, width=16)
         self.sample_field.pack(side="left")
         ttk.Label(self.sample_options, text="  비우면 자동 · 최대 6쪽").pack(side="left")
-        self.hint = ttk.Label(options, text="원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.")
+        self.hint = ttk.Label(details, text="원본 맞춤은 PDF와 같은 HWPX 본문을 자동으로 찾습니다.", style="PageHint.TLabel")
         self.hint.pack(side="left")
 
         panes = ttk.Panedwindow(outer, orient="horizontal")
-        reference = ttk.Frame(panes, width=320)
+        reference = ttk.Frame(panes, width=px(320))
         work_area = ttk.Frame(panes)
-        self.tabs = ttk.Notebook(work_area)
+        ttk.Style(self).configure("Editor.TNotebook.Tab", padding=(px(4), px(5)))
+        self.tabs = ttk.Notebook(work_area, style="Editor.TNotebook")
         panes.add(reference, weight=1)
         panes.add(work_area, weight=2)
 
         self.pdf_nav = self._page_bar(reference, "PDF 쪽", self.page, self.pdf_total,
                                       self._show_page, "이 쪽 참조", self._use_pdf_page)
-        self.pdf_view = ttk.Label(reference, anchor="center")
-        self.pdf_view.pack(fill="both", expand=True)
+        canvas = ttk.Frame(reference, style="Panel.TFrame")
+        canvas.pack(fill="both", expand=True)
+        self.pdf_view = ttk.Label(canvas, anchor="center", style="Panel.TLabel")
+        self.pdf_view.place(relwidth=1, relheight=1)
+        self._thumbnail = None
+        self.pdf_view.bind("<Configure>", self._fit_pdf)
 
         self.hwpx_nav = self._page_bar(work_area, "HWPX 쪽", self.hwpx_page, self.hwpx_total,
                                        self._show_hwpx_page, "이 쪽 편집", self._use_hwpx_page)
-        ttk.Label(work_area, textvariable=self.hwpx_page_note).pack(anchor="w")
+        ttk.Label(work_area, textvariable=self.hwpx_page_note, style="PageHint.TLabel").pack(anchor="w", pady=(0, 3))
         self.tabs.pack(fill="both", expand=True)
         self.hwpx_view = self._tab("HWPX 쪽 보기")
         self.plan_view = self._tab("AI 설계안")
-        self.plan_view.tag_configure("plan-heading", foreground="#2542a4", spacing1=12, spacing3=4)
+        self.plan_view.tag_configure("plan-heading", foreground="#007865", spacing1=12, spacing3=4)
         self.plan_view.tag_configure("plan-check", foreground="#90530d", spacing1=4, spacing3=7)
         self._append(self.plan_view, "원본 PDF와 HWPX를 열고 범위를 선택하세요.\n"
                      "아래 ‘AI 초안 먼저 만들기’를 누르면 설계안과 편집 미리보기를 함께 만듭니다.")
@@ -159,19 +185,20 @@ class AIDocumentEditor(tk.Toplevel):
 
         # Reserve the composer and save controls first, even when the PDF
         # thumbnail requests more vertical space at high Windows DPI.
-        footer = ttk.Frame(outer)
-        footer.pack(side="bottom", fill="x")
-        design = ttk.Frame(footer)
-        design.pack(fill="x", pady=(5, 0))
+        footer = ttk.Frame(outer, style="Card.TFrame", padding=(px(10), 7))
+        footer.pack(side="bottom", fill="x", pady=(7, 0))
+        design = ttk.Frame(footer, style="Panel.TFrame")
+        design.pack(fill="x")
         self.design_button = ttk.Button(design, text="AI 초안 먼저 만들기",
-                                        command=lambda: self._send("AI 편집 설계"))
+                                        style="SealOut.TButton", command=lambda: self._send("AI 편집 설계"))
         self.design_button.pack(side="left")
-        ttk.Label(design, text="지시문 없이도 원본을 분석해 읽는 순서와 문단·글자 모양을 제안합니다.").pack(side="left", padx=8)
-        controls = ttk.Frame(footer)
-        controls.pack(fill="x", pady=(8, 4))
-        ttk.Label(controls, text="AI 연결").pack(side="left")
+        ttk.Label(design, text="지시문 없이도 원본을 분석해 읽는 순서와 문단·글자 모양을 제안합니다.",
+                  style="Hint.TLabel", wraplength=px(520)).pack(side="left", padx=8)
+        controls = ttk.Frame(footer, style="Panel.TFrame")
+        controls.pack(fill="x", pady=(4, 3))
+        ttk.Label(controls, text="AI 연결", style="SetVal.TLabel").pack(side="left")
         ttk.Combobox(controls, values=list(PROVIDERS), textvariable=self.provider,
-                     state="readonly", width=23).pack(side="left", padx=6)
+                     state="readonly", width=19).pack(side="left", padx=6)
         ttk.Checkbutton(controls, text="직전 미리보기에서 이어서 편집",
                         variable=self.continue_draft, command=self._load_hwpx_pages).pack(side="left")
         quick = ttk.Menubutton(controls, text="바로 정렬 ▾")
@@ -181,45 +208,52 @@ class AIDocumentEditor(tk.Toplevel):
         quick.configure(menu=menu)
         quick.pack(side="right")
         self.quick = quick
-        self.match_button = ttk.Button(controls, text="PDF 원본 맞춤", command=lambda: self._send("PDF 원본 맞춤"))
+        self.match_button = ttk.Button(controls, text="PDF 원본 맞춤", style="Small.TButton",
+                                       command=lambda: self._send("PDF 원본 맞춤"))
         self.match_button.pack(side="right", padx=4)
-        ttk.Label(footer, text="PDF 원본 맞춤은 PC에서 실행합니다. 지시문으로 AI에 요청하면 쪽 이미지·문단·대화를 전송합니다.").pack(anchor="w")
+        ttk.Label(footer, text="PDF 원본 맞춤은 PC에서 실행합니다. 지시문으로 AI에 요청하면 쪽 이미지·문단·대화를 전송합니다.",
+                  style="Hint.TLabel", wraplength=px(730)).pack(anchor="w")
         if sys.platform == "win32":
             from .windows_prompt import WindowsPrompt
             self.instruction = WindowsPrompt(footer, self._send)
         else:
-            self.instruction = ScrolledText(footer, height=4, wrap="word", undo=True)
+            self.instruction = ScrolledText(footer, height=4, wrap="word", undo=True, font="TkTextFont",
+                                            padx=8, pady=4, relief="flat", highlightthickness=1,
+                                            highlightbackground="#D8E2EB", highlightcolor="#007865")
             self.instruction.bind("<Control-Return>", lambda event: self._send() or "break")
         self.instruction.pack(fill="x", pady=4)
-        buttons = ttk.Frame(footer)
+        buttons = ttk.Frame(footer, style="Panel.TFrame")
         buttons.pack(fill="x")
-        self.send_button = ttk.Button(buttons, text="미리보기  Ctrl+Enter", command=self._send)
+        self.send_button = ttk.Button(buttons, text="미리보기  Ctrl+Enter", style="Seal.TButton", command=self._send)
         self.send_button.pack(side="left")
         self.stop_button = ttk.Button(buttons, text="중지", state="disabled", command=self._stop)
         self.stop_button.pack(side="left", padx=6)
         self.open_button = ttk.Button(buttons, text="미리보기 HWPX 열기", state="disabled", command=self._open)
         self.open_button.pack(side="right")
-        self.save_button = ttk.Button(buttons, text="새 HWPX로 저장…", state="disabled", command=self._save)
+        self.save_button = ttk.Button(buttons, text="새 HWPX로 저장…", state="disabled",
+                                      style="Ink.TButton", command=self._save)
         self.save_button.pack(side="right", padx=6)
-        ttk.Label(footer, textvariable=self.status, wraplength=930).pack(anchor="w", pady=(6, 0))
+        ttk.Label(footer, textvariable=self.status, background="#E3F7F2", foreground="#0D1930",
+                  padding=(8, 4), wraplength=px(720)).pack(fill="x", pady=(5, 0))
         panes.pack(fill="both", expand=True)
 
     @staticmethod
     def _page_bar(parent, label, variable, total, jump, use_label, use_page):
         nav = ttk.Frame(parent)
         nav.pack(fill="x", pady=(0, 4))
-        ttk.Label(nav, text=label).pack(side="left", padx=(0, 4))
-        previous = ttk.Button(nav, text="‹", width=3, command=lambda: jump(-1))
+        ttk.Label(nav, text=label, style="Status.TLabel").pack(side="left", padx=(0, 4))
+        compact = dict(style="Small.TButton", padding=(3, 1))
+        previous = ttk.Button(nav, text="‹", width=2, command=lambda: jump(-1), **compact)
         previous.pack(side="left")
         field = ttk.Entry(nav, width=5, textvariable=variable, justify="center")
         field.pack(side="left", padx=3)
         field.bind("<Return>", lambda event: jump() or "break")
-        ttk.Label(nav, textvariable=total).pack(side="left", padx=(0, 3))
-        go = ttk.Button(nav, text="이동", width=4, command=jump)
+        ttk.Label(nav, textvariable=total, style="PageHint.TLabel").pack(side="left", padx=(0, 3))
+        go = ttk.Button(nav, text="이동", width=4, command=jump, **compact)
         go.pack(side="left")
-        following = ttk.Button(nav, text="›", width=3, command=lambda: jump(1))
+        following = ttk.Button(nav, text="›", width=2, command=lambda: jump(1), **compact)
         following.pack(side="left", padx=(3, 0))
-        use = ttk.Button(nav, text=use_label, command=use_page)
+        use = ttk.Button(nav, text=use_label, command=use_page, **compact)
         use.pack(side="left", padx=(5, 0))
         AIDocumentEditor._page_buttons((previous, field, go, following, use), 1, 0)
         return previous, field, go, following, use
@@ -244,10 +278,13 @@ class AIDocumentEditor(tk.Toplevel):
         return number
 
     def _tab(self, title):
-        text = ScrolledText(self.tabs, wrap="word", state="disabled", padx=12, pady=8)
+        text = ScrolledText(self.tabs, wrap="word", state="disabled", padx=12, pady=8,
+                            width=32, height=4, font="TkTextFont", foreground="#0D1930",
+                            background="#FFFFFF", selectbackground="#007865", selectforeground="#FFFFFF",
+                            relief="flat", borderwidth=0)
         for align in ("left", "center", "right"):
             text.tag_configure(align, justify=align)
-        text.tag_configure("position", foreground="#516987", spacing1=9, spacing3=3)
+        text.tag_configure("position", foreground="#007865", spacing1=9, spacing3=3)
         self.tabs.add(text, text=title)
         return text
 
@@ -267,8 +304,9 @@ class AIDocumentEditor(tk.Toplevel):
         if self.busy:
             return
         path = filedialog.askopenfilename(parent=self, filetypes=[(pattern[2:].upper(), pattern)])
-        if not path or path == variable.get():
+        if not path or path == variable.get() or not self._may_discard():
             return
+        self._unsaved = False
         variable.set(path)
         self.scope_mode.set("page")
         self.design_pages.set("")
@@ -292,11 +330,26 @@ class AIDocumentEditor(tk.Toplevel):
         self.status.set("파일을 열었습니다. 범위를 선택하고 AI 초안을 만들거나 편집 지시를 입력하세요.")
         self._refresh_paragraph_list()
 
+    def _fit_pdf(self, event=None):
+        """Fit the cached thumbnail without reopening or rendering the PDF on resize."""
+        image = self._thumbnail
+        view = self.pdf_view
+        width, height = view.winfo_width() - 6, view.winfo_height() - 6
+        if image is None or min(width, height) < 1:
+            return
+        scale = min(width / image.width, height / image.height, 1)
+        size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
+        previous = getattr(view, "image", None)
+        if event is not None and previous and (previous.width(), previous.height()) == size:
+            return
+        from PIL import ImageTk
+        view.image = ImageTk.PhotoImage(image if size == image.size else image.resize(size), master=self)
+        view.configure(image=view.image, text="")
+
     def _show_page(self, offset=0):
         if not self.pdf.get():
             return
         try:
-            from PIL import ImageTk
             if not self.pdf_page_count:
                 self.pdf_page_count = preview_page_count(self.pdf.get())
             count = self.pdf_page_count
@@ -304,17 +357,16 @@ class AIDocumentEditor(tk.Toplevel):
             n = self._page_number(self.page, self.pdf_page_number, count, offset)
             if n is None:
                 return
-            with preview_image(self.pdf.get(), (345, 510), n - 1) as image:
-                photo = ImageTk.PhotoImage(image, master=self)
+            self._thumbnail = preview_image(self.pdf.get(), (345, 510), n - 1)
+            self._fit_pdf()
             self.pdf_page_number = n
             self.page.set(str(n))
-            self.pdf_view.configure(image=photo, text="")
-            self.pdf_view.image = photo
             self._page_buttons(self.pdf_nav, n, count)
             if n in self.preview_marks:
                 for widget, position in self.preview_marks[n].items():
                     widget.yview(position)
         except (ValueError, RuntimeError, OSError) as exc:
+            self._thumbnail = self.pdf_view.image = None
             self.pdf_view.configure(image="", text=str(exc))
 
     def _visible_range(self):
@@ -590,6 +642,7 @@ class AIDocumentEditor(tk.Toplevel):
         self.status.set("현재 AI 응답을 받은 뒤 중지합니다.")
 
     def _poll(self):
+        kind = None
         try:
             # Yield back to the message pump between larger preview batches.
             deadline = time.perf_counter() + .012
@@ -656,7 +709,23 @@ class AIDocumentEditor(tk.Toplevel):
                 self.chat.see("end")
         except Empty:
             pass
-        self.after(15 if not self.events.empty() else 80, self._poll)
+        except Exception:
+            from .gui_events import _failure
+            _failure(self, f"AI preview {kind}")
+            if kind == "confirm":
+                # The worker is blocked on a reply. A broken dialog never authorizes transmission.
+                self.stop.set()
+                value[-1].put(False)
+            if kind in ("error", "result"):
+                self.busy = False
+                self._buttons()
+            self.status.set("미리보기 표시 오류 · 저장할 문서와 편집 범위를 확인하세요.")
+        finally:
+            try:
+                if self.winfo_exists():
+                    self.after(15 if not self.events.empty() else 80, self._poll)
+            except tk.TclError:
+                pass  # The editor was closed while a native dialog was active.
 
     def _reset_views(self, message):
         self.preview_marks.clear()
@@ -761,6 +830,7 @@ class AIDocumentEditor(tk.Toplevel):
             return
         self.last_failed = False
         self.preview = draft
+        self._unsaved = True
         self.preview_pages = getattr(self, "pending_pages", None)
         if " · AI 설계" in reply.splitlines()[0]:
             self._clear(self.plan_view)
@@ -813,13 +883,22 @@ class AIDocumentEditor(tk.Toplevel):
         except (ValueError, OSError) as exc:
             messagebox.showerror("새 HWPX 저장", str(exc), parent=self)
             return
+        self._unsaved = False
         self.status.set(f"저장 완료 · {path}")
         if self.on_saved:
             self.on_saved(self.pdf.get(), path)
 
+    def _may_discard(self):
+        return not self._unsaved or messagebox.askyesno(
+            "AI 문서 편집", "새 HWPX로 저장하지 않은 미리보기가 있습니다. 이 미리보기를 버릴까요?",
+            default="no", parent=self)
+
     def _close(self):
         if self.busy:
             self._stop()
-            return
+            return False
+        if not self._may_discard():
+            return False
         self.work.cleanup()
         self.destroy()
+        return True

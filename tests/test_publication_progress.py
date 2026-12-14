@@ -107,3 +107,142 @@ def test_cached_design_survives_local_retry_without_network(tmp_path):
         provider.assert_not_called()
     assert result(work)["ai_pages"]==[2]
     assert result(work)["resumed"]==2
+    assert result(work)["design_source"] == "cached"
+
+
+@pytest.mark.parametrize("corrupt", ["missing_hash", "broken_file"])
+def test_unreadable_checkpoints_leave_original_file_and_publish_verified_hwpx(tmp_path, corrupt):
+    from yeone_ocr.verify import check_hwpx_file
+
+    records, args = source(tmp_path)
+    work = Work(args.pdf, str(tmp_path/"작업자료"))
+    path = work.dir/"publication-progress"/"pages.sqlite3"
+    path.parent.mkdir()
+    if corrupt == "missing_hash":
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE decision(book TEXT, page INTEGER, payload TEXT)")
+            conn.execute("INSERT INTO decision VALUES('original', 1, 'preserve')")
+        conn.close()
+    else:
+        path.write_bytes(b"not a database")
+    before = path.read_bytes()
+    args.hwpx_resume = True
+    with patch("yeone_ocr.subscriptions.client") as provider:
+        assert export(work, records, args)
+        provider.assert_not_called()
+    report = result(work)
+    assert report["design_source"] == "local" and report["resumed"] == 0
+    assert "이어하기 기록 없이" in report["checkpoint_notice"]
+    assert "기본 서식" in report["ai_notice"]
+    assert path.read_bytes() == before
+    assert not check_hwpx_file(str(work.out_dir/"결과.hwpx"))
+
+
+def test_interrupted_ai_request_reuses_only_same_design_and_avoids_reclassification(tmp_path):
+    from test_publication import Mock
+
+    records, args = source(tmp_path)
+    work = Work(args.pdf, str(tmp_path/"작업자료"))
+    args.hwpx_layout_ai = "chatgpt"
+    args.hwpx_layout_pages = "2"
+    args.hwpx_design_instruction = "초안의 편집 지시문"
+    client = Mock()
+    original_write = Progress.write
+
+    def stop_after_last(progress, n, data):
+        original_write(progress, n, data)
+        if n == 2:
+            cli.CANCEL.set()
+
+    with patch("yeone_ocr.subscriptions.client", return_value=client):
+        try:
+            with patch.object(Progress, "write", stop_after_last):
+                assert not export(work, records, args)
+        finally:
+            cli.CANCEL.clear()
+        with patch("yeone_ocr.publication._classify") as classify:
+            assert export(work, records, args)
+            classify.assert_not_called()
+    assert len(client.calls) == 1
+    assert result(work)["resumed"] == 2
+    assert result(work)["design_source"] == "cached"
+    assert "다시 전송하지 않았습니다" in result(work)["ai_notice"]
+    with sqlite3.connect(work.dir/"publication-progress"/"pages.sqlite3") as conn:
+        assert all(args.hwpx_design_instruction not in text for text, in conn.execute("SELECT payload FROM decision"))
+    conn.close()
+
+
+@pytest.mark.parametrize("failure", ["cancel", "invalid", "transaction"])
+def test_previous_ai_design_survives_failed_replacement(tmp_path, failure):
+    from test_publication import Mock
+
+    records, args = source(tmp_path)
+    work = Work(args.pdf, str(tmp_path/"작업자료"))
+    args.hwpx_layout_ai = "chatgpt"
+    args.hwpx_layout_pages = "2"
+    with patch("yeone_ocr.subscriptions.client", return_value=Mock()):
+        assert export(work, records, args)
+    assert result(work)["design_source"] == "ai"
+    args.hwpx_design_instruction = "새 요청"
+    if failure == "cancel":
+        with patch("yeone_ocr.publication.request", side_effect=InterruptedError):
+            assert not export(work, records, args)
+    elif failure == "transaction":
+        with patch("yeone_ocr.subscriptions.client", return_value=Mock()), \
+                patch.object(Progress, "_put", side_effect=sqlite3.OperationalError("full")):
+            assert export(work, records, args)
+        assert result(work)["checkpoint_notice"]
+    else:
+        with patch("yeone_ocr.subscriptions.client", return_value=Mock(wrong=True)):
+            assert export(work, records, args)
+        assert result(work)["design_source"] == "local"
+        assert "이전 편집 기록을 보존" in result(work)["checkpoint_notice"]
+    args.hwpx_layout_ai = None
+    args.hwpx_layout_pages = args.hwpx_design_instruction = ""
+    args.hwpx_resume = True
+    with patch("yeone_ocr.subscriptions.client") as provider:
+        assert export(work, records, args)
+        provider.assert_not_called()
+    assert result(work)["design_source"] == "cached"
+    assert result(work)["resumed"] == 2
+
+
+def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path):
+    from test_publication import Mock
+    from yeone_ocr.publication_progress import digest
+
+    records, args = source(tmp_path)
+    work = Work(args.pdf, str(tmp_path/"작업자료"))
+    args.hwpx_layout_ai = "chatgpt"
+    args.hwpx_layout_pages = "2"
+    with patch("yeone_ocr.publication_progress.__version__", "1.2.82"), \
+            patch("yeone_ocr.subscriptions.client", return_value=Mock()):
+        assert export(work, records, args)
+    path = work.dir/"publication-progress"/"pages.sqlite3"
+    with sqlite3.connect(path) as conn:
+        key, raw = conn.execute("SELECT book,payload FROM decision WHERE page=-1").fetchone()
+        # Original 1.2.82 saved no request fingerprint and one damaged page must be reanalysed.
+        raw = json.dumps({"design": json.loads(raw)["design"]}, ensure_ascii=False)
+        conn.execute("UPDATE decision SET payload=?,hash=? WHERE page=-1", (raw, digest([key, -1, raw])))
+        conn.execute("UPDATE decision SET payload='{}' WHERE page=1")
+        before = conn.execute("SELECT * FROM decision WHERE book=? ORDER BY page", (key,)).fetchall()
+    conn.close()
+
+    args.hwpx_layout_ai = None
+    args.hwpx_layout_pages = ""
+    args.hwpx_resume = True
+    original_size = args.hwpx_body_pt
+    with patch("yeone_ocr.publication_progress.__version__", "1.2.83"), \
+            patch("yeone_ocr.subscriptions.client") as provider:
+        args.hwpx_body_pt = 13
+        assert export(work, records, args)
+        assert result(work)["design_source"] == "local" and not result(work)["resumed"]
+        args.hwpx_body_pt = original_size
+        assert export(work, records, args)
+        assert result(work)["design_source"] == "cached" and result(work)["resumed"] == 1
+        assert export(work, records, args)
+        assert result(work)["resumed"] == 2
+        provider.assert_not_called()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT * FROM decision WHERE book=? ORDER BY page", (key,)).fetchall() == before
+    conn.close()

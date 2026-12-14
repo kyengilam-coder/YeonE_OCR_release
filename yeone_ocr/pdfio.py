@@ -113,6 +113,11 @@ def image_sources(path: str | os.PathLike) -> list[Path]:
     return [p] if is_image(p) else []
 
 
+def image_frame_count(image: Image.Image) -> int:
+    """MPF 보조 그림은 첫 사진의 일부이며 독립된 판독 쪽이 아니다."""
+    return 1 if image.format == "MPO" else (getattr(image, "n_frames", 1) or 1)
+
+
 def _first_jpeg(im: Image.Image, raw: bytes) -> bytes:
     """넣을 JPEG 바이트. MPO(미리보기·HDR 이득 지도가 뒤에 붙은 사진)는 첫 그림의 바이트만(뒤에 붙은 것은 쪽에 쓰이지 않고 PDF 만 키운다)."""
     if im.format == "MPO":
@@ -131,11 +136,19 @@ def images_to_pdf(paths: list[str | os.PathLike], default_dpi: int = 300, progre
     EXIF 방향 태그가 있으면 쪽은 바로 선 크기로 만들고, JPEG 의 순수 회전(3·6·8)은 원래 바이트를 쪽 위에서 돌려 놓고
     (page_image 가 놓인 방향대로 바로 세워 꺼낸다), 뒤집힌 방향(2·4·5·7)이나 JPEG 아닌 것은 바로 세운 픽셀을 PNG 로 넣는다.
     progress(끝난 장 수, 전체 장 수) 를 주면 이미지 한 장마다 부른다."""
-    out = pymupdf.open()
+    with pymupdf.open() as out:
+        insert_images(out, paths, default_dpi, progress)
+        return out.tobytes(garbage=0, deflate=False)
+
+
+def insert_images(out, paths, default_dpi=300, progress=None):
+    """Append frames directly so bundles need neither an intermediate PDF nor an extra serialized copy."""
+    if not paths:
+        raise ValueError("이미지가 없습니다")
     for i, path in enumerate(paths):
         raw = Path(path).read_bytes()
         with Image.open(io.BytesIO(raw)) as im:
-            n = 1 if im.format == "MPO" else (getattr(im, "n_frames", 1) or 1)       # MPF 로 붙은 미리보기·이득 지도는 쪽이 아니다
+            n = image_frame_count(im)
             for k in range(n):
                 im.seek(k)
                 dpi = im.info.get("dpi") or (default_dpi, default_dpi)
@@ -186,16 +199,31 @@ def images_to_pdf(paths: list[str | os.PathLike], default_dpi: int = 300, progre
                 page.insert_image(page.rect, stream=stream, rotate=turn)
         if progress:
             progress(i + 1, len(paths))
-    if len(out) == 0:
-        raise ValueError("이미지가 없습니다")
-    data = out.tobytes(garbage=0, deflate=False)
-    out.close()
-    return data
+
+
+def save_pdf_file(doc, destination):
+    """Keep disk writes transactional and byte-identical for unchanged, regenerated inputs."""
+    from .state import write_atomic_with
+
+    def write(path):
+        doc.save(str(path), garbage=0, deflate=False, no_new_id=True)
+
+    # The GUI owns an exclusive temporary path. Other callers may have an existing file.
+    path = Path(destination)
+    if path.suffix == ".part":
+        write(path)
+    else:
+        write_atomic_with(path, write)
 
 
 def save_images_as_pdf(paths: list[str | os.PathLike], out_path: str | os.PathLike, progress=None) -> str:
     """여러 이미지를 고른 순서대로 한 PDF 파일로 저장한다(창 프로그램에서 이미지를 여러 장 고를 때). progress 는 images_to_pdf 와 같다."""
-    Path(out_path).write_bytes(images_to_pdf(paths, progress=progress))
+    target = Path(out_path).resolve()
+    if any(Path(source).resolve() == target for source in paths):
+        raise ValueError("원본 파일과 다른 경로에 이미지 묶음을 저장해야 합니다")
+    with pymupdf.open() as out:
+        insert_images(out, paths, progress=progress)
+        save_pdf_file(out, out_path)
     return str(out_path)
 
 

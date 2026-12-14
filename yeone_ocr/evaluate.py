@@ -399,7 +399,8 @@ class Records:
 
     def load_state(self) -> dict:
         try:
-            st = json.loads((self.dir / "state.json").read_text(encoding="utf-8-sig"))
+            from .state import read_status_snapshot
+            st = read_status_snapshot(self.dir)
         except (OSError, ValueError):
             return {}
         return st if isinstance(st, dict) else {}

@@ -52,11 +52,11 @@ class ResultNavigation:
         self._store_result(source, version)
 
     def _build_result_selector(self, parent):
-        row = ttk.Frame(parent)
+        row = ttk.Frame(parent, style='Panel.TFrame')
         row.grid(row=6, column=0, columnspan=2, sticky='ew', pady=(self.px(8), 0))
-        ttk.Label(row, text='현재 결과').pack(side='left')
+        ttk.Label(row, text='현재 결과', background=self.colors['PANEL'], foreground=self.colors['MUTED']).pack(side='left')
         self.v_result_version = tk.StringVar(value='기본 작업')
-        self.result_select = ttk.Menubutton(row, textvariable=self.v_result_version, width=1)
+        self.result_select = ttk.Menubutton(row, textvariable=self.v_result_version, width=16, style='Result.TMenubutton')
         self.buttons.append(self.result_select)
         self.result_select.pack(side='left', fill='x', expand=True, padx=(self.px(6), 0))
         self._result_menu = tk.Menu(self.result_select, tearoff=False, postcommand=self._fill_result_menu)

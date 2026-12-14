@@ -9,14 +9,15 @@ from tkinter import messagebox, ttk
 from .book_output import LAYOUT_LABELS
 from .gui_run_start import recorded_pages
 from .presets import DEFAULT_PRESET
-from .state import public_root, target_pages
+from .state import BODY_POINTS, LINE_PERCENT, public_root, target_pages
 
 _SCOPE = ("지정한 PDF 쪽의 원본 이미지와 해당 쪽의 OCR 영역 번호 및 본문·제목·설명문, "
           "배치 설계 지시문만 전송합니다.")
 
 
-_BODY_CHOICES = tuple(n / 2 for n in range(18, 31))
-_LINE_CHOICES = range(140, 201)
+def pdf_selected(app):
+    return (vars(app).get("_active_input", 0) == 0 and "v_hwpx_auto_layout" in vars(app)
+            and Path(app.pdf()).suffix.lower() == ".pdf")
 
 
 @dataclass(frozen=True)
@@ -27,12 +28,19 @@ class Publication:
 
     @classmethod
     def read(cls, app):
-        cfg = app.cfg
+        return vars(app).get("_book_publication") or cls.from_values(app.cfg)
+
+    @classmethod
+    def from_values(cls, cfg):
         body = cfg.get("hwpx_body_pt")
         line = cfg.get("hwpx_line_percent")
-        return cls(body if body in _BODY_CHOICES else cls.body,
-                   line if type(line) is int and line in _LINE_CHOICES else cls.line,
+        return cls(body if body in BODY_POINTS else cls.body,
+                   line if type(line) is int and line in LINE_PERCENT else cls.line,
                    cfg.get("hwpx_publication_review_colors") is True)
+
+    def values(self):
+        return dict(hwpx_body_pt=self.body, hwpx_line_percent=self.line,
+                    hwpx_publication_review_colors=self.review)
 
     def apply(self, options):
         if "--hwpx-publication" not in options:
@@ -53,78 +61,107 @@ class DesignRequest:
     repair: bool = False
 
 
+class TypographyFields(ttk.Frame):
+    """Shared fields for the book settings and the main-screen shortcut."""
+
+    def __init__(self, parent, current):
+        super().__init__(parent)
+        self.body = tk.StringVar(self)
+        self.line = tk.StringVar(self)
+        self.review = tk.BooleanVar(self)
+        self.set(current)
+        for label, var, choices, unit in (
+                ("본문 크기", self.body, tuple(f"{n:g}" for n in BODY_POINTS), "pt"),
+                ("줄 간격", self.line, tuple(map(str, LINE_PERCENT)), "%")):
+            ttk.Label(self, text=label).pack(side="left")
+            ttk.Combobox(self, textvariable=var, values=choices, state="readonly",
+                         width=6, height=10).pack(side="left", padx=(6, 3))
+            ttk.Label(self, text=unit).pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(self, text="검수 색 표시", variable=self.review).pack(side="left")
+
+    def set(self, value):
+        self.body.set(f"{value.body:g}")
+        self.line.set(str(value.line))
+        self.review.set(value.review)
+
+    def get(self):
+        return Publication(float(self.body.get()), int(self.line.get()), self.review.get())
+
+
 def edit_publication(app):
-    """Commit typography preferences only on Save. No OCR or AI is started."""
+    """Edit the selected PDF, or the defaults when no PDF is open."""
     from .gui import write_config
-    current = Publication.read(app)
+    source = app.pdf() if pdf_selected(app) else None
     win = tk.Toplevel(app)
-    win.title("출판용 편집 서식")
+    win.title("편집 정교화 · 서식")
     win.transient(app)
     frame = ttk.Frame(win, padding=16)
     frame.pack(fill="both", expand=True)
-    body = tk.StringVar(win, f"{current.body:g}")
-    line = tk.StringVar(win, str(current.line))
-    review = tk.BooleanVar(win, current.review)
-    ttk.Label(frame, text="출판용 편집과 AI 편집 설계에 적용합니다.").grid(
-        row=0, columnspan=3, sticky="w", pady=(0, 8))
-    for i, (label, variable, choices, unit) in enumerate((
-            ("본문 크기", body, tuple(f"{n:g}" for n in _BODY_CHOICES), "pt"),
-            ("줄 간격", line, tuple(map(str, _LINE_CHOICES)), "%")), 1):
-        ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", pady=4)
-        ttk.Combobox(frame, textvariable=variable, values=choices, state="readonly",
-                     width=8, height=10).grid(row=i, column=1, padx=(12, 6), pady=4)
-        ttk.Label(frame, text=unit).grid(row=i, column=2, sticky="w")
-    ttk.Checkbutton(frame, text="검수 색 표시", variable=review).grid(row=3, columnspan=3, sticky="w", pady=(8, 2))
-    ttk.Label(frame, text="기본은 검은 글씨입니다. 켜면 책별·공통 검수 색 설정을 따릅니다.\n"
-              "판독과 교정 기록은 그대로 보존합니다.", wraplength=app.px(360), justify="left").grid(
-                  row=4, columnspan=3, sticky="w")
+    scope = f"이 책에만 적용  ·  {Path(source).name}" if source else "새 책과 서식이 저장되지 않은 PDF의 기본값"
+    ttk.Label(frame, text=scope, wraplength=app.px(440)).pack(anchor="w", pady=(0, 12))
+    fields = TypographyFields(frame, Publication.read(app))
+    fields.pack(anchor="w")
+    ttk.Label(frame, text="편집 정교화와 AI 편집 설계에 적용합니다. 검수 색을 끄면 검은 글씨로 출력합니다."
+              " 판독과 교정 기록은 그대로 남습니다.", wraplength=app.px(430), justify="left").pack(anchor="w", pady=10)
     buttons = ttk.Frame(frame)
-    buttons.grid(row=5, columnspan=3, sticky="ew", pady=(14, 0))
-
-    def reset():
-        body.set(f"{Publication.body:g}")
-        line.set(str(Publication.line))
-        review.set(Publication.review)
+    buttons.pack(fill="x", pady=(4, 0))
 
     def save():
-        old = app.cfg.copy()
-        app.cfg.update(hwpx_body_pt=float(body.get()), hwpx_line_percent=int(line.get()),
-                       hwpx_publication_review_colors=bool(review.get()))
-        try:
-            write_config(app)
-        except OSError as exc:
-            app.cfg.update(old)
-            messagebox.showerror(win.title(), f"서식을 저장하지 못했습니다.\n{exc}", parent=win)
-            return
+        selected = fields.get()
+        if source:
+            if not pdf_selected(app) or source != app.pdf() or app.running:
+                messagebox.showerror(win.title(), "원래 PDF를 선택하고 작업이 끝난 뒤 저장하세요.", parent=win)
+                return
+            previous = vars(app).get("_book_publication")
+            app._book_publication = selected
+            if not app._save_book(create=True):
+                app._book_publication = previous
+                messagebox.showerror(win.title(), "책별 서식을 저장하지 못했습니다. 결과 폴더를 확인하세요.", parent=win)
+                return
+            dialog = vars(app).get("_rule_generation_dialog")
+            if dialog is not None and dialog.winfo_exists():
+                dialog.form.typography.set(selected)
+        else:
+            old = app.cfg.copy()
+            app.cfg.update(selected.values())
+            try:
+                write_config(app)
+            except OSError as exc:
+                app.cfg = old
+                messagebox.showerror(win.title(), f"기본 서식을 저장하지 못했습니다.\n{exc}", parent=win)
+                return
         win.destroy()
 
-    ttk.Button(buttons, text="기본값", command=reset).pack(side="left")
+    ttk.Button(buttons, text="기본값", command=lambda: fields.set(Publication())).pack(side="left")
     ttk.Button(buttons, text="저장", command=save).pack(side="right")
     ttk.Button(buttons, text="취소", command=win.destroy).pack(side="right", padx=6)
     win.bind("<Escape>", lambda event: win.destroy())
     win.grab_set()
 
 
-def restriction(app):
+def restriction(app, *, rules=None, mode=None, layout=None):
     """Return the active output constraint, without touching saved book choices."""
     if vars(app).get("_active_input") == 2 or Path(app.pdf()).suffix.lower() != ".pdf":
         return "PDF 전용"
-    if app.mode_key() == "vertical":
+    if (mode or app.mode_key()) == "vertical":
         return "세로쓰기"
-    rules = vars(app).get("_hwpx_output_rules", {})
+    if rules is None:
+        rules = vars(app).get("_hwpx_output_rules", {})
     if rules.get("hwpx_original_text"):
         return "원문 유지"
     if not rules.get("hwpx_source_typography", True):
         return "원본 서식 꺼짐"
-    if app.layout_key() != "auto" and (app.v_template.get().strip() or app.preset_ref() != DEFAULT_PRESET):
+    if (layout or app.layout_key()) != "auto" and (app.v_template.get().strip() or app.preset_ref() != DEFAULT_PRESET):
         return "책별 양식·규칙"
     return ""
 
 
-def enabled(app):
+def enabled(app, *, rules=None, mode=None, layout=None, requested=None):
     flag = vars(app).get("v_hwpx_auto_layout")
-    return (flag is not None and flag.get() and app.layout_key() in ("flow", "auto")
-            and not restriction(app))
+    if requested is None:
+        requested = flag is not None and flag.get()
+    return (requested and (layout or app.layout_key()) in ("flow", "auto")
+            and not restriction(app, rules=rules, mode=mode, layout=layout))
 
 
 def sync_controls(app):
@@ -145,7 +182,7 @@ def sync_controls(app):
     status = {"source": "원본 배치", "page": "쪽별 대조"}.get(layout, "기본 서식")
     if blocked:
         status = blocked
-    app.b_hwpx_export.configure(text="HWPX로 출력" if active or not app.pdf() else f"HWPX로 출력 · {status}")
+    app.b_hwpx_export.configure(text="HWPX로 출력" if active or not app.pdf() or blocked == "PDF 전용" else f"HWPX로 출력 · {status}")
 
 
 def add_controls(app, parent):
@@ -157,24 +194,32 @@ def add_controls(app, parent):
             app.v_layout.set(LAYOUT_LABELS["flow"])
         app.v_hwpx_auto_layout.set(value)
         sync_controls(app)
+        app._schedule_cards()
 
-    frame = tk.Frame(parent, bg=app.colors["PANEL"])
-    frame.pack(fill="x", pady=(app.px(4), 0))
+    from .gui_workspace import disclosure
+
+    frame = app._layout_row = tk.Frame(parent, bg=app.colors["PANEL"])
+    frame.pack(fill="x", pady=(app.px(6), 0))
     app.v_layout_active = tk.BooleanVar(app)
-    app.b_layout_check = ttk.Checkbutton(frame, text="출판용 편집", variable=app.v_layout_active,
+    app.b_layout_check = ttk.Checkbutton(frame, text="편집 정교화", variable=app.v_layout_active,
                                          command=toggle)
     app.b_layout_check.pack(side="left")
     app.buttons.append(app.b_layout_check)
     Tip(app.b_layout_check, "OCR 시작과 HWPX 출력에 함께 적용합니다. 이 PC에서 제목·본문·목차·단을 원본에 맞춰 "
-        "한글에서 편집할 수 있는 문단으로 정리합니다. [서식]에서 본문 크기와 줄 간격, 검수 색을 정합니다. "
+        "한글에서 편집할 수 있는 문단으로 정리합니다. [편집 도구] → [본문 서식]에서 본문 크기와 줄 간격, 검수 색을 정합니다. "
         "원본 배치나 쪽별 대조에서 켜면 편집용 HWPX로 바뀝니다. 양식·책별 규칙과 원문 유지가 우선입니다.", app)
-    app.b_layout_format = app._btn(frame, "서식…", lambda: edit_publication(app), style="Link.TButton",
-                                   tip="출판용 HWPX에 쓸 본문 크기, 줄 간격, 검수 색을 저장합니다.")
-    app.b_layout_format.pack(side="left", padx=(app.px(6), 0))
-    app.b_layout_ai = app._btn(frame, "AI 편집 설계…", lambda: request_layout(app), style="Link.TButton",
+    app.b_layout_tools = disclosure(app, frame, "편집 도구", "layout")
+    app.b_layout_tools.pack(side="right")
+    extra = app._layout_extra = tk.Frame(parent, bg=app.colors["PANEL"])
+    first = tk.Frame(extra, bg=app.colors["PANEL"])
+    first.pack(fill="x", pady=(app.px(6), app.px(2)))
+    app.b_layout_format = app._btn(first, "본문 서식…", lambda: edit_publication(app), style="Link.TButton",
+                                   tip="PDF를 열면 이 책에만 저장합니다. 원본을 고르기 전에는 새 책의 기본 서식을 정합니다.")
+    app.b_layout_format.pack(side="left", expand=True)
+    app.b_layout_ai = app._btn(first, "AI 편집 설계…", lambda: request_layout(app), style="Link.TButton",
                                 tip="이번 한 번만 직접 고른 PDF 쪽으로 AI에 배치를 요청합니다. 전송 전에 확인합니다.")
-    app.b_layout_ai.pack(side="right")
-    tools = tk.Frame(parent, bg=app.colors["PANEL"])
+    app.b_layout_ai.pack(side="right", expand=True)
+    tools = tk.Frame(extra, bg=app.colors["PANEL"])
     tools.pack(fill="x", pady=(0,app.px(4)))
     for attr,label,command,tip in (
             ("b_edit_resume", "편집 이어하기", lambda: resume_edit(app),
@@ -195,7 +240,7 @@ def show_quality(app):
     if report and report.is_file():
         app._open_result(report)
     else:
-        messagebox.showinfo("편집 결과","현재 결과에 출판용 편집 보고서가 없습니다.",parent=app)
+        messagebox.showinfo("편집 결과","현재 결과에 편집 정교화 보고서가 없습니다.",parent=app)
 
 
 def resume_edit(app):
@@ -207,7 +252,7 @@ def resume_edit(app):
         messagebox.showinfo("편집 이어하기","현재 결과에서 OCR 기록을 찾지 못했습니다. 먼저 OCR을 실행하세요.",parent=app)
         return
     if not (folder/"publication-progress"/"pages.sqlite3").is_file():
-        if not messagebox.askyesno("편집 이어하기","저장된 쪽별 편집이 없습니다. 기존 OCR로 출판용 편집을 시작할까요?",
+        if not messagebox.askyesno("편집 이어하기","저장된 쪽별 편집이 없습니다. 기존 OCR로 편집 정교화를 시작할까요?",
                                    parent=app, default=messagebox.NO):
             return
     export_records(app,folder=folder,resume=True)
@@ -267,7 +312,7 @@ def request_layout(app, *, repair=False):
     saved = recorded_pages(folder)
     providers = {AI_PLAN_LABELS[key]: key for key in ("chatgpt", "claude")}
     win = tk.Toplevel(app)
-    win.title("출판용 HWPX · AI 자동 보완" if repair else "출판용 HWPX · 이번 문서의 AI 편집 설계")
+    win.title("편집 정교화 · AI 자동 보완" if repair else "편집 정교화 · 이번 문서의 AI 편집 설계")
     win.transient(app)
     frame = ttk.Frame(win, padding=16)
     frame.pack(fill="both", expand=True)
@@ -291,7 +336,7 @@ def request_layout(app, *, repair=False):
     pages = ttk.Entry(frame)
     pages.pack(fill="x")
     publication = Publication.read(app)
-    ttk.Label(frame, text=f"출판용 서식  ·  본문 {publication.body:g} pt  ·  줄 간격 {publication.line}%").pack(
+    ttk.Label(frame, text=f"편집 정교화 서식  ·  본문 {publication.body:g} pt  ·  줄 간격 {publication.line}%").pack(
         anchor="w", pady=(10, 0))
     if repair:
         def select_all():

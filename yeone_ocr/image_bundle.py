@@ -22,12 +22,14 @@ def save_sources_as_pdf(paths: list[str | os.PathLike], out_path: str | os.PathL
         raise ValueError("원본 파일과 다른 경로에 이미지 묶음을 저장해야 합니다")
     with pymupdf.open() as combined:
         for index, path in enumerate(paths):
-            with pdfio.open_pdf(str(path)) as source:
-                combined.insert_pdf(source)
+            if pdfio.is_image(path):
+                pdfio.insert_images(combined, [path])
+            else:
+                with pdfio.open_pdf(str(path)) as source:
+                    combined.insert_pdf(source)
             if progress:
                 progress(index + 1, len(paths))
         if not len(combined):
             raise ValueError("이미지가 없습니다")
-        data = combined.tobytes(garbage=0, deflate=False)
-    destination.write_bytes(data)
+        pdfio.save_pdf_file(combined, destination)
     return str(out_path)

@@ -163,14 +163,25 @@ def _units(p):
 
 
 def _append_text(t, values):
+    """Write each text span once. Inline elements must keep their own tail."""
     last = None
+    span = []
+
+    def flush():
+        if not span:
+            return
+        text = "".join(span)
+        if last is None:
+            t.text = (t.text or "") + text
+        else:
+            last.tail = text
+        span.clear()
+
     for value in values:
         if isinstance(value, str) and value not in ("\t", "\n"):
-            if last is None:
-                t.text = (t.text or "") + value
-            else:
-                last.tail = (last.tail or "") + value
+            span.append(value)
             continue
+        flush()
         if value == "\t":
             last = etree.SubElement(t, HP + "tab", width="4000", leader="0", type="0")
         elif value == "\n":
@@ -179,6 +190,7 @@ def _append_text(t, values):
             last = deepcopy(value)
             last.tail = None
             t.append(last)
+    flush()
 
 
 class Document:
@@ -253,6 +265,20 @@ class Document:
         if row["page_break"] != "keep" or split:
             p.set("pageBreak", "1" if row["page_break"] == "start" else "0")
         base_char = row.get("_review_base", base_char)
+        # Publication paragraphs usually contain a single, uniformly styled
+        # span. No character mapping is needed unless copying source runs or
+        # applying inline review marks or emphasis.
+        if ("_bold" not in row and not row.get("_review_styles")
+                and all(piece["id"] == 0 for piece in row["pieces"])):
+            run = etree.SubElement(p, HP + "run", charPrIDRef=base_char)
+            text = "".join(piece["text"] for piece in row["pieces"])
+            if text:
+                node = etree.SubElement(run, HP + "t")
+                if "\t" in text or "\n" in text:
+                    _append_text(node, text)
+                else:
+                    node.text = text
+            return p
         chars = []
         for piece in row["pieces"]:
             number, text = piece["id"], piece["text"]

@@ -44,7 +44,7 @@ def _select(doc, trace, indices):
 
 def _design(pdf, records, args, stop, client, report, log):
     if getattr(args,"hwpx_layout_ai",None):
-        log("출판용 편집 · 지정한 대표 쪽의 제목·본문·주석을 AI로 분석 중")
+        log("편집 정교화 · 지정한 대표 쪽의 제목·본문·주석을 AI로 분석 중")
         try:
             design = request(pdf,records,args,stop,client)
         except InterruptedError:
@@ -299,8 +299,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         design = progress.choose_design(lambda: _design(pdf,all_records,args,stop,client,report,log),report)
         progress.design = digest(vars(design))
         styles = Styles(doc,args,design)
-        log("출판용 편집 · 책 전체의 표제지·목차·장·절·항목 위계 대조")
-        classified = _classify(pages,design,rules)
+        classified = None
         report["publication"] = dict(body=styles.body/100,line=styles.leading,heading_face=design.face,
             chapter=styles.metrics("장제목")[0]/100,item=styles.metrics("항목")[0]/100,indent=design.indent)
         report["running"] = {}
@@ -319,14 +318,19 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 prior_art = False
                 continue
             if not info or len(info)%25==0:
-                log(f"출판용 편집 · 새 쪽·문단 스타일 적용 {n}쪽")
+                log(f"편집 정교화 · 새 쪽·문단 스타일 적용 {n}쪽")
             sel,record = selected[n],all_records[n]
             key = str(n)
             from .publication_sections import decide, materialize, ERRORS
+            decision = progress.read(n)
+            provider = getattr(args,"hwpx_repair_ai",None) if n in allowed else None
+            fresh = not decision or (provider and not decision.get("repair","").startswith("AI 대조"))
+            # A complete resume already has page roles. For a partial
+            # resume keep the full volume as context at the first miss.
+            if fresh and classified is None:
+                log("편집 정교화 · 책 전체의 표제지·목차·장·절·항목 위계 대조")
+                classified = _classify(pages,design,rules)
             try:
-                decision = progress.read(n)
-                provider = getattr(args,"hwpx_repair_ai",None) if n in allowed else None
-                fresh = not decision or (provider and not decision.get("repair","").startswith("AI 대조"))
                 if fresh:
                     decision = decide(pdf[n-1],sel,record,classified.get(n),rules,
                                       any(trace[i][4] for i in ids),provider,client,stop,log,
@@ -371,6 +375,9 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             prior_art = False
 
     report["resumed"] = progress.hits
+    if progress.notice:
+        report["checkpoint_notice"] = progress.notice
+        report["ai_notice"] = " ".join(filter(None, (report.get("ai_notice"), progress.notice)))
     if progress.hits:
         log(f"편집 이어하기 · 저장된 분석 {progress.hits}쪽 재사용")
 
@@ -422,7 +429,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     if stop():
         raise InterruptedError
     from .publication_figures import embed_figures
-    log("출판용 편집 · 원본 그림과 설명 대조")
+    log("편집 정교화 · 원본 그림과 설명 대조")
     embed_figures(doc,args.pdf,all_records,report,stop,cache=progress.cache)
     if stop():
         raise InterruptedError

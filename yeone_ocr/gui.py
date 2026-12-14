@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from . import __version__
+from . import gui_workspace as workspace
 from .gui_result_versions import ResultNavigation
 from .result_versions import OutputRun, latest_document, review_summary
 from .progress import STAGE_NAMES, Tracker, fmt_duration, fmt_elapsed
@@ -20,8 +21,9 @@ from .presets import (ALIASES, BUILTIN, DEFAULT_PRESET, PresetError, export_buil
 from .rule_library import rules_dir, ensure_examples, library_choices, save_rule
 from .book_output import LAYOUT_LABELS, select_template
 from .runtime import is_frozen, is_installed_bundle, can_replace_executable, safe_output_path, external_dll_search
-from .state import (BOOK_SETTINGS, INTERNAL_DIR, LAST_COST, book_counts, clean_book_values, has_flat_work, load_book_settings, page_marks, public_root,
-                    save_book_settings, target_pages, tidy_result_dir, work_dir_in, write_atomic)   # 표준 라이브러리만(무거운 모듈은 그 안에서 늦게 부른다)
+from .gui_book_ocr import effective as book_option
+from .state import (BOOK_DOCUMENT, BOOK_OCR, BOOK_SETTINGS, INTERNAL_DIR, LAST_COST, clean_book_values, has_flat_work, load_book_settings, public_root,
+                    save_book_settings, tidy_result_dir, work_dir_in, write_atomic)   # 표준 라이브러리만(무거운 모듈은 그 안에서 늦게 부른다)
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif", ".jp2", ".j2k", ".jpx")   # pdfio.IMAGE_EXTS 와 같게(창은 pymupdf 없이도 떠야 하므로 따로 둠)
 
@@ -82,25 +84,29 @@ STATUSES = ["원본 대조 완료(사람)", "판독 확인 필요", "이미지 �
 HELP = f"""{APP_NAME} · 연어OCR {__version__}
 
 PDF에서 편집용 HWPX와 문자 PDF 만들기
-1. [일반 OCR]에서 [PDF 고르기…]로 책을 엽니다. 쪽 범위를 비우면 책 전체를 판독합니다.
-2. [이 책 설정]에서 [분석하고 HWPX·문자 PDF 만들기]를 누릅니다. 출력 양식 HWPX가 있다면 [양식·출력]에서 선택합니다.
+1. [PDF 열기] 또는 Ctrl+O로 책을 엽니다. 쪽 범위를 비우면 책 전체를 판독합니다.
+   상단 연어OCR 로고(Alt+Home)를 누르면 빠른 시작을 펼치거나 접습니다. 전체 메뉴는 Alt+M으로 엽니다.
+2. [이 책 설정] → [판독·서식]에서 쪽 범위와 편집 정교화 서식을 정하고 [이 책 설정 저장]을 누릅니다. 출력 양식은 [양식·출력]에서 고릅니다.
+   기본 출력은 [OCR 시작]으로 진행합니다. 원본을 분석해 규칙을 만들려면 [원본 분석·만들기] → [분석하고 HWPX·문자 PDF 만들기]를 누릅니다.
 3. 먼저 확인하려면 [먼저 분석 결과 보기]와 [HWPX 미리보기]를 사용합니다. 이미 읽은 쪽은 [문자 PDF 만들기]나 [HWPX로 출력]에서 작업 폴더를 선택합니다.
-4. [HWPX 열기]와 [문자 PDF 열기]로 결과를 확인합니다. [검수·편집]에서 원본과 결과를 나란히 대조합니다.
+4. [HWPX 열기]와 [문자 PDF 열기]로 결과를 확인합니다. [검수 도구] → [나란히 대조·편집]에서 원본과 결과를 대조합니다.
 
 기존 OCR과 재판독
-원본 이름만 바뀌었거나 예전 작업을 다른 폴더에 보관했다면 [내보내기] → [다른 OCR 작업 폴더 사용]에서 HWPX 또는 문자 PDF를 고릅니다. 원본을 확인한 뒤 선택한 폴더의 out에 새 문서를 저장합니다.
-다시 읽으려면 [이 책 설정] → [책 자료] → [기존 OCR 재검수·재판독…]에서 의심 쪽 또는 전체를 선택합니다. 완료 후 [검수·편집] → [재판독 변경 검토·확정]에서 변경을 채택하거나 기존 교정문을 유지합니다.
-[현재 결과]에서 기본 작업, 재판독본, 확정본을 오갈 수 있습니다. [결과 폴더]는 선택한 작업의 문서와 이력을 엽니다.
+원본 이름만 바뀌었거나 예전 작업을 다른 폴더에 보관했다면 [문서 내보내기]에서 [HWPX로 출력]이나 [문자 PDF 만들기]를 누르고 [사용할 OCR 작업 폴더]를 선택합니다. 원본을 확인한 뒤 선택한 폴더의 out에 새 문서를 저장합니다.
+다시 읽으려면 [이 책 설정] → [책 자료] → [기존 OCR 재검수·재판독…]에서 의심 쪽 또는 전체를 선택합니다. 완료 후 [검수 도구] → [검수 화면]에서 변경을 채택하거나 기존 교정문을 유지합니다.
+[검수 도구]의 [현재 결과]에서 기본 작업, 재판독본, 확정본을 오갈 수 있습니다. [결과 폴더]는 선택한 작업의 문서와 이력을 엽니다.
 
 다른 작업
-[이미지 OCR]에서 이미지 파일을 고르거나 원본 상자를 누르고 Ctrl+V로 캡처를 붙입니다. [책갈피 OCR]에서는 기존 HWPX와 PDF를 대조합니다.
-[내보내기]에서 검색·복사 가능한 문자 PDF를 만듭니다. [설정] → [자동 교정]에서 HWPX에 적용할 표기 규칙을 선택합니다.
+[이미지 OCR]에서는 이미지를 끌어놓거나 원본 영역을 누르고 Ctrl+V로 캡처를 붙입니다. 인식할 쪽을 체크하고 [OCR 시작]을 누릅니다. [순서 편집] → [새 묶음 적용]은 원본을 보존하고 새 PDF를 만듭니다.
+[책갈피 OCR]에서는 PDF와 HWPX를 고른 뒤 [구획 색인]으로 대응하는 문단을 찾습니다. 구획을 골라 [나란히 대조·편집]하거나 [HWPX 전체 교정]으로 한 권을 처리합니다.
+[편집 도구]와 [검수 도구], [진행 상세]는 개별적으로 열고 닫을 수 있습니다. Ctrl+O로 현재 탭의 원본을 선택하고 Alt+M으로 메뉴를 엽니다.
+[문서 내보내기]에서 검색·복사 가능한 문자 PDF를 만듭니다. [설정] → [자동 교정]에서 HWPX에 적용할 표기 규칙을 선택합니다.
 설치된 로컬 엔진만으로 판독하려면 [설정]에서 [구독 계정 판독]과 [로컬 뒤 AI 검증]을 모두 끄십시오. [자세히]에서 비용 장부와 단계별 도구를 볼 수 있습니다.
 """
 
 
 SPEED_DEFAULTS_VERSION = 6  # 2: 0.4.1 동시 6(자동 조절)·2차 모델 auto·2차 생각 줄이기 / 3: 0.4.4 쪽 끝 확인 목록 없음 / 4: 0.6.0 조각 8줄 묶음·2차 조각 고해상 / 5: 0.6.2 조각 해상도 3단(media_res) / 6: 0.6.8 동시 8·책갈피 교정 정책 '확실한 것만'
-CLOSE_WAIT_SEC = 15.0       # 작업 중 창을 닫을 때 작업 스레드가 쪽을 마저 쓰기를 기다리는 한도
+CLOSE_WAIT_SEC = 15.0       # 저장 대기가 길어지면 안내를 바꾸는 시점
 PENDING_MAX = 30            # 결과 폴더가 아직 없는 책의 설정을 기억해 두는 책 수(전체 설정의 book_pending)
 
 
@@ -339,7 +345,7 @@ def finish_alert(rc, label: str, problems: list[str], *, local_first: bool = Fal
 
 
 def keep_waiting(alive: bool, since: float, now: float, limit: float = CLOSE_WAIT_SEC) -> bool:
-    """창을 닫을 때 작업 스레드를 더 기다릴지: 아직 살아 있고 한도 안이면 True."""
+    """창을 닫을 때 첫 대기 안내를 유지하는 구간이면 True."""
     return bool(alive) and (now - since) < limit
 
 
@@ -369,7 +375,7 @@ def result_dir_for(pdf: str) -> Path:
 
 def work_dir_for(pdf: str) -> Path:
     """작업 폴더(명령의 --work — 판독 기록·쪽 이미지·책별 설정 등): 결과 폴더 안의 '작업자료'. 이전 판이 작업 자료를 결과 폴더 맨 위에 펼쳐 둔
-    책은 그 자리 그대로 쓴다(저절로 옮기지 않는다 — [더 보기] → [결과 폴더 정리]로 옮긴다)."""
+    책은 그 자리 그대로 쓴다(저절로 옮기지 않는다 — [메뉴] → [결과 열기] → [결과 폴더 정리]로 옮긴다)."""
     return work_dir_in(result_dir_for(pdf))
 
 
@@ -466,7 +472,8 @@ FIG_KINDS = ("원형나경도", "산도", "계통도", "도식", "삽화", "복�
 def table_rows(w: Path) -> list[tuple]:
     """쪽별 상태 표의 줄 (PDF 쪽, 인쇄 쪽, 상태, 확인 필요, 도판). 판독 기록을 모두 읽으므로(700쪽이면 몇 초) 작업 스레드에서 부른다."""
     try:
-        st = json.loads((w / "state.json").read_text(encoding="utf-8"))
+        from .state import read_status_snapshot
+        st = read_status_snapshot(w)
         pages = st.get("pages", {})
         total = st.get("total_pages") or (max((int(k) for k in pages), default=0))
     except Exception:
@@ -544,7 +551,7 @@ RUN_TIP = ("준비 → 판독(1차·2차) → 3차 글자 판별 → 문서 → 
            "먼저 판독·모델 단계의 예상 비용을 한 창에 보여 주고 묻습니다.")
 PARTIAL_LABEL = '저장된 판독으로 HWPX 내보내기'
 STOP_TIP = "진행 중인 판독을 멈추고 저장된 쪽을 보존합니다. 다시 실행하면 남은 쪽부터 이어서 합니다."
-READY_CAP = "OCR은 기본 작업에서 이어갑니다. 내보내기에서는 저장된 판독으로 문서를 만듭니다."
+READY_CAP = "저장된 판독 기록으로 다시 출력할 수 있습니다."
 RUN_CAP = "중지하면 저장된 쪽은 남습니다."
 EMPTY_CAP = "먼저 원본을 고르세요."
 COPY_NOTE = "실행 중에는 지난 결과의 읽기용 사본을 엽니다."
@@ -1445,7 +1452,7 @@ class App(ResultNavigation, tk.Tk):
         self._cfg_loaded = copy.deepcopy(self.cfg)             # 읽은 그대로 — 저장할 때 이 창이 바꾼 값만 파일에 얹는다(write_config)
         self._style()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = min(self.px(1280), sw - 40), min(self.px(980), sh - 80)          # 너비 1280: 작업 탭이 두 단(논리 1200 이상)으로 보이게
+        w, h = min(self.px(1280), sw - 40), min(self.px(848), sh - 80)          # 너비 1280: 작업 탭이 두 단(논리 1200 이상)으로 보이게
         self.geometry(f"{w}x{h}"); self.minsize(min(self.px(960), w), min(self.px(640), h))
         self.q: queue.Queue = queue.Queue()
         self.running = False
@@ -1469,6 +1476,8 @@ class App(ResultNavigation, tk.Tk):
         if need_fx:
             threading.Thread(target=self._fetch_fx, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        from .gui_image_drop import install_image_drop
+        self._image_drop_enabled = install_image_drop(self)
 
     def px(self, v: float) -> int:
         """화면 배율에 맞춘 픽셀 수(글꼴은 Tk 가 알아서 키우지만 여백·그림은 직접 곱해야 한다)."""
@@ -1478,15 +1487,13 @@ class App(ResultNavigation, tk.Tk):
     FONT_CANDIDATES = ("Pretendard", "Pretendard Variable", "맑은 고딕", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "나눔고딕")
     MONO_CANDIDATES = ("D2Coding", "D2Coding ligature", "Cascadia Mono", "Consolas", "Noto Sans Mono CJK KR", "Menlo", "DejaVu Sans Mono")
     LOG_CANDIDATES = ("D2Coding", "D2Coding ligature", "Noto Sans Mono CJK KR")    # 진행 기록: 한글이 든 고정폭 글꼴이 있을 때만(Consolas 는 한글을 굴림으로 대신 그려 흐리다)
-    # 색 토큰('오로라' 테마 — 차가운 안개색 바탕 · 흰 카드 · 짙은 남색 글자 · 전기 남보라 강조). 대비는 WCAG 식으로 잰 값을 지킨다
-    # (INK·MUTED 는 PANEL·BG·QUIET 위에서 7:1 이상, 강조색 위 흰 글자 6:1 이상, EDGE 테두리 3:1 이상).
-    # 강조색(SEAL — 예전의 인주)은 주 실행 단추·고른 탭·켜진 체크·진행 막대에 쓰고, 실패는 RED 테두리 + '!'(채우지 않음).
-    # NAV_* 는 맨 위 명령 띠(짙은 남색 판) 전용, GLOW 는 띠 아래 빛줄의 끝 색(강조색 → 청록).
-    PALETTE = dict(BG="#eef1f6", PANEL="#ffffff", QUIET="#f3f5fa", FIELD="#ffffff", DIS_FIELD="#eceff4", LINE="#dde2ec", HAIR="#e9edf3",
-                   STRIPE="#f7f9fc", RULE="#c2cad8", EDGE="#7d889e", INK="#0e1525", INK_HI="#263048", MUTED="#4d586e",
-                   SEAL="#4f46e5", SEAL_HI="#3f37c9", SEAL_SOFT="#eceefe", SEAL_LINE="#c5c9fb", BAND="#667189",
-                   GREEN="#0b7a55", BLUE="#1f5fd0", RED="#b3212f", WARN="#8a5a00", SEL="#e0e5ff",
-                   NAV="#0b1120", NAV_HI="#1d2742", NAV_INK="#f4f6fb", NAV_MUTED="#9aa6c0", NAV_LINE="#263050", GLOW="#22d3ee")
+    # 화면 / 문서 / 작업 강조 / 상단 탐색. 어두운 바탕에는 NAV 계열과 GLOW를 쓴다.
+    PALETTE = dict(BG="#f0f4f8", PANEL="#ffffff", QUIET="#f3f7fa", FIELD="#ffffff", DIS_FIELD="#edf2f6", LINE="#dbe4eb", HAIR="#e8eef4",
+                   STRIPE="#f7fafc", RULE="#b9c9d7", EDGE="#76869b", INK="#102139", INK_HI="#203956", MUTED="#475a70",
+                   SEAL="#007865", SEAL_HI="#005e53", SEAL_SOFT="#e3f7f2", SEAL_LINE="#94d9ca", BAND="#617287",
+                   GREEN="#087351", BLUE="#225ec4", RED="#b3212f", WARN="#8a5a00", SEL="#d4f2ec", VIOLET="#6454ca",
+                   NAV="#0D1930", NAV_HI="#20344D", NAV_INK="#f8fbff", NAV_MUTED="#b9cce0", NAV_LINE="#2a4661",
+                   GLOW="#38efcc", HERO="#0D213B")
     # 예전 이름 → 새 토큰(아직 옛 이름을 쓰는 화면도 새 색으로). 옻칠(ACC)은 먹(INK)으로, 금빛 선(GOLD)은 없앰.
     LEGACY_COLORS = {"HEAD": "QUIET", "DIS": "QUIET", "BTN_HI": "QUIET", "BTN": "FIELD", "BTN_DN": "LINE", "TRACK": "LINE", "DIS_LINE": "LINE",
                      "FLINE": "RULE", "TRACK_HI": "RULE", "DIS_INK": "EDGE", "ACC": "INK", "FOCUS": "INK", "ACC_HI": "INK_HI", "ACC_DN": "SEAL_HI",
@@ -1586,6 +1593,15 @@ class App(ResultNavigation, tk.Tk):
         st.element_create("Quiet.border", "image", im, border=b, sticky="nsew", width=2 * b, height=2 * b)
         st.layout("Quiet.TFrame", [("Quiet.border", {"sticky": "nsew"})])
         st.configure("Quiet.TFrame", background=C["PANEL"])
+        im, b = box("welcome", P(16), C["HERO"], stretch=(128, 48))
+        st.element_create("WelcomeFrame.border", "image", im, border=b, sticky="nsew", width=2*b, height=2*b)
+        st.layout("Welcome.TFrame", [("WelcomeFrame.border", {"sticky": "nsew"})])
+        st.configure("Welcome.TFrame", background=C["BG"])
+        st.layout("BookHeader.TFrame", [("WelcomeFrame.border", {"sticky": "nsew"})])
+        st.configure("BookHeader.TFrame", background=C["PANEL"])
+        st.configure("Result.TMenubutton", background=C["QUIET"], foreground=C["INK"], borderwidth=1,
+                     relief="flat", padding=(P(8), P(5)), arrowcolor=C["SEAL"], bordercolor=C["LINE"])
+        st.map("Result.TMenubutton", background=[("active", C["SEAL_SOFT"])])
         # ---- 알약(판 번호·명령 이름)·꼬리표([아니요]면 뺌) — 글 길이에 맞춰 늘어나는 테두리 이름표 ----
         im, b = box("chip", P(10), C["PANEL"], C["EDGE"], bw, stretch=(32, 2))
         st.element_create("Chip.border", "image", im, border=b, sticky="nsew", width=2 * b, height=2 * b, padding=(P(8), P(1)))
@@ -1628,13 +1644,16 @@ class App(ResultNavigation, tk.Tk):
             st.map(sname, foreground=[("disabled", C["EDGE"]), *fg_map], background=[("active", bg), ("pressed", bg), ("disabled", bg)])
 
         off = (C["QUIET"], C["LINE"], 1.0)                           # 꺼진 단추: QUIET 판 · LINE 테두리 · EDGE 글자
-        normal = {"normal": (C["FIELD"], C["EDGE"], 1.0), "active": (C["QUIET"], C["INK"], 1.0), "pressed": (C["LINE"], C["INK"], 1.0), "disabled": off}
+        normal = {"normal": (C["FIELD"], C["RULE"], 1.0), "active": (C["SEAL_SOFT"], C["SEAL"], 1.0), "pressed": (C["LINE"], C["INK"], 1.0), "disabled": off}
         seal = {"normal": (C["SEAL"], None, 1.0), "active": (C["SEAL_HI"], None, 1.0), "pressed": (C["SEAL_HI"], None, 1.0), "disabled": off}
         seal_out = {"normal": (C["FIELD"], C["SEAL"], 1.5), "active": (C["SEAL_SOFT"], C["SEAL_HI"], 1.5), "pressed": (C["SEAL_SOFT"], C["SEAL_HI"], 1.5), "disabled": off}
         ink_line = {"normal": (C["FIELD"], C["INK"], 1.5), "active": (C["QUIET"], C["INK"], 1.5), "pressed": (C["LINE"], C["INK"], 1.5), "disabled": off}
         ink = {"normal": (C["INK"], None, 1.0), "active": (C["INK_HI"], None, 1.0), "pressed": (C["INK_HI"], None, 1.0), "disabled": off}
         seal_fg = (("active", C["SEAL_HI"]), ("pressed", C["SEAL_HI"]))
         button_style("TButton", normal, (P(14), P(4)), F["BODY"], C["INK"], 32)                                   # 보통(테두리)
+        welcome = {"normal": (C["GLOW"], None, 1.0), "active": ("#8dffe9", None, 1.0),
+                   "pressed": ("#25dbba", None, 1.0), "disabled": off}
+        button_style("Welcome.TButton", welcome, (P(22), P(6)), F["RUN"], C["NAV"], 44, bg=C["HERO"])
         button_style("Small.TButton", normal, (P(10), P(2)), F["CAP"], C["INK"], 28)                              # 판 안의 작은 단추
         button_style("QuietSmall.TButton", normal, (P(10), P(2)), F["BODY"], C["INK"], 28, bg=C["QUIET"])        # 조용한 판(QUIET) 위의 작은 단추
         button_style("Seal.TButton", seal, (P(18), P(6)), F["RUN"], "#ffffff", 48, r=12, focus="#ffffff")                            # 주 실행 — 돈이 듦(인주 채움)
@@ -1664,7 +1683,7 @@ class App(ResultNavigation, tk.Tk):
         clear, b = box("link_n", P(4), None, stretch=(32, 8))
         hover = img("link_h", A.rounded_box(2 * b + 32, 2 * b + 8, P(4), C["QUIET"]))
         st.element_create("Link.border", "image", clear, ("active", hover), border=b, sticky="nsew", width=2 * b, height=2 * b, padding=0)
-        under = (F["BODY_B"][0], F["BODY_B"][1], "bold", "underline")
+        under = F["BODY_B"]
         hover_q = img("link_hq", A.rounded_box(2 * b + 32, 2 * b + 8, P(4), C["LINE"]))
         st.element_create("QLink.border", "image", clear, ("active", hover_q), border=b, sticky="nsew", width=2 * b, height=2 * b, padding=0)
         for sname, font in (("QLink.TButton", under), ("QToggle.TButton", F["BODY_B"])):
@@ -1681,21 +1700,28 @@ class App(ResultNavigation, tk.Tk):
             st.map(sname, foreground=[("disabled", C["EDGE"])], background=[("active", bg)], font=[("disabled", font if sname == "SecToggle.TButton" else F["BODY_B"])])
         for sname in ("SecToggle.TButton", "SetToggle.TButton"):          # 왼쪽 끝을 섹션 제목·줄 이름에 맞춤(마우스를 올린 판의 모서리만큼만 들어감)
             st.configure(sname, padding=(0, P(2)))
-        # ---- 명령 띠(NAV)의 알약 탭: 고른 탭은 강조색 알약 + 흰 굵은 글, 보통은 NAV_MUTED, 마우스를 올리면 NAV_HI 알약, 실행 중 잠긴 탭은 흐리게 ----
+        for sname in ("QLink.TButton", "Link.TButton", "PageLink.TButton"):
+            st.configure(sname, foreground=C["SEAL_HI"])
+        st.configure("TNotebook", background=C["BG"], borderwidth=0, tabmargins=(0, 0, 0, P(4)))
+        st.configure("TNotebook.Tab", background=C["BG"], foreground=C["MUTED"], font=F["BODY_B"],
+                     padding=(P(12), P(7)), borderwidth=0, focuscolor=C["SEAL"])
+        st.map("TNotebook.Tab", foreground=[("disabled", C["EDGE"]), ("selected", C["SEAL_HI"])],
+               background=[("selected", C["PANEL"]), ("active", C["SEAL_SOFT"])])
+        # 상단 작업 탭
         NAV = C["NAV"]
-        pill_n, b = box("tab_n", P(15), None, stretch=(32, 2))
-        pill_s, _ = box("tab_s", P(15), C["SEAL"], stretch=(32, 2))
-        pill_h, _ = box("tab_h", P(15), C["NAV_HI"], stretch=(32, 2))
-        pill_d, _ = box("tab_d", P(15), C["NAV_HI"], C["NAV_LINE"], bw, stretch=(32, 2))
+        pill_n, b = box("tab_n", P(9), None, stretch=(32, 2))
+        pill_s, _ = box("tab_s", P(9), "#173d48", stretch=(32, 2))
+        pill_h, _ = box("tab_h", P(9), C["NAV_HI"], stretch=(32, 2))
+        pill_d, _ = box("tab_d", P(9), C["NAV_HI"], C["NAV_LINE"], bw, stretch=(32, 2))
         st.element_create("Tab.border", "image", pill_n, ("selected", "disabled", pill_d), ("selected", pill_s), ("active", "!disabled", pill_h),
                           border=b, sticky="nsew", width=2 * b, height=2 * b, padding=0)
         st.layout("Tab.TRadiobutton", [("Tab.border", {"sticky": "nsew", "children": [("Radiobutton.padding", {"sticky": "nsew", "children": [
             ("Radiobutton.focus", {"sticky": "", "children": [("Radiobutton.label", {"sticky": "nsew"})]})]})]})])
-        st.configure("Tab.TRadiobutton", background=NAV, foreground=C["NAV_MUTED"], font=F["TAB"], padding=(P(14), P(4), P(14), P(4)),
+        st.configure("Tab.TRadiobutton", background=NAV, foreground=C["NAV_MUTED"], font=F["TAB"], padding=(P(12), P(7), P(12), P(7)),
                      anchor="center", focuscolor=C["NAV_INK"], focusthickness=1)
-        st.map("Tab.TRadiobutton", foreground=[("selected", "#ffffff"), ("disabled", C["BAND"]), ("active", C["NAV_INK"])], font=[("selected", F["TAB_ON"])],
+        st.map("Tab.TRadiobutton", foreground=[("disabled", C["BAND"]), ("selected", C["GLOW"]), ("active", C["NAV_INK"])], font=[("selected", F["TAB_ON"])],
                background=[("active", NAV), ("disabled", NAV)])
-        # 명령 띠의 그림 단추([더 보기]): 평소 투명, 마우스를 올리면 NAV_HI 알약
+        # 전체 메뉴 단추는 포인터가 올라왔을 때만 배경을 그린다.
         st.element_create("NavBtn.border", "image", pill_n, ("active", "!disabled", pill_h), border=b, sticky="nsew", width=2 * b, height=2 * b, padding=0)
         st.layout("Nav.TButton", [("NavBtn.border", {"sticky": "nsew", "children": [("Button.padding", {"sticky": "nsew", "children": [
             ("Button.focus", {"sticky": "", "children": [("Button.label", {"sticky": "nsew"})]})]})]})])
@@ -1824,16 +1850,16 @@ class App(ResultNavigation, tk.Tk):
                       "expand": img("ic_expand", A.expand(P(12), C["MUTED"])),
                       "receipt_dis": img("ic_receipt_dis", A.receipt(P(14), C["EDGE"], 1.4)),          # 흐린 설정 줄(쓰이지 않는 모델 사용)의 영수증
                       "file": img("ic_file", A.file_doc(P(14), C["INK"])), "file_dis": img("ic_file_dis", A.file_doc(P(14), C["EDGE"])),
-                      "nav_set": img("ic_nav_set", A.sliders(P(15), C["NAV_MUTED"])), "nav_set_on": img("ic_nav_set_on", A.sliders(P(15), "#ffffff")),
+                      "nav_set": img("ic_nav_set", A.sliders(P(15), C["NAV_MUTED"])), "nav_set_on": img("ic_nav_set_on", A.sliders(P(15), C["GLOW"])),
                       "nav_set_dis": img("ic_nav_set_dis", A.sliders(P(15), C["BAND"])),
                       "nav_menu": img("ic_nav_menu", A.menu_lines(P(16), C["NAV_INK"])), "nav_menu_dis": img("ic_nav_menu_dis", A.menu_lines(P(16), C["BAND"])),
-                      "brand": img("ic_brand", A.brand_mark(P(26), C["SEAL"], C["GLOW"]))}
+                      "brand": img("ic_brand", A.brand_mark(P(32), C["SEAL"], C["GLOW"]))}
         self._circles = {k: img("step_" + k, A.step_circle(P(26), k, C["SEAL"], C["RULE"], C["RED"], C["PANEL"], self.scale))
                          for k in ("done", "now", "wait", "skip", "fail", "stop")}
 
     # ---------- 화면 부품 ----------
     def _tabs(self, parent, items: list[tuple[str, int]], var: tk.IntVar, command, images: dict | None = None) -> tk.Frame:
-        """명령 띠의 알약 탭(라디오 단추: 고른 탭은 강조색 알약 + 흰 굵은 글). 굵게 바뀌어도 너비가 흔들리지 않게 굵은 글 너비로 잡고,
+        """명령 띠의 알약 탭(라디오 단추: 고른 탭은 짙은 청록 바탕 + 민트색 글). 굵게 바뀌어도 너비가 흔들리지 않게 굵은 글 너비로 잡고,
         탭 소개(TAB_HINTS)는 풍선 도움말로 보인다. images 는 탭 값 → 글 앞 그림(상태별 그림 묶음)."""
         f = tk.Frame(parent, bg=self.colors["NAV"])
         try:
@@ -1890,6 +1916,7 @@ class App(ResultNavigation, tk.Tk):
             if dialog is not None and dialog.winfo_exists():
                 dialog.close()
             self._save_book(create=False)                    # 칸을 바꾸기 전에 — v_mode·v_pages·v_off 가 아직 앞 탭(앞 책)의 것
+        self._quick_start = False
         self._selected_tab = i
         self.v_tab.set(i)
         if i != 3:
@@ -1948,6 +1975,8 @@ class App(ResultNavigation, tk.Tk):
         if self._inputs_ready:
             self._sync_settings_summary()
             self.refresh_table()
+            if i in (0, 2):
+                App._sync_run_card(self)
         App._schedule_cards(self)
 
     def return_to_ocr(self):
@@ -1962,7 +1991,7 @@ class App(ResultNavigation, tk.Tk):
         return bool(v.get()) if v is not None else False
 
     def set_simple_view(self, simple: bool, save: bool = True) -> None:
-        """간단히 보기를 켜거나 끈다(명령 띠의 '자세히' 미닫이 · [더 보기] 메뉴). 간단히 보기는 꼭 필요한 것만 — 원본·쪽 범위 → 실행 → 진행 → 결과.
+        """간단히 보기를 켜거나 끈다(명령 띠의 '자세히' 미닫이 · 전체 메뉴). 간단히 보기는 꼭 필요한 것만 — 원본·쪽 범위 → 실행 → 진행 → 결과.
         이 책의 설정 판·단계별 설명 줄·비용 장부·고급 도구·긴 안내문은 자세히 보기에만 있고, 설정 탭은 갈래를 하나씩 본다. 값·동작은 두 보기에서 같다."""
         simple = bool(simple)
         self.v_simple.set(simple); self.v_detail.set(not simple)
@@ -1974,39 +2003,9 @@ class App(ResultNavigation, tk.Tk):
                 pass
         App._apply_view(self)
 
-    def _detail_only(self, widget):
-        """자세히 보기에만 보일 위젯으로 적어 둔다(간단히 보기에서는 자리째 뺀다 — _apply_view). 놓은 뒤에 불러야 한다."""
-        vars(self).setdefault("_detail_widgets", []).append({"w": widget, "info": None})
-        return widget
-
     def _apply_view(self) -> None:
         """지금 보기(간단히·자세히)대로 화면을 다시 놓는다. 위젯은 다시 만들지 않고 자리만 넣고 뺀다."""
         d = vars(self)
-        simple = App._simple(self)
-        for item in d.get("_detail_widgets", ()):
-            w = item["w"]
-            try:
-                manager = w.winfo_manager()
-                if simple and manager:
-                    if manager == "grid":
-                        item["info"] = ("grid", None); w.grid_remove()
-                    elif manager == "pack":
-                        info = w.pack_info(); info.pop("in", None)
-                        order = w.master.pack_slaves(); k = order.index(w)
-                        item["info"] = ("pack", info, order[k + 1] if k + 1 < len(order) else None)
-                        w.pack_forget()
-                elif not simple and not manager and item["info"]:
-                    if item["info"][0] == "grid":
-                        w.grid()
-                    else:
-                        _kind, info, nxt = item["info"]
-                        if nxt is not None and nxt.winfo_manager() == "pack":
-                            w.pack(before=nxt, **info)
-                        else:
-                            w.pack(**info)
-                    item["info"] = None
-            except tk.TclError:
-                pass
         for w in (d.get("_book_cards") or {}).values():
             w["stacked"] = None
             try:
@@ -2022,6 +2021,9 @@ class App(ResultNavigation, tk.Tk):
                 pass
         self._set_two = None
         App._layout_settings(self)
+        if d.get("_cards_ready"):
+            App._sync_book_card(self, self._active_input)
+            App._sync_run_card(self)
         App._place_cards(self)
 
     def _draw_glow(self, width: int) -> None:
@@ -2041,37 +2043,12 @@ class App(ResultNavigation, tk.Tk):
         except tk.TclError:
             pass
 
-    def _post_menu(self) -> None:
-        """명령 띠 오른쪽 끝의 [더 보기]: 자주 쓰지 않는 것을 한곳에 — OCR 모델 비교·교정 · 비용 미리 보기 · 보기 전환 · 고급 도구 · 도움말 · 업데이트 · 구성요소 점검."""
-        C = self.colors
-        m = tk.Menu(self, tearoff=False, bg=C["PANEL"], fg=C["INK"], activebackground=C["SEL"], activeforeground=C["INK"], disabledforeground=C["EDGE"],
-                    bd=0, relief="flat", font=self.fonts["BODY"])
-        busy = "disabled" if self.running else "normal"
-        ocr = vars(self).get("_selected_tab", 0) in (0, 2)
-        m.add_command(label="OCR 모델 비교·교정…", command=self.open_local_comparison, state=busy)
-        m.add_command(label="비용 미리 보기", command=self.do_estimate, state=busy if ocr and self.pdf() and not vars(self).get("_planning") else "disabled")
-        flat = bool(ocr and self.pdf() and self.work() == App.result_dir(self) and has_flat_work(App.result_dir(self)))
-        m.add_command(label="결과 폴더 정리…", command=self.tidy_result_folder, state=busy if flat else "disabled")
-        m.add_command(label="엔진 혼동 장부…", command=self.open_confusion_ledger)
-        m.add_separator()
-        m.add_checkbutton(label="자세히 보기", variable=self.v_detail, command=lambda: self.set_simple_view(not self.v_detail.get()))
-        m.add_command(label="고급 도구 접기" if self.v_adv.get() and not App._simple(self) else "고급 도구 펼치기", command=self.open_advanced_tools,
-                      state=busy if ocr else "disabled")
-        m.add_separator()
-        m.add_command(label="도움말", command=self.show_help)
-        m.add_command(label="업데이트 확인", command=self.check_updates, state=busy)
-        m.add_command(label="구성요소 점검" if is_frozen() else "패키지 설치·점검", command=self.install_packages, state=busy)
-        m.add_separator()
-        m.add_command(label=f"{APP_NAME} · 연어OCR {__version__}", state="disabled")
-        self._menu = m
-        b = self.b_menu
-        try:
-            m.tk_popup(b.winfo_rootx() + b.winfo_width() - m.winfo_reqwidth(), b.winfo_rooty() + b.winfo_height() + self.px(4))
-        finally:
-            m.grab_release()
+    def _post_menu(self) -> str:
+        from .gui_workspace_menu import post_menu
+        return post_menu(self)
 
     def open_advanced_tools(self) -> None:
-        """[더 보기] → 고급 도구: 간단히 보기라면 자세히 보기로 바꾸고 고급 도구 카드를 펼친다(이미 펼쳐져 있으면 접는다)."""
+        """[메뉴] → [보기·설정] → 고급 도구: 간단히 보기라면 자세히 보기로 바꾸고 고급 도구 카드를 펼친다(이미 펼쳐져 있으면 접는다)."""
         if App._simple(self):
             self.set_simple_view(False)
             if self.v_adv.get():
@@ -2109,7 +2086,7 @@ class App(ResultNavigation, tk.Tk):
         return f"AI: {first} · 안 되면 {self.v_provider.get()} API 키({self.v_model.get().strip() or '모델 없음'})"
 
     def _sync_settings_summary(self, *_):
-        document = "HWPX + DOCX" if self.v_docx.get() else "HWPX"
+        document = "HWPX + DOCX" if book_option(self, "docx", self.v_docx.get()) else "HWPX"
         if App._companion_pdf(self):
             document += " + 검색 PDF"
         if getattr(self, "v_layout", None) is not None and self.layout_key() == "flow":
@@ -2124,10 +2101,9 @@ class App(ResultNavigation, tk.Tk):
 
     def _build(self):
         C = self.colors; P = self.px
-        # ---- 명령 띠(56 · 짙은 남색 판 · 아래 강조색 → 청록 빛줄): 표지·이름 · 알약 탭 셋 · ……… 구성요소 상태 · '자세히' 미닫이 · [설정] · [더 보기] ----
-        # 예전 판의 둘째 줄([OCR 모델 비교·교정])·판 번호·[업데이트 확인]은 [더 보기] 메뉴로 모았다(모델 비교는 결과 단추에도).
+        # 작업 선택 · 표시 방식 · 설정 · 전체 메뉴
         NAV = C["NAV"]
-        hd = self._header = tk.Frame(self, bg=NAV, height=P(56)); hd.pack(fill="x"); hd.pack_propagate(False)
+        hd = self._header = tk.Frame(self, bg=NAV, height=P(62)); hd.pack(fill="x"); hd.pack_propagate(False)
         glow = self._header_rule = tk.Canvas(self, bg=C["SEAL"], height=max(2, P(2)), highlightthickness=0, borderwidth=0)
         glow.pack(fill="x")
         glow.bind("<Configure>", lambda e: App._draw_glow(self, e.width), add="+")
@@ -2136,9 +2112,11 @@ class App(ResultNavigation, tk.Tk):
         mark = tk.Label(name, image=self.icons["brand"], bg=NAV, bd=0); mark.pack(side="left", padx=(0, P(10)))
         word = tk.Label(name, text="연어OCR", font=self.fonts["APP"], bg=NAV, fg=C["NAV_INK"], bd=0); word.pack(side="left")
         for lab in (mark, word):
-            Tip(lab, f"{APP_NAME} {__version__} — {ABOUT}", self)
+            lab.configure(cursor="hand2")
+            lab.bind("<Button-1>", lambda e: workspace.quick_start(self))
+            Tip(lab, f"빠른 시작 (Alt+Home) · {APP_NAME} {__version__}", self)
         # 판 번호: 이름 바로 옆 작은 알약(누르면 업데이트 확인) — 어느 판이 떠 있는지 바로 보이게
-        self.l_version = tk.Label(name, text=f"v{__version__}", font=self.fonts["CAP_B"], bg=C["NAV_HI"], fg=C["NAV_INK"],
+        self.l_version = tk.Label(name, text=f"v{__version__}", font=self.fonts["CAP_B"], bg=C["NAV_HI"], fg=C["GLOW"],
                                   bd=0, padx=P(7), pady=P(1), cursor="hand2")
         # 알약의 아래 끝을 '연어OCR' 글자의 바닥선(밑줄 자리)에 맞춘다: 큰 글꼴의 descent 만큼 띄워 아래에 붙인다
         try:
@@ -2150,17 +2128,21 @@ class App(ResultNavigation, tk.Tk):
         Tip(self.l_version, f"연어OCR {__version__} · 누르면 새 판이 있는지 확인합니다", self)
         self.v_tab = tk.IntVar(value=0); self.v_tabhint = tk.StringVar(value=TAB_HINTS[0])     # 탭 소개는 탭마다 풍선 도움말로
         select = lambda: self.select_tab(self.v_tab.get())
-        tabs = self._tab_bar = self._tabs(hd, [("일반 OCR", 0), ("책갈피 OCR", 1), ("이미지 OCR", 2)], self.v_tab, select)
+        tabs = self._tab_bar = self._tabs(hd, [("일반 OCR", 0), ("책갈피 OCR", 1), ("이미지 OCR", 2)], self.v_tab, select,
+                                         images={i: workspace.navigation(self, name) for i, name in enumerate(("read", "collate", "image"))})
         tabs.pack(side="left")
         right = tk.Frame(hd, bg=NAV); right.pack(side="right", padx=(P(12), P(14)))
-        self.b_menu = ttk.Button(right, image=(self.icons["nav_menu"], "disabled", self.icons["nav_menu_dis"]), style="Nav.TButton", cursor="hand2",
+        self.b_menu = ttk.Button(right, text="메뉴", compound="left", image=(self.icons["nav_menu"], "disabled", self.icons["nav_menu_dis"]), style="Nav.TButton", cursor="hand2",
                                  command=lambda: App._post_menu(self))
         self.b_menu.pack(side="right")
-        Tip(self.b_menu, "더 보기 — OCR 모델 비교·교정 · 비용 미리 보기 · 도움말 · 업데이트 확인", self)
+        Tip(self.b_menu, "전체 메뉴 (Alt+M) · 원본 열기, 편집, 검수, 설정, 도움말", self)
         set_tab = self._tabs(right, [("설정", 3)], self.v_tab, select,
                              images={3: (self.icons["nav_set"], "selected", self.icons["nav_set_on"], "disabled", self.icons["nav_set_dis"])})
         set_tab.pack(side="right", padx=(P(6), P(2)))
         self._tab_buttons = list(tabs.winfo_children()) + list(set_tab.winfo_children())
+        # 화면 순서는 입력 수단부터, 내부 값은 기존 순서를 유지한다.
+        self._tab_buttons[2].pack_configure(before=self._tab_buttons[1])
+        workspace.shortcuts(self)
         self.v_simple = tk.BooleanVar(value=bool(self.cfg.get("simple_view", True)))       # 간단히 보기(기본) ↔ 자세히 보기 — 설정에 남긴다
         self.v_detail = tk.BooleanVar(value=not self.v_simple.get())
         self.ck_detail = ttk.Checkbutton(right, text="자세히", variable=self.v_detail, style="Nav.TCheckbutton", cursor="hand2",
@@ -2334,6 +2316,7 @@ class App(ResultNavigation, tk.Tk):
         self._rail_buttons = {}
         for key, text in self.SET_RAIL:
             rb = ttk.Radiobutton(rail, text=text, value=key, variable=self.v_set_rail, style="Rail.TRadiobutton", cursor="hand2",
+                                 image=workspace.icon(self, key, "MUTED", 16), compound="left",
                                  command=lambda: App._set_pick(self))
             rb.pack(fill="x", pady=(0, P(2)))
             self._rail_buttons[key] = rb
@@ -2378,7 +2361,7 @@ class App(ResultNavigation, tk.Tk):
             self.b_details = ttk.Button(parent, text="", command=self.toggle_details, style="Toggle.TButton", cursor="hand2")
             Tip(self.b_details, "2차 판독 모델 · 속도 · 2차 조각 · 판독 단계 · 1차 판독 · 호출 상한", self)
             return self.b_details
-        s = S["read"] = self._settings_section(common, "인식", "인식 방식과 이 PC의 OCR 엔진 · 모든 책 공통 · 세 OCR 탭이 함께 씀")
+        s = S["read"] = self._settings_section(common, "인식", "이 PC의 OCR 기본값 · 인식 문자와 단·줄 설정은 [이 책 설정]에서 책별로 변경 가능")
         b = s["body"]
 
         subhead(b, "방식", "어떻게 읽을지 · 어떤 글의 책인지")
@@ -2659,7 +2642,7 @@ class App(ResultNavigation, tk.Tk):
                                   "문맥 교정에서 그 모델이 고른 답은 그대로 쓰며 고르지 못한 후보는 원문대로 둡니다. 이번 모델로 다시 물으려면 이것을 끄십시오(호출이 듭니다). "
                                   "3차 판별을 모두 다시 물으려면 명령줄 --readjudicate.", self)
 
-        # ---- 이 책 — {원본 이름}(책별 설정 일곱 가지 — book_settings.json) ----
+        # ---- 이 책 — {원본 이름}(책별 설정 — book_settings.json) ----
         card = ttk.Frame(common, style="Card.TFrame", padding=(P(20), P(12), P(20), P(10)))
         bk = self._set_book = {"card": card}
         head = boxed(card); head.pack(fill="x", pady=(0, P(6)))
@@ -2670,8 +2653,8 @@ class App(ResultNavigation, tk.Tk):
         bk["title_tip"] = Tip(bk["title"], "", self)
         b = boxed(card); b.pack(fill="x")
         S["book"] = {"card": card, "head": head, "body": b}
-        self._btn(b, "이 책 설정… · 원본 분석·출력", self.make_book_rule,
-                  tip="원본 PDF·참고 OCR·양식·규칙을 함께 관리합니다. 아래 설정과 같은 책별 값을 사용합니다.").pack(anchor="w", pady=(0, P(8)))
+        self._btn(b, "이 책 설정… · 판독·서식·출력", self.make_book_rule,
+                  tip="쪽 범위, 읽기 방향, 편집 정교화와 출력 양식을 한곳에서 정합니다.").pack(anchor="w", pady=(0, P(8)))
         self._btn(b, "기존 OCR 재검수·재판독…", self.do_recheck).pack(anchor="w", pady=(0, P(8)))
 
         def pages(parent):
@@ -2773,7 +2756,7 @@ class App(ResultNavigation, tk.Tk):
         sv.bind("<Configure>", lambda ev: App._fit_save_row(self, bk, ev.width))
 
         # ---- 문서 만들기(모든 책 공통 · 모델 호출 없음) ----
-        s = S["docs"] = self._settings_section(common, "문서 만들기", "모든 책 공통 · 모델 호출 없음")
+        s = S["docs"] = self._settings_section(common, "문서 만들기", "모든 책의 기본값 · 책별 출력 설정이 우선합니다")
         b = s["body"]
         grades = [("초록", "g"), (" 3차 자형 판별로 고름 · ", ""), ("파랑", "b"), (" 확인 권장 · ", ""), ("빨강〔〕", "r"), (" 원본 확인 필수", "")]
         checks = (("hl", "확인 등급 색 (초록·파랑·빨강)", self.v_hl, grades,
@@ -3075,7 +3058,7 @@ class App(ResultNavigation, tk.Tk):
         App._sync_template_label(self)
 
     def _sync_settings_book(self) -> None:
-        """'이 책 — {원본 이름}' 머리(작은 도장 · 부제 '아래 7가지(고급 포함)는 이 책에만 적용됩니다 · {탭} 탭에서 고른 책')와 바닥의 저장 상태(이 책의 설정 판과 같은 말)."""
+        """'이 책 — {원본 이름}' 머리(작은 도장 · 부제 '판독과 출력 설정을 이 책에 저장합니다 · {탭} 탭에서 고른 책')와 바닥의 저장 상태(이 책의 설정 판과 같은 말)."""
         bk = vars(self).get("_set_book")
         if bk is None:
             return
@@ -3083,8 +3066,8 @@ class App(ResultNavigation, tk.Tk):
         pdf = self.pdf(); scope = "이미지 OCR" if self._active_input == 2 else "일반 OCR"
         _title, chars, _fname = book_title(pdf)
         bk["title"].configure(text=f"이 책 — {Path(pdf).name}" if pdf else "이 책 — 원본 없음")
-        bk["sub"].configure(text=f"아래 7가지(고급 포함)는 이 책에만 적용됩니다 · {scope} 탭에서 고른 책" if pdf
-                            else f"{scope} 탭에서 원본을 고르면 아래 7가지(고급 포함)는 그 책의 값으로 바뀝니다")
+        bk["sub"].configure(text=f"판독과 출력 설정을 이 책에 저장합니다 · {scope} 탭에서 고른 책" if pdf
+                            else f"{scope} 탭에서 원본을 고르면 그 책의 판독과 출력 설정을 불러옵니다")
         App._set_seal(self, bk, "seal", chars, large=False)
         bk["title_tip"].text = self.v_docbook.get()
         state = App._book_save_state(self)
@@ -3249,9 +3232,9 @@ class App(ResultNavigation, tk.Tk):
                 return False
         return True
 
-    def _normalization_opts(self):
+    def _normalization_opts(self, draft=None):
         from .hwpx_output_rules import conversion_flags
-        options = conversion_flags(self)
+        options = conversion_flags(self, draft)
         variable = vars(self).get("v_punctuation_rules")
         if variable is not None and variable.get().strip():
             options += ["--punctuation-rules", variable.get().strip()]
@@ -3260,6 +3243,7 @@ class App(ResultNavigation, tk.Tk):
             options += ['--hanja-rules', variable.get().strip()]
         variable=vars(self).get('v_yu_policy')
         policy=_label_key(YU_POLICY_LABELS,variable.get()) if variable is not None else 'classical'
+        policy = (draft or {}).get('yu_policy', policy)
         if policy and policy!='classical':options+=['--yu-policy',policy]
         return options
 
@@ -3318,6 +3302,8 @@ class App(ResultNavigation, tk.Tk):
                                      command=lambda: App._toggle_locked_book(self, tab))
         w["row_toggle"].pack(side="right", padx=(0, P(12)))
         Tip(w["row_toggle"], "실행 중에는 고칠 수 없습니다 — 펼치면 이 책의 설정을 읽기 전용으로 봅니다", self)
+        if not images:
+            w["welcome"] = workspace.build_welcome(self, parent)
         # ---- 펼친 카드 ----
         card = w["card"] = ttk.Frame(parent, style="Card.TFrame", padding=(P(20), P(16)))
         card.pack(fill="x")
@@ -3327,23 +3313,32 @@ class App(ResultNavigation, tk.Tk):
         body.bind("<Configure>", lambda e: App._layout_book(self, w, e.width))
         App._layout_book(self, w, 10 ** 6)
         gap = P(10) if images else P(12)
-        # 정체 열 · 머리: 도장 + 제목 + 파일 이름(원본이 없으면 '원본을 고르십시오' + 안내)
-        top = tk.Frame(ident, bg=C["PANEL"]); top.grid(row=0, column=0, sticky="ew")
-        w["seal"] = tk.Frame(top, bg=C["PANEL"]); w["seal"].pack(side="left", padx=(0, P(10) if images else P(14)))
+        # 정체 열 · 머리: 도장 + 제목 + 파일 이름(원본이 없으면 열기 안내)
+        top = ttk.Frame(ident, style="BookHeader.TFrame", padding=(P(16), P(11 if images else 13)))
+        top.grid(row=0, column=0, sticky="ew")
+        w["seal"] = tk.Frame(top, bg=C["HERO"])
         if images:
-            w["title"] = L(top, "", "NUM"); w["title"].pack(side="left")
-            w["fname"] = L(top, "", "CAP", "MUTED", wrap=True); w["fname"].pack(side="left", fill="x", expand=True, padx=(P(10), 0), pady=(P(4), 0))
-            w["sub"] = L(ident, "이미지를 여러 장 고르면 이름의 숫자 순서로 한 권으로 묶습니다.", "BODY", "MUTED", wrap=True)
+            L(top, image=workspace.icon(self, "image", "GLOW"), bg="HERO").pack(side="left", padx=(0, P(10)))
+            w["title"] = L(top, "", "SECTION", "NAV_INK", "HERO")
+            w["title"].pack(side="left")
+            w["fname"] = L(top, "", "CAP", "NAV_MUTED", "HERO", anchor="e", width=1)
+            w["fname"].pack(side="right", fill="x", expand=True, padx=(P(12), 0))
         else:
-            tt = tk.Frame(top, bg=C["PANEL"]); tt.pack(side="left", fill="x", expand=True)
-            w["title"] = L(tt, "", "TITLE", wrap=True); w["title"].pack(fill="x")
-            w["fname"] = L(tt, "", "BODY", "MUTED", wrap=True); w["fname"].pack(fill="x")
+            w["seal"].pack(side="left", padx=(0, P(14)))
+            w["coverage"] = tk.Canvas(top, width=P(54), height=P(54), bg=C["HERO"], bd=0, highlightthickness=0)
+            Tip(w["coverage"], "선택한 쪽 범위 가운데 저장된 판독 기록이 있는 비율입니다.", self)
+            tt = tk.Frame(top, bg=C["HERO"]); tt.pack(side="left", fill="x", expand=True)
+            w["title"] = L(tt, "", "TITLE", "NAV_INK", "HERO", wrap=True); w["title"].pack(fill="x")
+            w["fname"] = L(tt, "", "BODY", "NAV_MUTED", "HERO", wrap=True); w["fname"].pack(fill="x")
         w["title_tip"] = Tip(w["fname"], "", self)
+        w["title_tip_full"] = Tip(w["title"], "", self)
         if images:
-            # 큰 원본 상자(168): 누르면 초점 → Ctrl+V · 오른쪽 메뉴 · 두 번 누르면 원본. 빈 상자 가운데 먹 단추 [이미지 붙여넣기](마우스만 쓰는 길)
-            from .gui_preview import ImageInputPreview
-            pv = self.image_preview = ImageInputPreview(ident, variable=variables["pdf"], paste=self.paste_screenshot, open_source=self.open_source,
-                                                        height=P(168), colors=self.colors, fonts=self.fonts, scale=self.scale, zoom_icon=self.icons["expand"])
+            from .gui_image_board import ImageBoard
+            pv = self.image_preview = ImageBoard(
+                ident, app=self, pages=variables["pages"], variable=variables["pdf"], paste=self.paste_screenshot,
+                open_source=self.open_source, height=P(228), colors=self.colors, fonts=self.fonts, scale=self.scale,
+                zoom_icon=self.icons["expand"],
+            )
             pv.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
             pb = self._btn(pv.canvas, " 이미지 붙여넣기", lambda: (self.paste_screenshot(), pv.canvas.focus_set()), style="QuietInk.TButton",
                            image=(self.icons["clip"], "disabled", self.icons["clip_dis"]), compound="left",
@@ -3351,22 +3346,9 @@ class App(ResultNavigation, tk.Tk):
             pv.set_empty_widget(pb)
             w["counts_line"] = self._counts_line(ident); w["counts_line"]["frame"].grid(row=3, column=0, sticky="w", pady=(gap, 0))
         else:
-            # 수치 3칸(위아래 LINE · 칸 사이 LINE 세로줄)
-            cf = tk.Frame(ident, bg=C["PANEL"]); cf.grid(row=1, column=0, sticky="ew", pady=(gap, 0))
-            hl = max(1, P(1))
-            tk.Frame(cf, bg=C["LINE"], height=hl).grid(row=0, column=0, columnspan=5, sticky="ew")
-            tk.Frame(cf, bg=C["LINE"], height=hl).grid(row=2, column=0, columnspan=5, sticky="ew")
-            w["counts"] = []
-            for i, name in enumerate(("대상", "판독 기록", "새로 읽을")):
-                if i:
-                    tk.Frame(cf, bg=C["LINE"], width=hl).grid(row=1, column=2 * i - 1, sticky="ns")
-                cell = tk.Frame(cf, bg=C["PANEL"]); cell.grid(row=1, column=2 * i, sticky="nsew", padx=(P(14) if i else 0, 0), pady=P(6))
-                L(cell, name, "CAP", "MUTED").pack(anchor="w")
-                vf = tk.Frame(cell, bg=C["PANEL"]); vf.pack(anchor="w")
-                num = L(vf, "—", "NUM"); num.pack(side="left")
-                unit = L(vf, "", "BODY"); unit.pack(side="left", anchor="s", padx=(P(2), 0), pady=(0, P(3)))
-                w["counts"].append((num, unit))
-                cf.columnconfigure(2 * i, weight=1, uniform="counts")
+            cf = tk.Frame(ident, bg=C["PANEL"])
+            cf.grid(row=1, column=0, sticky="ew", pady=(gap, 0))
+            w["counts"] = workspace.metrics(self, cf)
             # 원본 경로(가운데 줄임 · 풍선 전체 경로 · 오른쪽 클릭 '경로 복사')
             pr = w["path_row"] = tk.Frame(ident, bg=C["PANEL"]); pr.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
             L(pr, image=self.icons["folder_muted"]).pack(side="left", padx=(0, P(7)))
@@ -3386,15 +3368,16 @@ class App(ResultNavigation, tk.Tk):
         sall = self._btn(sp, "전체", lambda v=variables["pages"]: v.set(""), style="Small.TButton", tip="비우면 원본 전체를 판독합니다.")
         sall.configure(width=0); sall.pack(side="left", padx=(P(6), 0))
         if images:
-            w["pick"] = self._btn(br, "이미지 고르기…", self.choose_images, tip="이미지를 여러 장 고르면 이름의 숫자 순서로 한 권으로 묶습니다.")
-            w["clear"] = self._btn(br, "입력 비우기", self.clear_image_input,
-                                   tip="불러온 이미지 선택과 쪽 범위를 모두 비우고 새 입력을 기다립니다. 저장된 원본·판독 기록·결과는 보존합니다.")
-            w["pick"].pack(side="left"); w["clear"].pack(side="left", padx=(P(8), 0))
+            w["pick"] = self._btn(br, "이미지 고르기…", lambda: self.choose_images(append=True),
+                                  tip="이미지를 선택해 마지막 쪽 뒤에 추가합니다. 여러 장은 파일 이름의 숫자 순서로 넣습니다.")
+            w["clear"] = self._btn(br, "입력 관리  ▾", lambda: workspace.image_menu(self, w["clear"]),
+                                   tip="캡처 붙여넣기, 새로 열기, 원본 보기, 입력 비우기")
+            w["pick"].pack(side="left")
         else:
             buttons=w['rule_actions']=tk.Frame(br,bg=C['PANEL']); buttons.pack(side='left',fill='x',expand=True)
             w["pick"] = self._btn(buttons, "PDF 고르기…", self.choose_pdf, tip="판독할 스캔 PDF를 고릅니다.")
             w["rules"] = self._btn(buttons, "이 책 설정…", lambda: App.make_book_rule(self),
-                                   tip="원본 PDF·참고 OCR HWPX·양식 HWPX·책별 규칙을 한곳에서 설정합니다.")
+                                   tip="쪽 범위, 인식 문자, 편집 정교화, 양식과 책별 규칙을 이 PDF에 저장합니다.")
             w["source"] = self._btn(buttons, "원본 보기", self.open_source, lock=False, tip="고른 원본 PDF를 엽니다 — 열기만 하므로 실행 중에도 눌립니다.")
             buttons.bind('<Configure>',lambda event:App._fit_rule_actions(self,w,event.width))
             App._fit_rule_actions(self,w,1)
@@ -3413,8 +3396,9 @@ class App(ResultNavigation, tk.Tk):
         ph = tk.Frame(panel, bg=Q); ph.pack(fill="x")
         L(ph, "이 책의 설정", "SECTION", bg="QUIET").pack(side="left")
         w["panel_cap"] = L(ph, "", "CAP", "MUTED", bg="QUIET"); w["panel_cap"].pack(side="left", padx=(P(10), 0), pady=(P(2), 0))
-        w["fix"] = self._btn(ph, "설정에서 고치기", lambda: self.select_tab(3), style="QLink.TButton",
-                             tip="설정 탭에서 이 책의 설정(쪽 범위·인쇄 쪽수·읽기 방향·문서 짜임·양식·짜임 규칙·획 굵기)을 고칩니다.")
+        w["fix"] = self._btn(ph, "설정에서 고치기" if images else "이 책 설정…",
+                             lambda: self.open_book_settings() if images else self.make_book_rule(),
+                             style="QLink.TButton", tip="현재 책의 판독 범위, 서식과 출력 방식을 고칩니다.")
         w["fix"].pack(side="right")
         w["fold"] = ttk.Button(ph, text=" 잠김 · 접기 ▴", image=self.icons["lock"], compound="left", style="QToggle.TButton", cursor="hand2",
                                command=lambda: App._toggle_locked_book(self, tab))
@@ -3473,7 +3457,7 @@ class App(ResultNavigation, tk.Tk):
         """책 카드 안 두 열(정체 330 : 판 380, 사이 20) ↔ 판을 정체 아래로(안 너비 < 730). 간단히 보기에서는 '이 책의 설정' 판과 결과 저장 줄을 빼고
         정체 열 하나만 — 쪽 범위는 단추 줄 오른쪽 끝의 칸(simple_pages)으로 고친다."""
         simple = App._simple(self)
-        stacked = "simple" if simple else width < self.px(730)
+        stacked = "simple" if simple else width < self.px(1100 if w.get("tab") == 2 else 730)
         if stacked == w.get("stacked"):
             return
         w["stacked"] = stacked; body, P = w["body"], self.px
@@ -3580,7 +3564,7 @@ class App(ResultNavigation, tk.Tk):
         for c in holder.winfo_children():
             c.destroy()
         if chars:
-            self._seal(holder, chars, large=large).pack()
+            self._seal(holder, chars, large=large, bg=holder.cget("bg")).pack()
         else:
             holder.configure(width=1, height=1)                         # 마지막 자식을 없애도 Tk 틀은 그 크기를 그대로 쥐고 있다 — 빈 자리가 제목을 밀지 않게
         pad = holder.pack_info().get("padx") if holder.winfo_manager() == "pack" else None
@@ -3631,13 +3615,18 @@ class App(ResultNavigation, tk.Tk):
         return "changed" if self._book_values() != self._book.get("loaded") else "saved"
 
     def _common_line(self) -> str:
-        """'모든 책 공통: ChatGPT (OpenAI) gpt-4.1 · 자동 교정 3가지' (+ HWPX와 함께 만드는 것)."""
+        """공통 기본값과 현재 책의 출력 옵션을 구분해 표시한다."""
         on = [n for n, v in (("간체→번체", self.v_traditional), ("한국 표준 한자체", vars(self).get("v_korean_forms")),
                              ("云/雲", self.v_yun), ("중문부호", self.v_punctuation)) if v is not None and v.get()]
         fix = "자동 교정 4가지" if len(on) == 4 else ("자동 교정: " + " · ".join(on) if on else "자동 교정 끔")
-        also = (["DOCX"] if self.v_docx.get() else []) + (["검색 가능한 PDF"] if App._companion_pdf(self) else [])
-        return (f"모든 책 공통: {self.v_provider.get()} {self.v_model.get().strip()} · {fix}"
-                + (" · HWPX와 함께 " + " · ".join(also) if also else ""))
+        also = (["DOCX"] if book_option(self, "docx", self.v_docx.get()) else []) + (["문자 PDF"] if App._companion_pdf(self) else [])
+        summary = f"공통 설정  {self.v_provider.get()} {self.v_model.get().strip()} · {fix}"
+        if "v_hwpx_auto_layout" in vars(self) and self.pdf():
+            from .gui_hwpx_layout import Publication, enabled
+            if enabled(self):
+                form = Publication.read(self)
+                also.insert(0, f"편집 정교화 {form.body:g} pt · {form.line}%")
+        return summary + ("\n이 책 출력  " + " · ".join(also) if also else "")
 
     # ---- 다시 그리기 ----
     def _schedule_cards(self, *_):
@@ -3659,13 +3648,13 @@ class App(ResultNavigation, tk.Tk):
                 if not self.running:
                     self._run_result = None; self._ledger_live = False
                 App._load_ledger(self)
+            App._request_counts(self)  # Clear stale page counts and click targets before rendering the new scope.
             App._sync_book_card(self, self._active_input)
             App._sync_run_card(self)
             App._sync_ledger(self)
             App._sync_progress(self)
             App._apply_source_lock(self)
             App._sync_settings(self)
-            App._request_counts(self)
         except tk.TclError:
             pass
 
@@ -3677,38 +3666,52 @@ class App(ResultNavigation, tk.Tk):
         if 'rule_label' in w:
             try: name=resolve_preset(App.preset_ref(self)).label
             except PresetError: name=preset_label(App.preset_ref(self))
-            w['rule_label'].configure(text='책별 규칙: '+name)
+            from .gui_hwpx_layout import Publication, enabled
+            info = "책별 규칙   " + name
+            if App._simple(self) and self.pdf() and enabled(self):
+                settings = Publication.read(self)
+                info += f"     ·     편집 정교화   {settings.body:g} pt   /   줄 간격 {settings.line}%"
+            w['rule_label'].configure(text=info)
         images = tab == 2
         pdf = self._input_vars[tab]["pdf"].get().strip()
         title, chars, fname = book_title(pdf)
+        if images and pdf:
+            if re.fullmatch(r"이미지(정리|모음)-[0-9a-f]{16,20}\.pdf", fname):
+                title, chars = ("순서를 정리한 이미지", "정리") if fname.startswith("이미지정리") else ("이미지 모음", "모음")
+                fname = "원본 유지  ·  새 묶음"
+            elif batch := re.fullmatch(r"(.+) \((\d+)장 [0-9a-f]{8}\)\.pdf", fname):
+                title, fname = batch[1], f"이미지 {batch[2]}장"
+            else:
+                fname = Path(pdf).suffix.lstrip(".").upper()
+            title = elide_middle(title, self._font("SECTION"), self.px(340))
         locked = self.running and d.get("_running_cmd") not in (None, "", "update")
         if not locked:
             w["expanded"] = False
         collapsed = locked and not w["expanded"]
-        if collapsed != w.get("collapsed"):
-            w["collapsed"] = collapsed
-            if collapsed:
-                w["card"].pack_forget(); w["row"].pack(fill="x")
-            else:
-                w["row"].pack_forget(); w["card"].pack(fill="x")
-            if d.get("_host") is not None:
-                self.after_idle(self._fit_host)
-        App._set_seal(self, w, "seal", chars, large=not images)
+        welcome = tab == 0 and not pdf and not locked and App._simple(self)
+        workspace.show_source(self, w, collapsed, welcome)
         App._set_seal(self, w, "row_seal", chars, large=False)
-        if pdf:
-            w["title"].configure(text=title, font=F["NUM" if images else "TITLE"]); w["fname"].configure(text=fname)
-        else:
-            w["title"].configure(text="원본을 고르십시오", font=F["TITLE"]); w["fname"].configure(text="" if images else "PDF 한 권 또는 이미지 파일·폴더")
-        w["title_tip"].text = pdf
+        w["title_tip"].text = w["title_tip_full"].text = pdf
         if images:
-            if pdf:
-                w["sub"].grid_remove()
+            w["title"].configure(text=title or "이미지 열기")
+            w["fname"].configure(text=fname or "여러 장은 파일 이름의 숫자 순으로 정렬")
+            w["pick"].configure(text="이미지 추가…" if pdf else "이미지 고르기…", style="TButton" if pdf else "Ink.TButton")
+            if pdf and not w["clear"].winfo_manager():
+                w["clear"].pack(side="left", after=w["pick"], padx=(self.px(8), 0))
+            elif not pdf:
+                w["clear"].pack_forget()
+            if pdf and not App._simple(self):
+                w["counts_line"]["frame"].grid()
             else:
-                w["sub"].grid(row=1, column=0, sticky="ew")
-            (w["fname"].pack_forget if not pdf else lambda: w["fname"].pack(side="left", fill="x", expand=True, padx=(self.px(10), 0), pady=(self.px(4), 0)))()
+                w["counts_line"]["frame"].grid_remove()
+        else:
+            App._set_seal(self, w, "seal", chars, large=True)
+            w["title"].configure(text=title or "PDF 열기")
+            w["fname"].configure(text=fname or "판독할 PDF를 선택하세요.")
         w["row_title"].configure(text=title or "원본 없음"); w["row_fname"].configure(text=fname)
         counts = d.get("_counts") if tab == self._active_input else None
         vals = [counts.get(k) for k in ("target", "records", "to_read")] if counts and pdf else [None] * 3
+        workspace.update_coverage(self, w, vals, App._simple(self) and not collapsed)
         for line in [w["row_counts"]] + ([w["counts_line"]] if images else []):
             for k, v in zip(("target", "records", "to_read"), vals):
                 line[k].configure(text="—" if v is None else f"{v:,}"); line[k + "_u"].configure(text="" if v is None else "쪽")
@@ -3716,10 +3719,15 @@ class App(ResultNavigation, tk.Tk):
             num.configure(text="—" if v is None else f"{v:,}"); unit.configure(text="" if v is None else "쪽")
         if not images:
             if pdf:
-                w["path_row"].grid(); App._fit_path(self, w)
+                if App._simple(self):
+                    w["path_row"].grid_remove()
+                else:
+                    w["path_row"].grid()
+                    App._fit_path(self, w)
             else:
                 w["path_row"].grid_remove()
             w["pick"].configure(style="TButton" if pdf else "Ink.TButton")
+            w["rules"].configure(style="Ink.TButton" if pdf else "TButton")
         w["out_label"].configure(text="현재 결과의 문서 폴더" if pdf else "문서 폴더 · 원본을 고르면 표시됩니다")
         # 이 책의 설정 판
         if locked:
@@ -3734,7 +3742,7 @@ class App(ResultNavigation, tk.Tk):
         App._sync_panel(self, tab, w)
 
     def _sync_panel(self, tab: int, w: dict) -> None:
-        """'이 책의 설정' 판의 값(책별 설정 일곱 가지 — 인쇄 쪽수는 값이 있을 때만)·모든 책 공통 줄·저장 상태."""
+        """'이 책의 설정' 판의 값(책별 설정 — 인쇄 쪽수는 값이 있을 때만)·모든 책 공통 줄·저장 상태."""
         C, F = self.colors, self.fonts
         flow = self.layout_key() == "flow"
         w["v_mode"].configure(text=self._mode_vars[2 if tab == 2 else 0].get() + (" (이미지 몫)" if tab == 2 else ""))
@@ -3802,41 +3810,8 @@ class App(ResultNavigation, tk.Tk):
 
     # ---- 수치(대상 · 판독 기록 · 새로 읽을) ----
     def _request_counts(self, refresh: bool = False) -> None:
-        """원본·쪽 범위·다시 판독이 바뀌면(또는 refresh — 실행이 끝난 뒤) 작업 스레드에서 state.book_counts 로 센다. 결과는 큐 ('counts', 번호, 값)."""
-        d = vars(self)
-        if not d.get("_cards_ready"):
-            return
-        pdf = self.pdf(); key = (pdf, self.v_pages.get().strip(), bool(self.v_force.get()))
-        if not refresh and key == d.get("_counts_key"):
-            return
-        self._counts_key = key; self._counts = None
-        if not refresh and key[0] != (d.get('_ocr_coverage') or (None,))[0]:
-            self._ocr_coverage = None
-        self._counts_seq = seq = d.get("_counts_seq", 0) + 1
-        if not pdf:
-            self._strip_pages, self._strip_marks = [], {}
-            return
-        work = self.work()
-
-        def count():
-            try:
-                res = book_counts(pdf, work, key[1], key[2])
-            except Exception:
-                res = None                                              # 쪽 범위를 읽지 못함·원본을 열지 못함 — 수치는 '—'(실행하면 명령이 까닭을 알린다)
-            self.q.put(("counts", seq, res))
-            marks = None
-            if res is not None:
-                try:
-                    pages = target_pages(pdf, key[1])
-                    from .gui_run_start import recorded_pages
-                    full_count = len(target_pages(pdf, '')) if key[1] else len(pages)
-                    saved = {n for n in recorded_pages(work) if n <= full_count}
-                    marks = {'pages': pages, 'marks': page_marks(work, pages, key[2]),
-                             'coverage': (pdf, full_count, saved)}
-                except Exception:
-                    marks = None
-            self.q.put(("pagemap", seq, marks))                           # 쪽 띠(실행 전): 기록 있음 · 실패 · 남음
-        threading.Thread(target=count, daemon=True, name="book-counts").start()
+        from .gui_counts import request
+        request(self, refresh)
 
     def _counts_done(self, seq: int, res: dict | None) -> None:
         if seq == vars(self).get("_counts_seq"):
@@ -3886,69 +3861,85 @@ class App(ResultNavigation, tk.Tk):
         run = ttk.Frame(parent, style="Card.TFrame", padding=(P(18), P(16)))         # select_tab 이 실행 자리(_run_slot)에 넣고 뺀다
         b = tk.Frame(run, bg=C["PANEL"]); b.pack(fill="both", expand=True); b.columnconfigure(0, weight=1)
         head = tk.Frame(b, bg=C['PANEL']); head.grid(row=0, column=0, sticky='ew')
-        L(head, 'OCR·내보내기', 'SECTION').pack(side='left')
+        workspace.heading(self, head, "read", "OCR 실행")
         self._btn(head, "설정 바꾸기", lambda: self.select_tab(3), style="Link.TButton", lock=False,
                   tip="판독기·모델·자동 교정·문서 옵션(모든 책 공통)과 이 책의 설정을 설정 탭에서 고칩니다.").pack(side="right")
         top = tk.Frame(b, bg=C["PANEL"]); top.grid(row=1, column=0, sticky="ew", pady=(P(6), 0))
-        self.l_run_summary = L(top, "", "BODY_B", wrap=True); self.l_run_summary.pack(fill="x")
+        self.l_run_summary = L(top, "", "CAP", "MUTED", wrap=True); self.l_run_summary.pack(fill="x")
         Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Antigravity(Google) → ChatGPT → Claude 순으로 "
                                 "쓰고(API 요금 없음), 구독을 쓸 수 없으면(한도·로그인 풀림) 설정 「AI 판독기」 ② 의 API 키와 모델로 넘어갑니다"
                                 "(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
-        from .gui_document_actions import start_ocr, choose_export, export_menu, review_menu, open_ai_document_editor
+        from . import gui_document_actions
+        from .gui_document_actions import start_ocr, choose_export, export_menu
         self.b_run = self._btn(b, RUN_TEXT, lambda: start_ocr(self), style="Seal.TButton", tip=RUN_TIP)
-        self.b_run.grid(row=2, column=0, sticky="ew", pady=(P(8), 0))
-        self.b_run_pdf = self._btn(b, RUN_PDF_TEXT, lambda: choose_export(self, pdf_only=True),
-                                   style="SealOut.TButton", tip="저장된 판독 기록으로 검색 가능한 PDF를 만듭니다.")
+        self.b_run.grid(row=2, column=0, sticky="ew", pady=(P(12), 0))
+        section = tk.Frame(b, bg=C["PANEL"])
+        section.grid(row=4, column=0, sticky="ew", pady=(P(20), P(10)))
+        workspace.heading(self, section, "result", "문서 내보내기")
+        self.b_export = self._btn(section, EXPORT_TEXT, lambda: export_menu(self, self.b_export), style="Toggle.TButton")
+        self.b_export.pack(side="right")
         actions = tk.Frame(b, bg=C["PANEL"])
-        actions.grid(row=4, column=0, sticky="ew", pady=(P(6), 0))
-        self.b_hwpx_export = self._btn(actions, "HWPX로 출력", lambda: choose_export(self),
+        actions.grid(row=5, column=0, sticky="ew")
+        exports = tk.Frame(actions, bg=C["PANEL"])
+        exports.pack(fill="x", pady=(0, P(5)))
+        exports.columnconfigure((0, 1), weight=1, uniform="format")
+        self.b_hwpx_export = self._btn(exports, "HWPX로 출력", lambda: choose_export(self), padding=(P(4), P(4)),
                                        style="SealOut.TButton", tip="저장된 판독 기록에 이 책의 문서 짜임과 양식을 적용합니다.")
-        self.b_hwpx_export.pack(fill="x")
+        self.b_run_pdf = self._btn(exports, RUN_PDF_TEXT, lambda: choose_export(self, pdf_only=True), padding=(P(4), P(4)),
+                                   style="SealOut.TButton", tip="저장된 판독 기록으로 검색 가능한 PDF를 만듭니다.")
+        self.b_hwpx_export.grid(row=0, column=0, sticky="ew", padx=(0, P(4)))
+        self.b_run_pdf.grid(row=0, column=1, sticky="ew", padx=(P(4), 0))
         from .gui_hwpx_layout import add_controls
         add_controls(self, actions)
-        self.b_export = self._btn(actions, EXPORT_TEXT, lambda: export_menu(self, self.b_export))
-        self.b_export.pack(fill="x", pady=(P(6), 0))
-        self.b_run_pdf.grid(row=3, column=0, sticky="ew", pady=(P(6), 0))
-        stops = tk.Frame(b, bg=C["PANEL"]); stops.grid(row=5, column=0, sticky="ew", pady=(P(6), 0))
+        stops = self._stop_row = tk.Frame(b, bg=C["PANEL"])
+        stops.grid(row=3, column=0, sticky="ew", pady=(P(8), 0))
         self.b_stop = ttk.Button(stops, text="■  중지", command=self.do_stop, state="disabled", style="Stop.TButton", cursor="hand2")
         self.b_stop.pack(fill="x")
         Tip(self.b_stop, STOP_TIP, self)
-        for btn in (self.b_run, self.b_run_pdf, self.b_stop, self.b_hwpx_export, self.b_export):
+        for btn in (self.b_run, self.b_run_pdf, self.b_stop, self.b_hwpx_export):
             btn.configure(width=1)                                          # 글 길이로 오른쪽 단(340)을 넓히지 않는다 — 단 너비를 다 쓰고, 긴 글(실행 중)은 끝을 줄임
         self.t_run_status = App._rich_line(self, b)                        # 중지를 누른 뒤·끝난 뒤(·입력을 비운 뒤의 안내)만 — v_status
         self.l_run_cap = L(b, "", "CAP", "MUTED", wrap=True); self.l_run_cap.grid(row=7, column=0, sticky="ew", pady=(P(8), 0))
         opens = tk.Frame(b, bg=C["PANEL"]); opens.grid(row=8, column=0, sticky="ew", pady=(P(12), 0))
         opens.columnconfigure(0, weight=1, uniform="open"); opens.columnconfigure(1, weight=1, uniform="open")
         tk.Frame(opens, bg=C["HAIR"], height=max(1, P(1))).grid(row=0, column=0, columnspan=2, sticky="ew")      # 실행 | 결과 — 한 카드 안의 두 걸음
-        L(opens, "결과", "SECTION").grid(row=1, column=0, columnspan=2, sticky="w", pady=(P(10), P(8)))
-        ai_editor = self._btn(opens, "AI 문서 편집", lambda: open_ai_document_editor(self),
+        review = tk.Frame(opens, bg=C["PANEL"])
+        review.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(P(14), P(9)))
+        workspace.heading(self, review, "book", "결과")
+        self.b_review_tools = workspace.disclosure(self, review, "검수 도구", "review")
+        self.b_review_tools.pack(side="right")
+        ai_editor = self.b_ai_editor = self._btn(opens, "AI 문서 편집", lambda: gui_document_actions.open_ai_document_editor(self),
             tip="원본 PDF와 HWPX를 열고 자연어로 편집한 결과를 미리 봅니다.",
-            padding=(P(6), P(4)))
+            style="Ink.TButton", image=(workspace.icon(self, "ai", "GLOW"), "disabled", workspace.icon(self, "ai", "EDGE")),
+            compound="left", padding=(P(6), P(7)))
         ai_editor.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.b_open_hwpx = self._btn(opens, "HWPX 열기", self.open_hwpx, lock=False, tip="이 원본의 가장 최근 완성 HWPX를 엽니다(중간 저장본은 제외). " + COPY_TIP)
         self.b_open_pdf = self._btn(opens, "문자 PDF 열기", self.open_textlayer, lock=False, tip="이 원본에서 마지막으로 만든 찾기·복사가 되는 PDF를 엽니다. " + COPY_TIP)
         self.b_open_review = self._btn(opens, "검수 화면", self.open_review, lock=False, tip="원본 위에 영역 상자를 그린 검수 화면(review.html)을 엽니다(열기만 함).")
         self.b_open_work = self._btn(opens, "결과 폴더", self.open_work, lock=False, tip="결과 폴더(쪽 이미지·판독 기록·문서·검수 화면·교정 기록)를 엽니다.")
-        for k, btn in enumerate((self.b_open_hwpx, self.b_open_work, self.b_open_review, self.b_open_pdf)):
-            btn.configure(padding=(P(6), P(4)))
-            btn.grid(row=3 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0))
-        self.b_open_result_editor = self._btn(opens, "검수·편집 ▾", lambda: review_menu(self, self.b_open_result_editor), lock=False,
+        self.b_open_result_editor = self._btn(opens, "나란히 대조·편집", self.open_result_editor, lock=False,
             tip="현재 원본과 완성된 HWPX를 한 쪽씩 나란히 보고 직접 수정합니다. 원본 HWPX는 보존하고 교정본에 저장합니다.")
-        self.b_open_result_editor.configure(padding=(P(6), P(4)))
-        self.b_open_result_editor.grid(row=5, column=0, sticky="ew", padx=(0, P(3)), pady=(P(6), 0))
         self.b_comparison = self._btn(opens, "모델 비교·교정", self.open_local_comparison,
-            tip="로컬 OCR 모델의 결과를 비교하고 원본 옆에서 교정합니다. AI 재검증은 전송 범위를 확인한 뒤 따로 실행합니다. 책갈피 OCR에서는 [더 보기] 메뉴로 엽니다.")
-        self.b_comparison.configure(padding=(P(6), P(4)))
-        self.b_comparison.grid(row=5, column=1, sticky="ew", padx=(P(3), 0), pady=(P(6), 0))
+            tip="로컬 OCR 모델의 결과를 비교하고 원본 옆에서 교정합니다. AI 재검증은 전송 범위를 확인한 뒤 따로 실행합니다. 책갈피 OCR에서는 [메뉴] → [검수·교정]으로 엽니다.")
+        for k, btn in enumerate((self.b_open_hwpx, self.b_open_pdf, self.b_open_result_editor,
+                                 self.b_open_work, self.b_open_review, self.b_comparison)):
+            btn.configure(padding=(P(6), P(5)))
+            btn.grid(row=3 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0))
         self._build_result_selector(opens)
-        for secondary in (self.b_open_pdf, self.b_open_review, self.b_comparison):
-            App._detail_only(self, secondary)
+        self._file_actions = (head, top, self.b_run, section, actions, opens)
+        self._export_choices = exports
+        self._defaults_panel = workspace.build_defaults(self, b)
+        self._book_hint = ttk.Frame(b, style="Quiet.TFrame", padding=P(14))
+        self._hint_title = L(self._book_hint, "", "BODY_B", "SEAL_HI", "QUIET", compound="left")
+        self._hint_title.pack(anchor="w")
+        self._hint_body = L(self._book_hint, "", "CAP", "MUTED", "QUIET", wrap=True)
+        self._hint_body.pack(fill="x", pady=(P(6), 0))
         self.l_copy_note = L(b, COPY_NOTE, "CAP", "MUTED", wrap=True)      # 실행 중에만
         # ---- 장부 ----
         led = self._led_card = ttk.Frame(self._work, style="Card.TFrame", padding=(P(18), P(16)))    # _place_cards 가 오른쪽 단(한 단이면 진행 아래)에
         lb = self._led_body = tk.Frame(led, bg=C["PANEL"]); lb.pack(fill="both", expand=True); lb.columnconfigure(0, weight=1)
         head = self._led_head = tk.Frame(lb, bg=C["PANEL"]); head.grid(row=0, column=0, sticky="ew")
-        self._led_title = L(head, "장부", "SECTION"); self._led_title.pack(side="left")
+        self._led_title = workspace.heading(self, head, "docs", "비용 장부")
         self.l_led_cap = L(head, "", "CAP", "MUTED", wrap=True)          # 긴 캡션('이 명령은 따로 셈 — …')은 줄을 바꿔 오른쪽 단(340)을 넓히지 않게
         self.l_led_cap.pack(side="left", fill="x", expand=True, padx=(P(8), P(6)), pady=(P(2), 0))
         self._led_cap_below = False
@@ -4004,12 +3995,22 @@ class App(ResultNavigation, tk.Tk):
         self.l_run_summary.configure(text=App._ai_summary(self))
         from .gui_hwpx_layout import sync_controls
         sync_controls(self)
+        if "_stop_row" in d:
+            empty = not has and not running and App._simple(self)
+            changed = d.get("_show_defaults") != empty
+            workspace.refresh_sidebar(self, empty, running)
+            if changed and d.get("_cards_ready"):
+                App._place_cards(self)
+            workspace.place_exports(self)
         counts = d.get('_counts') or {}
         records = counts['records'] if 'records' in counts else App._n_records(self.pdf()) if has else 0
         if not running:
             coverage = d.get('_ocr_coverage')
             has_saved = records or (coverage and coverage[0] == self.pdf() and coverage[2])
-            self.b_run.configure(text=RESUME_TEXT if has_saved and counts.get('to_read', 1) else RUN_TEXT)
+            resume = has_saved and counts.get('to_read', 1)
+            chosen = has and d.get("_active_input") == 2 and self.v_pages.get().strip()
+            text = ("선택한 쪽 OCR 이어하기" if resume else "선택한 쪽 OCR 시작") if chosen else (RESUME_TEXT if resume else RUN_TEXT)
+            self.b_run.configure(text=text)
         parts = []
         if running and d.get("_stop_requested"):
             parts = [(self.v_status.get(), "plain")]
@@ -4032,6 +4033,10 @@ class App(ResultNavigation, tk.Tk):
         else:
             cap = READY_CAP
         self.l_run_cap.configure(text=cap)
+        if not (running or res or (has and not App._simple(self))):
+            self.l_run_cap.grid_remove()
+        else:
+            self.l_run_cap.grid()
         target = None
         if not running and res and res.get("kind") in ("ok", "partial"):
             if res.get("cmd") in ("run", "build"):
@@ -4043,7 +4048,7 @@ class App(ResultNavigation, tk.Tk):
             if str(btn.cget("style")) != want:
                 btn.configure(style=want)
         if running:
-            self.l_copy_note.grid(row=8, column=0, sticky="ew", pady=(P(6), 0))
+            self.l_copy_note.grid(row=9, column=0, sticky="ew", pady=(P(6), 0))
         else:
             self.l_copy_note.grid_remove()
 
@@ -4578,14 +4583,16 @@ class App(ResultNavigation, tk.Tk):
         b = tk.Frame(card, bg=C["PANEL"]); b.pack(fill="both", expand=True); b.columnconfigure(0, weight=1)
         header = tk.Frame(b, bg=C['PANEL']); header.grid(row=0, column=0, sticky='ew')
         head = tk.Frame(header, bg=C['PANEL']); head.pack(fill='x')
-        L(head, "진행", "SECTION").pack(side="left")
+        workspace.heading(self, head, "flow", "작업 현황")
         self.l_pill = ttk.Label(head, text="준비됨", style="Pillidle.TLabel"); self.l_pill.pack(side="left", padx=(P(10), 0))
+        self.b_progress_tools = workspace.disclosure(self, head, "진행 상세", "progress")
+        self.b_progress_tools.pack(side="right", padx=(P(10), 0))
         self.l_pct = L(head, '이번 작업 0%', 'BODY_B'); self.l_pct.pack(side='right')
         self.progress = ttk.Progressbar(head, style="Panel.Bar.Horizontal.TProgressbar", mode="determinate", maximum=1000, value=0)
         self.progress.pack(side="left", fill="x", expand=True, padx=(P(10), P(12)))
         Tip(self.progress, "전체 진행 — 단계마다 걸리는 시간의 어림 무게로 셈(판독이 대부분)", self)
         self.l_ocr_coverage = L(header, '', 'CAP_B'); self.l_ocr_coverage.pack(anchor='w', pady=(P(6), 0))
-        self.l_output_coverage = L(header, '', 'CAP', 'MUTED'); self.l_output_coverage.pack(anchor='w', pady=(P(2), 0))
+        self.l_output_coverage = L(header, "", "CAP", "MUTED")
         # 단계 띠: 열마다 동그라미 + 이음줄 / 이름(+ 영수증) / (3번) 꼬리표 / 상태 줄 / 비용 줄 — 줄 하나 = Label 하나(한 줄에 표지 둘을 두지 않음)
         band = self._band = tk.Frame(b, bg=C["PANEL"]); band.grid(row=1, column=0, sticky="ew", pady=(P(14), 0))
         self._band_cols: list[dict] = []
@@ -4984,8 +4991,18 @@ class App(ResultNavigation, tk.Tk):
                 self.l_ocr_coverage.configure(text=f'전체 OCR 기록 {recorded:,}/{total:,}쪽 · 남은 {total - recorded:,}쪽')
             else:
                 self.l_ocr_coverage.configure(text='전체 OCR 기록 확인 중…' if self.pdf() else '')
+            if self.pdf():
+                if not self.l_ocr_coverage.winfo_manager():
+                    self.l_ocr_coverage.pack(anchor="w", pady=(self.px(6), 0))
+            elif self.l_ocr_coverage.winfo_manager():
+                self.l_ocr_coverage.pack_forget()
             seen = d.get('_seen') if phase in ('running', 'done') else None
-            self.l_output_coverage.configure(text=G.document_output_status(seen or {}, phase=phase, result=res))
+            status = G.document_output_status(seen or {}, phase=phase, result=res)
+            self.l_output_coverage.configure(text=status)
+            if status:
+                self.l_output_coverage.pack(anchor="w", pady=(self.px(2), 0))
+            elif self.l_output_coverage.winfo_manager():
+                self.l_output_coverage.pack_forget()
         if not (phase == "running" and not cmd):                        # 이미지 묶기·키 확인은 막대를 스스로 움직인다(_bundle_msg)
             self.progress.configure(value=self._bar_value(frac))
         led = d.get("_ledger"); live = bool(d.get("_ledger_live")) and led is not None
@@ -4997,7 +5014,7 @@ class App(ResultNavigation, tk.Tk):
                                without=live and led.get("choice") == "without", counts=counts, rows=(led or {}).get("rows"), est=est, ctx_model=ctx,
                                local_first=bool(local_first))
             App._draw_band(self, view)
-            self._task_row.grid_remove(); self._band.grid()
+            self._task_row.grid_remove()
         else:
             tv = G.task_view(cmd, label, phase=phase, result=res)
             self.l_task_circle.configure(image=self._circles[tv["circle"]], text="!" if tv["circle"] == "fail" else "")
@@ -5025,6 +5042,7 @@ class App(ResultNavigation, tk.Tk):
             self._strip.grid(row=4, column=0, sticky="ew", pady=(self.px(8), 0))
         elif not show and self._strip.winfo_manager():
             self._strip.grid_remove()
+        workspace.sync_progress(self, phase, cmd in G.RUN_CMDS)
         App._sync_collate_progress(self, phase, cmd, label, res)
 
     def _big_right(self, phase: str, cmd: str, res, led, est: str) -> tuple[list, bool]:
@@ -5345,7 +5363,7 @@ class App(ResultNavigation, tk.Tk):
 
     def _show_page_row(self, page: int) -> None:
         """[쪽별 상태] 탭을 열고 그 쪽 줄로 굴려 고른다(실행 중에도). 표가 비어 있으면 새로 채운 뒤에(_fill_table)."""
-        self.v_nb.set(1); self.nb.select(1)
+        workspace.open_log(self, 1)
         for iid in self.table.get_children():
             vals = self.table.item(iid, "values")
             if vals and str(vals[0]) == str(page):
@@ -5388,8 +5406,8 @@ class App(ResultNavigation, tk.Tk):
             when = f"걸린 시간 {fmt_duration(res.get('elapsed') or 0)} · 이번 명령 호출 {'—' if calls is None else f'{calls:,}회'}"
         else:
             rows = d.get("collate_rows") or []
-            line = f"구획 대조 — 색인한 구획 {len(rows):,}개" if rows else "구획 대조 — 구획 색인 뒤에 나옴"
-            when = "지난 시간 — · 남은 시간 — · 이번 명령 호출 —"
+            line = f"색인한 구획 {len(rows):,}개" if rows else "구획 색인 대기"
+            when = ""
         self.l_cline.configure(text=line); self.l_ctime.configure(text=when)
         parts = []
         if mine and phase == "running" and d.get("_stop_requested"):
@@ -5473,7 +5491,7 @@ class App(ResultNavigation, tk.Tk):
         """기록 카드(일반·이미지·책갈피 OCR이 함께 씀): 밑줄 탭 [진행 기록 | 쪽별 상태] · 오른쪽 '단계만 다시 하기 · PDF 글자층 넣기 외' [고급 도구 ▸]
         (실행 중에는 잠김 — '실행 중에는 고급 도구를 쓸 수 없습니다'), 아래는 진행 기록(지난 줄 MUTED · 마지막 줄 먹)과 쪽별 상태 표. 남은 높이를 채운다."""
         C, P, L = self.colors, self.px, self._lab
-        card = ttk.Frame(parent, style="Card.TFrame", padding=(P(4), 0, P(4), P(4)))
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(P(8), P(5), P(8), P(8)))
         b = tk.Frame(card, bg=C["PANEL"]); b.pack(fill="both", expand=True)
         head = tk.Frame(b, bg=C["PANEL"]); head.pack(fill="x")
         self.v_nb = tk.IntVar(value=0)
@@ -5481,10 +5499,12 @@ class App(ResultNavigation, tk.Tk):
         zero = max(1, self._font("BODY").measure("0"))
         self._nb_tabs = []
         for text, val in (("진행 기록", 0), ("쪽별 상태", 1)):
-            rb = ttk.Radiobutton(tabs, text=text, value=val, variable=self.v_nb, command=lambda: self.nb.select(self.v_nb.get()), cursor="hand2",
+            rb = ttk.Radiobutton(tabs, text=text, value=val, variable=self.v_nb, command=lambda: workspace.open_log(self, self.v_nb.get()), cursor="hand2",
                                  style="SubTab.TRadiobutton", width=-(-self._font("BODY_B").measure(text) // zero))
             rb.pack(side="left", fill="y", padx=(0, P(2)))
             self._nb_tabs.append(rb)
+        self.b_log_toggle = workspace.disclosure(self, head, "기록", "log")
+        self.b_log_toggle.pack(side="right", padx=(0, P(6)))
         self.b_adv = self._btn(head, "고급 도구 ▴" if self.v_adv.get() else "고급 도구 ▸", self.toggle_advanced, style="Toggle.TButton",
                                tip="단계별 실행(①~⑥)과 도구(3차 글자 판별 · 혼동 장부 · 비교 다시 계산 · PDF 글자층 넣기 · 검수 결과 기록 · 패키지 · 도움말)를 펼칩니다. 실행 중에는 쓸 수 없습니다.")
         self.b_adv.pack(side="right", padx=(0, P(6)))
@@ -5500,6 +5520,8 @@ class App(ResultNavigation, tk.Tk):
         self.log.bind("<Configure>", lambda _e: self.log.see("end-2c"), add="+")      # 카드가 접히고 펼쳐져 높이가 바뀌어도 마지막 줄이 보이게
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.log.yview); self.log.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.log.pack(side="left", fill="both", expand=True)
+        self._log_hint = L(lf, "작업을 시작하면 쪽별 판독과 문서 저장 기록이 여기에 표시됩니다.", "CAP", "MUTED")
+        self._log_hint.place(relx=0.5, rely=0.5, anchor="center")
         nb.add(lf, text="진행 기록")
         tf = tk.Frame(nb, bg=C["PANEL"])
         self.table = ttk.Treeview(tf, columns=("pdf", "print", "status", "unc", "figs"), show="headings", height=4)
@@ -5516,6 +5538,7 @@ class App(ResultNavigation, tk.Tk):
         d = vars(self)
         if d.get("_nb_tabs") is None:
             return
+        workspace.sync_log(self)
         collate = tab == 1
         page_tab = self._nb_tabs[1]
         if collate:
@@ -5528,7 +5551,7 @@ class App(ResultNavigation, tk.Tk):
             self.nb.tab(1, state="normal")
             if not page_tab.winfo_manager():
                 page_tab.pack(side="left", fill="y", padx=(0, self.px(2)))
-            if App._simple(self):                                  # 간단히 보기: 고급 도구는 [더 보기] 메뉴에서
+            if App._simple(self):                                  # 간단히 보기: 고급 도구는 전체 메뉴에서
                 for w in (self.b_adv, self.l_adv_cap):
                     w.pack_forget()
             elif not self.b_adv.winfo_manager():
@@ -5545,12 +5568,12 @@ class App(ResultNavigation, tk.Tk):
         act2 = self._build_collate_run(self._collate_cols["run"])
         settings = tk.Frame(self._footer, bg=self.colors["PANEL"], padx=P(24), pady=P(12))
         self._btn(settings, "설정 저장", self.save_settings, style="FootInk.TButton", lock=False,
-                  tip="지금 설정을 저장합니다(실행할 때와 창을 닫을 때도 저절로 저장). 쪽 범위·인쇄 쪽수·읽기 방향·문서 짜임·양식·짜임 규칙·획 굵기는 "
+                  tip="지금 설정을 저장합니다(실행할 때와 창을 닫을 때도 저절로 저장). 판독 범위, 읽기 방향, 서식과 양식은 "
                       "이 책의 결과 폴더(book_settings.json)에도 — 결과 폴더가 아직 없으면 실행할 때 남깁니다.").pack(side="left")
         self._btn(settings, "OCR로 돌아가기", self.return_to_ocr, style="Foot.TButton", lock=False).pack(side="left", padx=(P(10), 0))
         self.v_auto_update = tk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
         self.b_update = self._btn(settings, "업데이트 확인", self.check_updates, style="Foot.TButton",
-                                  tip="지금 새 판이 있는지 확인합니다(명령 띠의 [더 보기] → [업데이트 확인]과 같음). 실행 중에는 잠깁니다.")
+                                  tip="지금 새 판이 있는지 확인합니다(명령 띠의 [메뉴] → [도움말·업데이트] → [업데이트 확인]과 같음). 실행 중에는 잠깁니다.")
         self.b_update.pack(side="right", padx=(P(10), 0))
         au = ttk.Checkbutton(settings, text="시작할 때 업데이트 확인", variable=self.v_auto_update, command=self._save_update_preference)
         au.pack(side="right", padx=(P(16), 0))
@@ -5582,8 +5605,8 @@ class App(ResultNavigation, tk.Tk):
 
     def _place_cards(self) -> None:
         """카드 놓기(명세 §6.1·§6.4). 일반·이미지 OCR — 두 단: 책·진행·고급 도구(펼쳤을 때)·기록 | 실행·장부(아래로 늘어남),
-        한 단: 책 → 실행 → 진행 → 장부 → 고급 도구 → 기록(실행·중지가 위에 남게). 책갈피 OCR — 두 단: 교정할 문서·구획·기록 | 교정 실행·진행,
-        한 단: 교정할 문서 → 교정 실행 → 구획 → 진행 → 기록. 카드는 탭 틀의 자식이라 열 틀에 grid(in_=…)로 옮긴다(위젯을 다시 만들지 않음).
+        한 단: 책 → 실행 → 진행 → 장부 → 고급 도구 → 기록. 책갈피 OCR — 두 단: 교정할 문서·구획·진행·기록 | 교정 실행,
+        한 단: 교정할 문서 → 구획 → 교정 실행 → 진행 → 기록. 카드는 탭 틀의 자식이라 열 틀에 grid(in_=…)로 옮긴다(위젯을 다시 만들지 않음).
         기록 카드(self.nb)는 하나 — 보이는 탭의 왼쪽 열 맨 아래에 두고 남은 높이를 채운다(설정 탭에서는 숨김)."""
         d = vars(self)
         if d.get("_prog_card") is None or d.get("_log_card") is None:
@@ -5600,8 +5623,18 @@ class App(ResultNavigation, tk.Tk):
         if led is None:
             self._led_card.grid_remove()
         work, cl = self._work, d.get("_collate_cols")
-        if two:
-            work.columnconfigure(0, weight=1, minsize=P(796)); work.columnconfigure(1, weight=0, minsize=P(340))
+        spread = simple and two and not self.running
+        # In the compact workspace reserve the upper right for actions. The log,
+        # and the workflow when there is no source, use the whole window width.
+        self._work_left.columnconfigure(1, minsize=P(366) if spread else 0)
+        if spread:
+            work.columnconfigure(0, weight=1, minsize=0)
+            work.columnconfigure(1, weight=0, minsize=0)
+            self._work_right.grid_remove()
+            left = [self._book_slot, self._prog_card, log]
+            right = []
+        elif two:
+            work.columnconfigure(0, weight=1, minsize=P(780)); work.columnconfigure(1, weight=0, minsize=P(366))
             self._work_right.grid(row=0, column=1, sticky="nsew", padx=(P(16), 0))
             left = [self._book_slot, self._prog_card, adv, log]
             right = [self._run_slot, led]
@@ -5614,22 +5647,32 @@ class App(ResultNavigation, tk.Tk):
         self._work_left.grid(row=0, column=0, sticky="nsew")
         App._grid_column(self, self._work_left, left, log if tab in (0, 2) else None)
         App._grid_column(self, self._work_right, right, led if two else None)
+        if spread:
+            empty = d.get("_show_defaults", False)
+            self._run_slot.grid(in_=self._work_left, row=0, column=1, rowspan=1 if empty else 2,
+                                sticky="new", padx=(P(16), 0), pady=0)
+            self._run_slot.lift()
+            if empty:
+                self._prog_card.grid_configure(columnspan=2)
+            if tab in (0, 2):
+                log.grid_configure(columnspan=2)
         if cl:
             tab2, cleft, cright = cl["tab"], cl["left"], cl["right"]
             if two:
-                tab2.columnconfigure(0, weight=1, minsize=P(796)); tab2.columnconfigure(1, weight=0, minsize=P(340))
+                tab2.columnconfigure(0, weight=1, minsize=P(780)); tab2.columnconfigure(1, weight=0, minsize=P(366))
                 cright.grid(row=0, column=1, sticky="nsew", padx=(P(16), 0))
-                left = [cl["doc"], cl["sections"], log]
-                right = [cl["run"], cl["prog"]]
+                left = [cl["doc"], cl["sections"], cl["prog"], log]
+                right = [cl["run"]]
             else:
                 tab2.columnconfigure(0, weight=1, minsize=0); tab2.columnconfigure(1, weight=0, minsize=0)
                 cright.grid_remove()
-                left = [cl["doc"], cl["run"], cl["sections"], cl["prog"], log]
+                left = ([cl["run"], cl["prog"], cl["doc"], cl["sections"], log] if self.running else
+                        [cl["doc"], cl["sections"], cl["run"], cl["prog"], log])
                 right = []
             tab2.rowconfigure(0, weight=1)
             cleft.grid(row=0, column=0, sticky="nsew")
             App._grid_column(self, cleft, left, log if tab == 1 else None)
-            App._grid_column(self, cright, right, cl["prog"] if two else None)
+            App._grid_column(self, cright, right)
         if tab == 3:
             log.grid_remove()
         App._sync_log_head(self, tab)
@@ -5647,10 +5690,15 @@ class App(ResultNavigation, tk.Tk):
                 continue
             if w is vars(self).get("_log_card") and w is not stretch:
                 continue
-            w.grid(in_=master, row=r, column=0, sticky="nsew", pady=(P(14) if r else 0, 0))
+            w.grid(in_=master, row=r, column=0, columnspan=1, rowspan=1, padx=0, sticky="nsew", pady=(P(14) if r else 0, 0))
             w.lift()
             if w is stretch:
-                master.rowconfigure(r, weight=1, minsize=P(120) if w is vars(self).get("_log_card") else 0)
+                log = w is vars(self).get("_log_card")
+                if log and not workspace.expanded(self, "log"):
+                    # Keep the folded header at its natural height.
+                    master.rowconfigure(r + 1, weight=1)
+                else:
+                    master.rowconfigure(r, weight=1, minsize=P(120) if log else 0)
             r += 1
         master.columnconfigure(0, weight=1)
 
@@ -5750,155 +5798,16 @@ class App(ResultNavigation, tk.Tk):
 
     # ---------- 책갈피 교정 탭 ----------
     def _build_collate_tab(self, tab):
-        """책갈피 OCR 탭(명세 §6.4, F_collate): 왼쪽 '교정할 문서'·'구획 (책갈피·제목)'·기록 | 오른쪽 340 '교정 실행'·'진행'.
-        카드는 탭 틀의 자식이고 _place_cards 가 열 틀에 grid(in_=…)로 놓는다(한 단이면 교정할 문서 → 교정 실행 → 구획 → 진행 → 기록)."""
-        from .collate.labels import POLICIES, ANCHOR_SOURCES
-        C, P, L = self.colors, self.px, self._lab
-        self.v_hwpx = tk.StringVar(value=self.cfg.get("hwpx", "")); self.v_pdf2 = tk.StringVar(value=self.cfg.get("collate_pdf", "")); self.v_find = tk.StringVar()
-        self.v_policy = tk.StringVar(value=POLICIES.get(self.cfg.get("collate_policy", "sure"), POLICIES["sure"]))
-        self.v_cmemo = tk.StringVar(value=MEMO_LABELS.get(self.cfg.get("collate_memo", "none"), MEMO_LABELS["none"]))
-        self.v_hstyles = tk.StringVar(value=self.cfg.get("heading_styles", ""))
-        self.v_asrc = tk.StringVar(value=ANCHOR_SOURCES.get(self.cfg.get("anchor_source", "auto"), ANCHOR_SOURCES["auto"]))
-        self.v_cforce = tk.BooleanVar(value=False)
-        self.collate_rows: list[dict] = []
-        cl = self._collate_cols = {"tab": tab, "left": ttk.Frame(tab), "right": ttk.Frame(tab)}    # 열 틀을 먼저(카드가 그 위에 보이게)
-        c = cl["doc"] = ttk.Frame(tab, style="Card.TFrame", padding=(P(20), P(16)))
-        b = tk.Frame(c, bg=C["PANEL"]); b.pack(fill="both", expand=True); b.columnconfigure(1, weight=1)
-        L(b, "교정할 문서", "SECTION").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, P(8)))
-        rows = (("PDF", self.v_pdf2, "PDF 고르기…", self.pick_pdf2, "책갈피가 든 원본 PDF. 비우면 일반 OCR 탭의 PDF를 씁니다."),
-                ("HWPX", self.v_hwpx, "HWPX 고르기…", self.pick_hwpx, "교정할 HWPX. 원본은 그대로 두고 <이름>_교정.hwpx 사본에 고칩니다."),
-                ("책갈피로 쓸 스타일", self.v_hstyles, "스타일 고르기…", self.pick_styles, "비우면 이름에 '제목'이 든 스타일 전부. 쉼표로 여러 개, 앞에 적은 것이 큰 단위입니다."))
-        lw = 0
-        try:
-            from tkinter import font as tkfont
-            lw = max(tkfont.Font(self, font=self.fonts["BODY"]).measure(r[0]) for r in rows) + P(24)
-        except tk.TclError:
-            pass
-        b.columnconfigure(0, minsize=max(lw, P(140)))
-        for i, (lab, var, bt, cmd, tip) in enumerate(rows):
-            r = 1 + 2 * i
-            L(b, lab, "BODY", "MUTED").grid(row=r, column=0, sticky="w", pady=(P(4) if i else 0, 0))
-            e = ttk.Entry(b, textvariable=var); e.grid(row=r, column=1, sticky="ew", pady=(P(4) if i else 0, 0)); Tip(e, tip, self)
-            self._btn(b, bt, cmd).grid(row=r, column=2, sticky="ew", padx=(P(8), 0), pady=(P(4) if i else 0, 0))
-            L(b, tip, "CAP", "MUTED", wrap=True).grid(row=r + 1, column=1, columnspan=2, sticky="ew", pady=(P(2), 0))
-
-        g = cl["sections"] = ttk.Frame(tab, style="Card.TFrame", padding=(P(20), P(16)))
-        gb = tk.Frame(g, bg=C["PANEL"]); gb.pack(fill="both", expand=True)
-        L(gb, "구획 (책갈피·제목)", "SECTION").pack(anchor="w", pady=(0, P(8)))
-        r3 = tk.Frame(gb, bg=C["PANEL"]); r3.pack(fill="x")
-        self._btn(r3, "구획 색인", self.do_collate_index, tip="HWPX 의 책갈피·제목 스타일로 구획을 나누고 PDF 책갈피와 짝을 맞춥니다").pack(side="left")
-        L(r3, "기준", "BODY", "MUTED").pack(side="left", padx=(P(14), P(6)))
-        e = ttk.Entry(r3, textvariable=self.v_find, width=16); e.pack(side="right"); e.bind("<KeyRelease>", lambda _e: self.refresh_collate_table())
-        L(r3, "찾기(한자·독음)", "BODY", "MUTED").pack(side="right", padx=(P(14), P(6)))
-        ttk.Combobox(r3, textvariable=self.v_asrc, values=list(ANCHOR_SOURCES.values()), state="readonly", width=self._cw(ANCHOR_SOURCES.values())).pack(
-            side="left", fill="x", expand=True)
-        Tip(e, "한자뿐 아니라 한글 독음으로도 찾습니다(대계 → 大薊, 인삼 → 人參·人蔘).", self)
-        self.v_cstat = tk.StringVar(value="HWPX 를 고르고 [구획 색인]을 누르십시오.")
-        self._lab(gb, "", "CAP", "MUTED", wrap=True, textvariable=self.v_cstat).pack(fill="x", pady=(P(8), P(6)))
-        tf = tk.Frame(gb, bg=C["LINE"], padx=max(1, P(1)), pady=max(1, P(1))); tf.pack(fill="both", expand=True)
-        cols = ("no", "lv", "name", "read", "para", "pdf", "page", "how")
-        self.ctable = ttk.Treeview(tf, columns=cols, show="headings", height=5, selectmode="browse")
-        for cc, t, w, an in (("no", "번호", 54, "e"), ("lv", "급", 40, "center"), ("name", "HWPX 책갈피·제목", 220, "w"), ("read", "독음", 120, "w"), ("para", "문단", 64, "center"),
-                             ("pdf", "PDF 책갈피", 180, "w"), ("page", "PDF 쪽", 84, "center"), ("how", "짝", 74, "center")):
-            self.ctable.heading(cc, text=t); self.ctable.column(cc, width=P(w), minwidth=P(min(w, 60)), anchor=an, stretch=(cc in ("name", "pdf", "read")))
-        self.ctable.tag_configure("odd", background=self.colors["STRIPE"])
-        sb = ttk.Scrollbar(tf, orient="vertical", command=self.ctable.yview); self.ctable.configure(yscrollcommand=sb.set)
-        xsb = ttk.Scrollbar(tf, orient="horizontal", command=self.ctable.xview)
-        self.ctable.configure(xscrollcommand=xsb.set); xsb.pack(side="bottom", fill="x")
-        sb.pack(side="right", fill="y"); self.ctable.pack(side="left", fill="both", expand=True)
-        self.ctable.bind("<Double-1>", lambda _e: self.open_collate_section())
-        self._ctable_empty = tk.Label(self.ctable, text="구획 색인 전 — 색인하면 구획마다 한 줄씩 나옵니다(두 번 누르면 대조 편집)",
-                                      font=self.fonts["CAP"], fg=C["MUTED"], bg=C["FIELD"], bd=0)
-        self._ctable_empty.place(relx=0.5, rely=0.55, anchor="center")
-        self.v_cselection = tk.StringVar(value="구획을 선택하면 PDF 범위와 HWPX 시작·끝을 확인할 수 있습니다.")
-        self.v_csnippet = tk.StringVar()
-        L(gb, "", "BODY_B", wrap=True, textvariable=self.v_cselection).pack(fill="x", pady=(P(8), 0))
-        L(gb, "", "CAP", "MUTED", wrap=True, textvariable=self.v_csnippet).pack(fill="x", pady=(P(2), 0))
-        r4 = tk.Frame(gb, bg=C["PANEL"]); r4.pack(fill="x", pady=(P(10), 0))
-        b_fix = self._btn(r4, "선택 구획 교정 실행", lambda: self.do_collate(apply=True), tip="선택한 구획을 대조해 교정본에 저장합니다. 완료 후 다시 누르면 재실행합니다."); b_fix.pack(side="right")
-        b_chk = self._btn(r4, "대조만 실행", lambda: self.do_collate(apply=False), tip="선택 구획을 대조해 보고를 만듭니다. 기록이 없는 쪽의 판독·자형 판별에는 모델 호출이 들 수 있습니다.")
-        b_chk.pack(side="right", padx=(0, P(6)))
-        b_edit = self._btn(r4, "나란히 대조·편집", self.open_collate_editor, lock=False,
-                          tip="왼쪽 원본 PDF를 보며 오른쪽 교정문을 수정합니다. 저장 전 변경 내용을 확인하고 기존 교정본에 반영합니다.")
-        b_edit.pack(side="left")
-        self._cedit_btns = [b_edit]
-        self._cview_btns = []
-        self._csec_btns = (b_chk, b_fix)                                    # 표에서 구획을 고른 때만 켠다(명세 §6.4 · F_collate)
-        self.ctable.bind("<<TreeviewSelect>>", lambda _e: App._sync_collate_pick(self), add="+")
-        App._sync_collate_pick(self)
-        hint = L(gb, "기록이 없는 쪽은 모델로 읽고, 入/人 같은 자형 편향 자리는 글자 조각을 모델에 다시 물어 가립니다. "
-              "초록은 자형 판별로 확정, 파랑은 자동 교정(확인 권장), 빨강은 확인 필요입니다. "
-              "기본은 색상만 표시하며 메모나 글 속 설명을 넣지 않습니다. 원래 글자·누락 및 삽입 제안·상세 근거는 [이 구획 결과 보기]에서 확인합니다.",
-          "CAP", "MUTED", wrap=True)
-        hint.pack(fill="x", pady=(P(10), 0)); App._detail_only(self, hint)
-        cl["run"] = ttk.Frame(tab)                                          # '교정 실행' 카드 자리(select_tab 이 act_cards[1] 을 넣고 뺀다)
-        cl["prog"] = self._build_collate_progress(tab)
-        self._collate_generation = 0
-        self._collate_index_signature = None
-        for variable in (self.v_pdf2, self.v_hwpx, self.v_hstyles, self.v_asrc):
-            variable.trace_add("write", lambda *_: App._invalidate_collate_index(self))
-        self._input_vars[0]["pdf"].trace_add("write", lambda *_:
-            App._invalidate_collate_index(self) if not self.v_pdf2.get().strip() else None)
+        from .gui_bookmark_workspace import build_tab
+        return build_tab(self, tab)
 
     def _build_collate_run(self, parent) -> ttk.Frame:
-        """책갈피 OCR 오른쪽 '교정 실행' 카드: 판독기·모델 · 읽기 방향·교정 정책·메모 · [▶ HWPX 전체 교정](인주 — 기록이 없는 쪽은 모델로 읽음) ·
-        [■ 중지] · 캡션 · [보고 열기][교정본 열기](열기만 함 — 실행 중에도 눌림)."""
-        C, P, L = self.colors, self.px, self._lab
-        card = ttk.Frame(parent, style="Card.TFrame", padding=(P(18), P(16)))
-        b = tk.Frame(card, bg=C["PANEL"]); b.pack(fill="both", expand=True); b.columnconfigure(0, weight=1)
-        head = tk.Frame(b, bg=C["PANEL"]); head.grid(row=0, column=0, sticky="ew")
-        L(head, "교정 실행", "SECTION").pack(side="left")
-        self._btn(head, "설정 바꾸기", lambda: self.select_tab(3), style="Link.TButton", lock=False,
-                  tip="판독기·모델·속도·읽기 방향과 교정 정책·표시 방식은 설정 탭에서 고릅니다.").pack(side="right")
-        self.l_crun_summary = L(b, "", "BODY_B", wrap=True); self.l_crun_summary.grid(row=1, column=0, sticky="ew", pady=(P(6), 0))
-        self.l_crun_opts = L(b, "", "CAP", "MUTED", wrap=True); self.l_crun_opts.grid(row=2, column=0, sticky="ew", pady=(P(2), 0))
-        self._btn(b, "▶  HWPX 전체 교정", self.do_collate_all, style="Seal.TButton",
-                  tip="구획을 차례로 전부 대조해 HWPX 사본(<이름>_교정.hwpx) 하나에 고쳐 넣고 요약(_전체_요약.html)을 남깁니다").grid(row=3, column=0, sticky="ew", pady=(P(10), 0))
-        self.b_stop2 = ttk.Button(b, text="■  중지", command=self.do_stop, state="disabled", style="Stop.TButton", cursor="hand2")
-        self.b_stop2.grid(row=4, column=0, sticky="ew", pady=(P(6), 0))
-        Tip(self.b_stop2, "지금 구획이 끝나면 멈춥니다. 고친 내용은 교정본에 남습니다.", self)
-        self.t_crun_status = App._rich_line(self, b)                       # 중지를 누른 뒤·끝난 뒤만 — v_status
-        hint = L(b, "원본 HWPX 는 건드리지 않고, 고친 사본 하나에 구획을 차례로 쌓습니다. 멈추면 지금 구획이 끝난 뒤 멈추고, 고친 내용은 교정본에 남습니다.",
-                 "CAP", "MUTED", wrap=True)
-        hint.grid(row=6, column=0, sticky="ew", pady=(P(8), 0)); App._detail_only(self, hint)
-        opens = tk.Frame(b, bg=C["PANEL"]); opens.grid(row=7, column=0, sticky="ew", pady=(P(8), 0))
-        opens.columnconfigure(0, weight=1, uniform="copen"); opens.columnconfigure(1, weight=1, uniform="copen")
-        for k, (text, cmd, tip) in enumerate((("이 구획 결과 보기", self.open_collate_report, "선택한 구획과 문서가 일치하는 보고를 엽니다. OCR을 다시 실행하지 않습니다."),
-                                              ("전체 교정본 열기", self.open_collated, "교정본 전체를 한글로 엽니다. 선택 구획으로 이동하려면 아래의 구획 보기 사본을 이용하십시오."))):
-            btn = self._btn(opens, text, cmd, lock=False, tip=tip)
-            btn.configure(padding=(P(6), P(4)))
-            btn.grid(row=0, column=k, sticky="ew", padx=(0, P(3)) if k == 0 else (P(3), 0))
-            if k == 0:
-                self._cview_btns.append(btn)
-        b_section = self._btn(b, "한글에서 이 구획 보기 (사본)", self.open_collate_hwpx_section, lock=False,
-                             tip="선택한 제목으로 커서 위치를 맞춘 별도 보기 사본을 엽니다. 원본과 교정본은 바꾸지 않습니다.")
-        b_section.grid(row=8, column=0, sticky="ew", pady=(P(6), 0))
-        self._cview_btns.append(b_section)
-        App._sync_collate_pick(self)
-        self._btn(b, "기존 앱 메모 정리", self.clean_collate_memos,
-                  tip="교정본 전체에서 연어OCR이 만든 책갈피 교정 메모만 정리합니다. 백업을 남기고 본문·색상·직접 단 메모를 보존합니다. OCR을 다시 실행하지 않습니다.").grid(
-                      row=9, column=0, sticky="ew", pady=(P(6), 0))
-        hint = L(b, "직접 수정은 [나란히 대조·편집]에서 기존 교정본에 저장합니다. 한글 구획 보기는 별도 사본입니다.",
-                 "CAP", "MUTED", wrap=True)
-        hint.grid(row=10, column=0, sticky="ew", pady=(P(4), 0)); App._detail_only(self, hint)
-        return card
+        from .gui_bookmark_workspace import build_run
+        return build_run(self, parent)
 
     def _build_collate_progress(self, parent) -> ttk.Frame:
-        """책갈피 OCR 오른쪽 '진행' 카드(작게): 알약 · 전체 % · 막대 · '구획 대조 n / m구획' · 지난·남은 시간 · 이번 명령 호출 · 바닥 캡션(호출 듦 안내)."""
-        C, P, L = self.colors, self.px, self._lab
-        card = ttk.Frame(parent, style="Card.TFrame", padding=(P(18), P(16)))
-        b = tk.Frame(card, bg=C["PANEL"]); b.pack(fill="both", expand=True)
-        head = tk.Frame(b, bg=C["PANEL"]); head.pack(fill="x")
-        L(head, "진행", "SECTION").pack(side="left")
-        self.l_cpill = ttk.Label(head, text="준비됨", style="Pillidle.TLabel"); self.l_cpill.pack(side="left", padx=(P(10), 0))
-        self.l_cpct = L(head, "전체 0%", "BODY_B"); self.l_cpct.pack(side="right")
-        self.progress2 = ttk.Progressbar(b, style="Panel.Bar.Horizontal.TProgressbar", mode="determinate", maximum=1000, value=0)
-        self.progress2.pack(fill="x", pady=(P(10), 0))
-        self.l_cline = L(b, "", "BODY", "MUTED", wrap=True); self.l_cline.pack(fill="x", pady=(P(12), 0))
-        self.l_ctime = L(b, "", "CAP", "MUTED", wrap=True); self.l_ctime.pack(fill="x", pady=(P(6), 0))
-        L(b, "[▶ HWPX 전체 교정]은 기록이 없는 쪽을 모델로 읽고 자형 판별을 묻습니다(호출 듦). 판독기·속도·읽기 방향과 교정 정책은 [설정] 탭에서 고릅니다.",
-          "CAP", "MUTED", wrap=True).pack(side="bottom", fill="x", pady=(P(12), 0))
-        return card
+        from .gui_bookmark_workspace import build_progress
+        return build_progress(self, parent)
 
     def _build_collate_settings(self, parent):
         """설정 탭 왼쪽 열 끝의 접힌 '책갈피 OCR 교정 ▸' 섹션(펼침은 저장하지 않음): 교정 정책 · 메모 · 책갈피 OCR: 기록 있는 쪽도 다시 판독."""
@@ -6009,52 +5918,9 @@ class App(ResultNavigation, tk.Tk):
             self.refresh_collate_table()
         self.cfg["anchor_source"] = src; self.cfg["heading_styles"] = self.v_hstyles.get(); write_config(self)
         self.v_cstat.set("색인 중…")
-        def t():
-            try:
-                from .collate.sections import HwpxBook
-                from .collate.run import index_both
-                from .collate.pdf_outline import HOW_LABELS as _HOW, section_page_range, fallback_page_bounds
-                from .collate import reading as _rd
-                from .pdfio import open_pdf
-                with open_pdf(pdf) as doc:
-                    book = HwpxBook(hwpx)
-                    with contextlib.closing(book.doc):
-                        anchors, pdf_anchors, matches = index_both(doc, book, src, styles)
-                        rows = []
-                        for i, (a, m) in enumerate(zip(anchors, matches)):
-                            sec = book.section(anchors, i)
-                            texts = [s.strip() for s in book.section_texts(sec) if s.strip()]
-                            pages = section_page_range(sec, matches, len(doc)) if m.pdf else None
-                            rows.append({"no": i + 1, "lv": a.level, "name": a.name, "content_name": a.content_name,
-                                         "aliases": a.aliases, "read": _rd.reading(a.content_name),
-                                         "para": a.para, "end": sec.end, "pdf": m.pdf.title if m.pdf else "",
-                                         "page": m.pdf.page if m.pdf else "", "pages": pages, "range_verified": pages is not None,
-                                         "search_bounds": fallback_page_bounds(matches, i, len(doc)) if pages is None else None,
-                                         "snippet_start": " ".join(texts[:2])[:180], "snippet_end": " ".join(texts[-2:])[-180:],
-                                         "how": _HOW.get(m.how, m.how) + (f" {m.score:.2f}" if m.how in ("fuzzy", "contains") else "")})
-                kinds = {"bookmark": "책갈피", "heading": "제목 스타일", "pdf": "PDF 책갈피로 본문 검색"}
-                basis = ", ".join(f"{kinds[k]} {n}" for k in ("bookmark", "heading", "pdf") if (n := sum(1 for a in anchors if a.kind == k)))
-                matched = sum(1 for m in matches if m.pdf)
-                msg = (f"HWPX 기준 {len(anchors)}개({basis}) · PDF 책갈피 {len(pdf_anchors)}개 · 짝 맞음 {matched}개" if anchors
-                       else f"구획 기준을 찾지 못했습니다(PDF 책갈피 {len(pdf_anchors)}개). 기준을 'PDF 책갈피 이름으로 HWPX 본문 검색'으로 바꿔 보거나, 한컴에서 제목 스타일·책갈피를 넣으십시오.")
-                from .collate import zh as _zh, reading as _rd2
-                lines = [f"\n▶ 구획 색인\n   {msg}"]
-                if not _zh.available():
-                    lines.append("   ⚠ 간체·번체 변환 패키지(opencc)가 없어 PDF 책갈피(간체)와 HWPX 제목(번체)이 맞지 않습니다. [더 보기] 메뉴의 [패키지 설치·점검] 뒤 프로그램을 다시 시작하십시오.")
-                if not _rd2.available():
-                    lines.append("   ⚠ 독음 변환 패키지(hanja)가 없어 한글 발음으로 찾기가 되지 않습니다. 같은 방법으로 설치하십시오.")
-                if pdf_anchors:
-                    lines.append("   PDF 책갈피 표본: " + " | ".join(f"{p.title}({p.page}쪽)" for p in pdf_anchors[:12]) + (" | …" if len(pdf_anchors) > 12 else ""))
-                    if anchors and matched == 0:
-                        lines.append("   HWPX 제목 표본: " + " | ".join(a.name[:20] for a in anchors[:12]))
-                    unmatched = [p for p in pdf_anchors if all(m.pdf is not p for m in matches)]
-                    if anchors and 0 < len(unmatched) < len(pdf_anchors):
-                        lines.append(f"   짝 못 찾은 PDF 책갈피 {len(unmatched)}개(앞 10개): " + " | ".join(p.title for p in unmatched[:10]))
-                self.q.put(("log", "\n".join(lines) + "\n"))
-                self.q.put(("sections", rows, msg, signature, generation))
-            except Exception as e:
-                self.q.put(("sections", [], f"색인 실패: {e}", None, generation))
-        threading.Thread(target=t, daemon=True).start()
+        from .gui_bookmark_search import index_documents
+        threading.Thread(target=index_documents, daemon=True, name="bookmark-index",
+                         args=(self.q, pdf, hwpx, src, styles, signature, generation)).start()
 
     def _collate_input_signature(self):
         from .collate.navigation import index_signature
@@ -6087,6 +5953,9 @@ class App(ResultNavigation, tk.Tk):
             return
         self._collate_index_signature = signature
         self.collate_rows = item[1]
+        if len(item) > 5:
+            self._indexed_rows = self.collate_rows
+            self._bookmark_keys = item[5]
         self.v_cstat.set(item[2])
         self.refresh_collate_table()
 
@@ -6104,30 +5973,8 @@ class App(ResultNavigation, tk.Tk):
         self.v_cstat.set(f"완료: {completed['name']} · [이 구획 결과 보기]에서 변경 전후와 확인할 항목을 볼 수 있습니다.")
 
     def refresh_collate_table(self):
-        from .collate import zh, reading
-        from .collate.sections import normalize_name
-        raw = self.v_find.get().strip(); q = zh.compare_key(normalize_name(raw))
-        for i in self.ctable.get_children():
-            self.ctable.delete(i)
-        k = 0
-        for r in self.collate_rows:
-            names = [r["name"], r["pdf"], *r.get("aliases", ())]
-            if q and not any(q in zh.compare_key(normalize_name(name)) or reading.matches(name, raw) for name in names):
-                continue
-            k += 1
-            pages = r.get("pages")
-            shown_pages = f"{pages[0]}–{pages[1]}" if pages and pages[0] != pages[1] else r["page"]
-            self.ctable.insert("", "end", iid=str(r["no"]), values=(r["no"], r["lv"], ("    " * (r["lv"] - 1)) + r["name"], r.get("read", ""), r["para"] + 1, r["pdf"], shown_pages, r["how"]),
-                               tags=("odd",) if k % 2 == 0 else ())
-        App._sync_collate_pick(self)                                    # 표를 다시 채우면 고른 줄이 없어진다
-        empty = vars(self).get("_ctable_empty")                        # 빈 표 안내(색인 전 · 찾는 구획 없음)
-        if empty is not None:
-            if k:
-                empty.place_forget()
-            else:
-                empty.configure(text="찾는 구획이 없습니다 — 찾기 칸을 비우면 모두 나옵니다" if self.collate_rows else
-                                "구획 색인 전 — 색인하면 구획마다 한 줄씩 나옵니다(두 번 누르면 대조 편집)")
-                empty.place(relx=0.5, rely=0.55, anchor="center")
+        from .gui_bookmark_search import refresh
+        refresh(self)
 
     def _sync_collate_pick(self) -> None:
         """[이 구획 대조만]·[이 구획 교정]은 표에서 구획을 고른 때만 켠다 — 고르지 않고 누르면 아무것도 하지 않던 단추가 눌릴 것처럼 보이지 않게.
@@ -6508,6 +6355,7 @@ class App(ResultNavigation, tk.Tk):
             variable = vars(self).get("v_local_profile")
             value = variable.get() if variable is not None else vars(self).get("cfg", {}).get("local_profile", "traditional")
             profile = next((key for key, label in LOCAL_PROFILE_LABELS.items() if value in (key, label)), "traditional")
+            profile = book_option(self, "local_profile", profile)
         window = ComparisonEditor(self, source_path=editor_source or None, project_path=project_path,
             work_dir=work_dir,
             engine_root=vars(self).get("cfg", {}).get("local_engine_root") or None,
@@ -6577,6 +6425,7 @@ class App(ResultNavigation, tk.Tk):
         if 'v_result_version' in vars(self):
             version = ResultNavigation.selected_result(self)
             self.v_result_version.set(f'{version.label} · {version.hwpx or version.pdf}' if version else '기본 작업')
+            App._schedule_cards(self)
 
     def _need_pdf(self) -> bool:
         if getattr(self, "_selected_tab", None) == 3 and not self.running:
@@ -6646,14 +6495,16 @@ class App(ResultNavigation, tk.Tk):
         review = bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_review", True))
         variable = vars(self).get("v_local_ai_max_calls")
         cap = variable.get() if variable is not None else cfg.get("local_ai_max_calls", 20)
-        options += ["--local-profile", profile]
+        options += ["--local-profile", book_option(self, "local_profile", profile)]
         if strategy != "local-fast":
             options += ["--local-ai-max-calls", str(cap), "--local-ai-review" if review else "--no-local-ai-review"]
         variable = vars(self).get("v_local_columns")
-        if not (bool(variable.get()) if variable is not None else bool(cfg.get("local_columns", True))):
+        columns = bool(variable.get()) if variable is not None else bool(cfg.get("local_columns", True))
+        if not book_option(self, "local_columns", columns):
             options.append("--no-local-columns")
         variable = vars(self).get("v_local_line_verification")
-        if bool(variable.get()) if variable is not None else bool(cfg.get("local_line_verification", False)):
+        verify = bool(variable.get()) if variable is not None else bool(cfg.get("local_line_verification", False))
+        if book_option(self, "local_line_verification", verify):
             options.append("--local-line-verification")
         variable = vars(self).get("v_local_easyocr")
         if bool(variable.get()) if variable is not None else bool(cfg.get("local_easyocr", False)):
@@ -6750,15 +6601,19 @@ class App(ResultNavigation, tk.Tk):
         variable = vars(self).get('v_tlpdf')
         return bool(variable is not None and variable.get())
 
-    def _build_opts(self) -> list[str]:
-        from .hwpx_output_rules import cli_flags
+    def _build_opts(self, *, draft=None) -> list[str]:
+        """The book dialog can preview a draft without mutating the open PDF or config."""
+        from .hwpx_output_rules import RULES, cli_flags
+        values = draft or {}
+        rules = {**vars(self).get("_hwpx_output_rules", {}),
+                 **{k: values[k] for k in RULES if k in values}}
         o = []
-        layout = self.layout_key() if getattr(self, "v_layout", None) is not None else None
+        layout = values.get("layout") or (self.layout_key() if getattr(self, "v_layout", None) is not None else None)
         if layout == "source" and (Path(self.pdf()).suffix.lower() != ".pdf"
                                    or vars(self).get("_active_input") == 2
-                                   or self.mode_key() == "vertical"):
+                                   or (values.get("mode") or self.mode_key()) == "vertical"):
             layout = "page"
-        if self.v_docx.get() and layout != "source":
+        if book_option(self, "docx", self.v_docx.get(), draft) and layout != "source":
             o.append("--docx")
         if App._companion_pdf(self):
             o.append("--textlayer-pdf")
@@ -6769,23 +6624,24 @@ class App(ResultNavigation, tk.Tk):
                 tpl = (self.v_template.get() if getattr(self, "v_template", None) is not None else "").strip()
                 if tpl:
                     o += ["--template", tpl]
-                if getattr(self, "v_bold", None) is not None and not self.v_bold.get():
+                if getattr(self, "v_bold", None) is not None and not values.get("bold_split", self.v_bold.get()):
                     o.append("--no-bold")
-        if vars(self).get('_book_source_review'):
+        if draft is None and vars(self).get('_book_source_review'):
             o.append('--source-review')
-        o += ['--hwpx-bookmarks', vars(self).get('_book_hwpx_bookmarks') or 'headings']
-        if not self.v_join.get(): o.append("--no-join-pages")
-        if not vars(self).get('_hwpx_output_rules', {}).get('hwpx_review_colors', self.v_hl.get()):
+        o += ['--hwpx-bookmarks', values.get('hwpx_bookmarks') or vars(self).get('_book_hwpx_bookmarks') or 'headings']
+        if not book_option(self, "join_pages", self.v_join.get(), draft): o.append("--no-join-pages")
+        if not rules.get('hwpx_review_colors', self.v_hl.get()):
             o.append("--no-highlight")
         if getattr(self, "v_simple_display", None) is not None and self.v_simple_display.get(): o += ["--display", "simple"]
         if not self.v_ctx.get(): o.append("--no-context")
-        if not self.v_pb.get(): o.append("--no-page-breaks")
+        if not book_option(self, "page_breaks", self.v_pb.get(), draft): o.append("--no-page-breaks")
         if not App._context_model_enabled(self): o.append("--no-context-model")
-        o += App._normalization_opts(self)
-        o += cli_flags(vars(self).get('_hwpx_output_rules', {}))
+        o += App._normalization_opts(self, draft)
+        o += cli_flags(rules)
         from .gui_hwpx_layout import Publication, enabled
-        if enabled(self):
-            Publication.read(self).apply(o)
+        if enabled(self, rules=rules, mode=values.get("mode"), layout=layout, requested=values.get("hwpx_auto_layout")):
+            form = Publication.from_values(values) if draft is not None else Publication.read(self)
+            form.apply(o)
         o += ["--check-list", self.check_list_mode(), "--memo", self.memo_mode()]
         return o
 
@@ -7080,6 +6936,8 @@ class App(ResultNavigation, tk.Tk):
     def _append(self, s: str):
         from .process_diagnostics import record
         record(s)
+        if s and "_log_hint" in vars(self):
+            self._log_hint.place_forget()
         self.log.configure(state="normal"); self.log.insert("end", s)
         try:
             n = int(self.log.index("end-1c").split(".")[0])
@@ -7104,6 +6962,7 @@ class App(ResultNavigation, tk.Tk):
         """작업 중에는 단추를 잠그고, 진행 막대를 0 에서 새로 시작한다(좌우로 오가는 막대 대신 끝까지 차는 막대).
         실행 카드: 도는 실행의 자리만 잠긴 모양, [■ 중지]는 살리고, 이 책의 설정 판의 쪽 범위 칸도 잠근다. 끝나면 원본이 없을 때 꺼 두는 단추를 다시 끈다."""
         self.running = on
+        self._quick_start = False
         d = vars(self)
         if on:
             self._running_cmd = command; self._stop_requested = False; self._run_result = None
@@ -7145,7 +7004,12 @@ class App(ResultNavigation, tk.Tk):
         App._sync_setting_states(self)                                  # self.buttons 를 다시 켠 뒤 — 꺼 둔 중문부호 규칙 단추
         App._sync_collate_pick(self)                                    # 〃 — 표에서 고른 구획이 없으면 [이 구획 대조만]·[이 구획 교정]은 꺼 둔다
         App._sync_run_slot(self)
+        if d.get("_cards_ready"):
+            App._place_cards(self)
+            (self.b_stop2.grid if on and command != "update" else self.b_stop2.grid_remove)()
         App._sync_log_head(self, d.get("_selected_tab", 0))
+        if d.get("image_preview") is not None:
+            self.image_preview.sync()
         App._schedule_cards(self)
 
     def _show_lockline(self, on: bool):
@@ -7173,19 +7037,8 @@ class App(ResultNavigation, tk.Tk):
 
     def _on_progress(self, stage: str, done: int, total: int, calls: int | None = None):
         """명령의 진행 알림(단계, 끝난 수, 전체 수, 그때의 호출 수 — 창이 넣은 cli.PROGRESS 가 명령 스레드에서 함께 읽음)."""
-        before = self.tracker.stage
-        if App._count_calls(self, calls):                               # 이 알림 앞의 호출은 앞 단계 몫으로(바뀐 단계는 아래 update 뒤부터)
-            App._sync_ledger(self)
-        f = self.tracker.update(stage, done, total)
-        if self.tracker.stage:
-            vars(self).setdefault("_seen", {})[self.tracker.stage] = (self.tracker.done, self.tracker.total)
-        if stage == 'textlayer':  # Also emitted when a companion PDF is built after HWPX.
-            vars(self).setdefault('_seen', {})[stage] = (done, total)
-        if self.tracker.stage != before:
-            App._sync_run_slot(self)
-        self.progress.configure(value=self._bar_value(f)); self._prog_shown = time.time()
-        self.v_prog.set(self.tracker.live_text())
-        App._sync_progress(self)
+        from .gui_events import progress
+        progress(self, stage, done, total, calls)
 
     def start(self, argv: list[str], label: str, open_after: Path | None = None):
         if self.running:
@@ -7222,6 +7075,8 @@ class App(ResultNavigation, tk.Tk):
                 with contextlib.redirect_stdout(w), contextlib.redirect_stderr(w):
                     from . import cli
                     cli.CANCEL.clear()
+                    if vars(self).get("_stop_requested") or vars(self).get("_closing"):
+                        cli.CANCEL.set()
                     if self._run_local_first:                                   # 구독 연결이 생기면 진행 카드에 AI 연결 줄
                         from . import subscriptions
                         subscriptions.ON_CHANGE = lambda state: self.q.put(("ai_link", state))
@@ -7239,7 +7094,7 @@ class App(ResultNavigation, tk.Tk):
                 rc = e.code if isinstance(e.code, int) else 1
                 if e.code and not isinstance(e.code, int): self.q.put(("log", str(e.code) + "\n"))
             except ModuleNotFoundError as e:
-                self.q.put(("log", f"\n오류: 패키지가 없습니다: {e.name}. [더 보기] 메뉴의 [패키지 설치·점검]을 누르십시오.\n"))
+                self.q.put(("log", f"\n오류: 패키지가 없습니다: {e.name}. [메뉴] → [도움말·업데이트] → [패키지 설치·점검]을 누르십시오.\n"))
                 if w: w.problems.append(f"오류: 패키지가 없습니다: {e.name}")
             except Exception:
                 self.q.put(("log", traceback.format_exc()))
@@ -7249,84 +7104,8 @@ class App(ResultNavigation, tk.Tk):
         self._worker.start()
 
     def _poll(self):
-        try:
-            while True:
-                item = self.q.get_nowait()
-                if item[0] == "log":
-                    self._append(item[1])
-                elif item[0] == "done":
-                    self._finish(item[1], item[2])
-                elif item[0] == "pkg":
-                    self._pkg_result(item[1])
-                elif item[0] == "keycheck":
-                    self._keycheck_result(item[1])
-                elif item[0] == "sections":
-                    App._accept_collate_index(self, item)
-                    self.after(60, lambda: self._reveal(self.ctable.master))      # 색인 결과 표가 위 칸 아래로 숨지 않게(낮은 화면)
-                elif item[0] == "styles_suggest":
-                    same_source = len(item) < 3 or item[2] == os.path.normcase(str(Path(self.v_hwpx.get().strip()).resolve()))
-                    if same_source and not self.v_hstyles.get().strip():
-                        self.v_hstyles.set(item[1])
-                elif item[0] == "ai_link":
-                    App._show_ai_link(self, item[1])
-                elif item[0] == 'ai_switch_done':
-                    self._subscription_switch_busy = False
-                    self._append('  ' + item[1] + '\n')
-                    App._show_ai_link(self, item[2] if self.running else None)
-                elif item[0] == "setup_done":
-                    App._setup_done(self, *item[1:])
-                elif item[0] == "plan_test":
-                    App._plan_test_done(self, item[1])
-                elif item[0] == "plans":
-                    if vars(self).get("l_plans") is not None:
-                        self.l_plans.configure(text=item[1])
-                        if len(item) > 2 and vars(self).get("_plans_tip") is not None:
-                            self._plans_tip.text = item[2]                       # 마우스를 올리면 계정마다 이유·경로·해결 방법
-                elif item[0] == "progress":
-                    self._on_progress(*item[1:])                       # (단계, 끝난 수, 전체 수[, 그때의 호출 수])
-                elif item[0] == "plan_progress":
-                    if item[1] == self._plan_seq and self._plan_wait is not None:
-                        try:
-                            self._plan_wait.update_progress(*item[2:])
-                        except tk.TclError:
-                            pass
-                elif item[0] == "plan":
-                    self._plan_done(*item[1:])                           # 비용 창(wait_window)은 여기서 — 닫힐 때까지 큐는 기다린다(업데이트 알림이 비용 창 위로 뜨지 않게)
-                elif item[0] == "bundle":
-                    self._bundle_msg(*item[1:])
-                elif item[0] == "table":
-                    self._fill_table(*item[1:])
-                elif item[0] == "counts":
-                    App._counts_done(self, *item[1:])
-                elif item[0] == "pagemap":
-                    App._pagemap_done(self, *item[1:])
-                elif item[0] == "page":
-                    App._on_page(self, *item[1:])
-                elif item[0] == "fx":
-                    self._fx_fetched(item[1], item[2])
-                elif item[0] == "update_check":
-                    self._update_checked(item[1], item[2])
-                elif item[0] == "update_download":
-                    self._update_downloaded(item[1], item[2])
-                    if getattr(self, "_closing", False):
-                        return
-        except queue.Empty:
-            pass
-        if vars(self).get("_strip_dirty"):                              # 쪽 알림은 큐를 다 비운 뒤 한 번만 다시 그린다(700쪽 책의 첫 알림 수백 개도)
-            self._strip_dirty = False
-            App._draw_strip(self); App._draw_legend(self); App._sync_progress(self)
-        if getattr(self, "_closing", False) and getattr(self, "_update_installing", False):
-            return
-        self._offer_update()
-        if getattr(self, "_closing", False):
-            return
-        if self.running and time.time() - self._prog_shown > 1.0:
-            self.v_prog.set(self.tracker.live_text()); self._prog_shown = time.time()      # 남은 시간(또는 지난 시간) 글을 1초마다 새로
-            App._sync_progress(self)
-        App._fit_host(self)                                             # 카드가 접히거나 늘면 본문 높이를 맞춘다(같으면 아무것도 하지 않음)
-        if self.running and App._count_calls(self):
-            App._sync_ledger(self)                                      # 장부의 이번 실행 호출(재시도 포함)
-        self.after(100, self._poll)
+        from .gui_events import poll
+        poll(self)
 
     def _finish(self, rc, label):
         pending = vars(self).pop('_pending_output_run', None)
@@ -7377,13 +7156,13 @@ class App(ResultNavigation, tk.Tk):
             open_path(self.open_after)
         elif (ok or partial) and label == PARTIAL_LABEL:
             if messagebox.askyesno(APP_NAME, "지금까지 읽은 쪽으로 HWPX를 만들었습니다. 열까요?\n\n"
-                                   "남은 쪽은 [한 번에 인식]을 다시 누르면 이어서 읽고, 끝나면 전체 문서로 바뀝니다."):
+                                   "남은 쪽은 [OCR 시작]을 다시 누르면 이어서 읽고, 끝나면 전체 문서로 바뀝니다."):
                 self.open_hwpx()
         elif kind == "stopped" and "HWPX" in label and "인식" in label:
             n = App._n_records(self.pdf())
             if n and messagebox.askyesno(APP_NAME, f"중지했습니다. 지금까지 판독 기록이 있는 {n:,}쪽으로 HWPX를 만들까요?\n\n"
                                          "모델을 부르지 않고 읽은 쪽만 문서로 만듭니다(AI 검증 차례를 기다리던 쪽은 엔진 판독 그대로). "
-                                         "남은 쪽은 [한 번에 인식]을 다시 누르면 이어서 읽습니다.\n\n"
+                                         "남은 쪽은 [OCR 시작]을 다시 누르면 이어서 읽습니다.\n\n"
                                          '나중에는 [HWPX로 출력]에서 만들 수 있습니다.'):
                 self.after(50, lambda: App.do_partial(self))
         self.open_after = None
@@ -7415,7 +7194,10 @@ class App(ResultNavigation, tk.Tk):
 
     def paste_screenshot(self, event=None):
         """명시적으로 붙여넣은 이미지를 현재 이미지 원본 뒤에 추가한다. API 호출은 실행 단추에서 한다."""
-        if self.running or getattr(self, "_closing", False) or getattr(self, "_update_installing", False):
+        collecting = (vars(self).get("_active_input") == 2 and vars(self).get("_bundle_in_progress")
+                      and "_paste_queue" in vars(self))
+        if ((self.running and not collecting) or getattr(self, "_closing", False)
+                or getattr(self, "_update_installing", False)):
             return "break"
         captured = None
         try:
@@ -7426,7 +7208,7 @@ class App(ResultNavigation, tk.Tk):
                 source = save_screenshot(captured)
                 self.select_tab(2)
                 App._append_image_input(self, [str(source)])
-                self._append(f"스크린샷 붙여넣기 ({captured.width} × {captured.height} 픽셀). 원본은 자동 보관됩니다. 계속 붙여넣거나 [한 번에 인식]을 눌러 판독하십시오.\n")
+                self._append(f"스크린샷 붙여넣기 ({captured.width} × {captured.height} 픽셀). 원본은 자동 보관됩니다. 계속 붙여넣거나 [OCR 시작]을 눌러 판독하십시오.\n")
             elif isinstance(captured, list) and captured:
                 paths = [str(p) for p in captured]
                 if any(Path(p).suffix.lower() not in IMAGE_EXTS or not Path(p).is_file() for p in paths):
@@ -7445,6 +7227,12 @@ class App(ResultNavigation, tk.Tk):
 
     def _append_image_input(self, paths: list[str]):
         """Keep all existing image-tab pages before the new batch; commit only after bundling succeeds."""
+        if self.running and "_paste_queue" in vars(self):
+            from .pdfio import _natural_key
+            # Each clipboard event has its own file order. Never sort across events.
+            self._paste_queue.extend(sorted(paths, key=lambda p: _natural_key(Path(p))))
+            self.v_status.set(f"이미지 {len(self._paste_queue)}장 추가 대기 · 현재 묶음이 끝나면 함께 저장합니다.")
+            return
         current = self.pdf()
         if current and Path(current).is_file() and Path(current).suffix.lower() in (*IMAGE_EXTS, ".pdf"):
             from .pdfio import _natural_key
@@ -7463,8 +7251,8 @@ class App(ResultNavigation, tk.Tk):
             self.select_tab(0)
             self._use_pdf(path)
 
-    def choose_images(self):
-        if self.running: return
+    def choose_images(self, *, append=False):
+        if self.running or vars(self).get("_planning"): return
         imgs = " ".join("*" + e for e in IMAGE_EXTS)
         ps = filedialog.askopenfilenames(title="이미지 고르기 (여러 장 선택 가능)", filetypes=[("이미지", imgs)])
         ps = [p for p in (ps or ()) if p]
@@ -7474,6 +7262,9 @@ class App(ResultNavigation, tk.Tk):
             messagebox.showinfo(APP_NAME, "PNG·JPG·TIFF 등의 이미지 파일을 고르십시오. PDF는 [일반 OCR] 탭에서 엽니다.")
             return
         self.select_tab(2)
+        if append and self.pdf():
+            self._append_image_input(ps)
+            return
         if len(ps) > 1:
             self._bundle_images(ps, reset_pages=True); return
         self._reset_screenshot_pages()
@@ -7489,13 +7280,14 @@ class App(ResultNavigation, tk.Tk):
         self.cfg["image_mode"] = self.mode_key(2)
 
     def _use_pdf(self, p: str):
+        self._quick_start = False
         old = self.pdf()
         self._save_book(create=False)                        # 앞 책의 설정을 그 결과 폴더에(폴더가 있을 때만)
         self.v_pdf.set(p); self.cfg["last_pdf"] = p
         kind = "이미지" if Path(p).suffix.lower() in IMAGE_EXTS else "PDF"
         self._append(f"{kind}: {p}\n결과 폴더: {App.result_dir(self)}\n")
         if self.work() == App.result_dir(self) and has_flat_work(App.result_dir(self)):
-            self._append(f"  이전 판의 작업 폴더가 결과 폴더 맨 위에 펼쳐져 있습니다 — [더 보기] → [결과 폴더 정리]로 '{INTERNAL_DIR}' 폴더 하나에 모을 수 있습니다.\n")
+            self._append(f"  이전 판의 작업 폴더가 결과 폴더 맨 위에 펼쳐져 있습니다 — [메뉴] → [결과 열기] → [결과 폴더 정리]로 '{INTERNAL_DIR}' 폴더 하나에 모을 수 있습니다.\n")
         self._load_book(clear_if_missing=bool(old) and Path(p) != Path(old))   # 다른 책: 그 책의 설정, 없으면 앞 책의 쪽 범위·보정을 비움
         self._remember_inputs(); write_config(self); self.refresh_table()
         if kind == "이미지" and self.mode_key() == "auto":
@@ -7508,7 +7300,13 @@ class App(ResultNavigation, tk.Tk):
 
     def _book_values(self) -> dict:
         """책마다 기억하는 칸의 지금 값. 읽기 방향은 지금 입력 탭(일반·이미지)의 것 — 책갈피·설정 탭에서 저장해도 그 책의 방향이 남게."""
-        return {"layout": self.layout_key(), "template": self.v_template.get().strip(), "preset": self.preset_ref(),
+        options = {}
+        if "v_hwpx_auto_layout" in vars(self):
+            from .gui_hwpx_layout import Publication, pdf_selected
+            if pdf_selected(self):
+                options = {**vars(self).get("_book_overrides", {}), **Publication.read(self).values(),
+                           "hwpx_auto_layout": bool(self.v_hwpx_auto_layout.get())}
+        return {**options, "layout": self.layout_key(), "template": self.v_template.get().strip(), "preset": self.preset_ref(),
                 **({"reference_hwpx": self.v_reference_hwpx.get().strip()} if vars(self).get("v_reference_hwpx") is not None else {}),
                 **({'yu_policy':_label_key(YU_POLICY_LABELS,self.v_yu_policy.get()) or 'classical'} if vars(self).get('v_yu_policy') is not None else {}),
                 **vars(self).get('_hwpx_output_rules', {}),
@@ -7524,6 +7322,12 @@ class App(ResultNavigation, tk.Tk):
         넣은 문서 설정·읽기 방향은 전체 설정의 '읽어 둔 값'(_cfg_loaded)에도 적는다 — 책을 보여 주기만 한 창이 닫힐 때 그 책의 값을 다른 창이 저장한
         새 책 기본값 위에 덮어쓰지 않게(write_config 는 읽어 둔 값과 다른 것만 이 창이 바꾼 것으로 본다). 그 뒤 사용자가 고친 것만 이 창의 변경이다."""
         from .hwpx_output_rules import CONVERSION_RULES, RULES
+        if "v_hwpx_auto_layout" in vars(self):
+            from .gui_hwpx_layout import Publication, pdf_selected
+            if pdf_selected(self):
+                self._book_overrides = {key: d[key] for key in (*BOOK_OCR, *BOOK_DOCUMENT) if key in d}
+                self._book_publication = Publication.from_values({**self.cfg, **d})
+                self.v_hwpx_auto_layout.set(d.get("hwpx_auto_layout", self.cfg.get("hwpx_auto_layout", True)))
         rules = {key:d[key] for key in RULES if key in d}
         if rules:
             self._hwpx_output_rules = {**vars(self).get('_hwpx_output_rules', {}), **rules}
@@ -7570,15 +7374,15 @@ class App(ResultNavigation, tk.Tk):
         return p
 
     def _sync_book_label(self) -> None:
-        """'이 칸들은 어느 책의 것' 한 줄(설정 탭 '이 책' 섹션 제목의 풍선 도움말) — 설정 탭에서 고친 책별 설정 일곱 가지가 어느 책에 남는지(마지막에 쓴 입력 탭의 책)."""
+        """'이 칸들은 어느 책의 것' 한 줄(설정 탭 '이 책' 섹션 제목의 풍선 도움말) — 설정 탭에서 고친 책별 설정가 어느 책에 남는지(마지막에 쓴 입력 탭의 책)."""
         v = vars(self).get("v_docbook")
         if v is None:
             return
         d = self._book["dir"]; scope = "이미지 OCR" if self._active_input == 2 else "일반 OCR"
         if d is None:
-            v.set(f"{scope} 탭에 원본을 고르면 쪽 범위·인쇄 쪽수·읽기 방향·문서 짜임·양식·짜임 규칙·획 굵기는 그 책의 책별 설정으로 남깁니다.")
+            v.set(f"{scope} 탭에서 원본을 고르면 판독 범위, 읽기 방향, 서식과 양식을 책별로 저장합니다.")
         else:
-            v.set(f"쪽 범위·인쇄 쪽수·읽기 방향·문서 짜임·양식·짜임 규칙·획 굵기는 「{Path(self.pdf()).name}」({scope} 탭)의 책별 설정입니다 — "
+            v.set(f"판독 범위, 읽기 방향, 서식과 양식은 「{Path(self.pdf()).name}」({scope} 탭)의 책별 설정입니다 — "
                   + (book_place(d, "/") if d.is_dir() else "결과 폴더가 아직 없어 이 창이 기억했다가 처음 실행할 때 남깁니다") + ".")
 
     def _load_book(self, clear_if_missing: bool = False) -> None:
@@ -7606,6 +7410,10 @@ class App(ResultNavigation, tk.Tk):
             self._book_textlayer_pdf = None
             self._book_source_review = None
             self._book_hwpx_bookmarks = None
+            self._book_overrides = {}
+            self._book_publication = None
+            if "v_hwpx_auto_layout" in vars(self):
+                self.v_hwpx_auto_layout.set(self.cfg.get("hwpx_auto_layout", True))
         if clear_if_missing and not unread and 'preset' not in (data or pend) and d is not None:
             try:
                 previous_rule = resolve_preset(self._preset_ref)
@@ -7633,6 +7441,9 @@ class App(ResultNavigation, tk.Tk):
                          + f"문서 설정은 지난 설정({App._doc_summary(self, self._book_values())})을 이어 씁니다"
                          + " — 다른 책이면 [설정] → 이 책에서 고치십시오.\n")
         self._book = {"dir": d, "loaded": self._book_values() if d is not None else {}}
+        if "b_layout_check" in vars(self):
+            from .gui_hwpx_layout import sync_controls
+            sync_controls(self)
         App._sync_book_label(self)
 
     def _save_book(self, create: bool = False) -> bool:
@@ -7661,31 +7472,8 @@ class App(ResultNavigation, tk.Tk):
 
     @staticmethod
     def _bundle_path(srcs: list[Path], progress=None, *, compact: bool = False) -> Path:
-        """묶음 파일 경로: '<첫 이름>~<끝 이름> (N장 지문).pdf'. 지문은 고른 이미지마다 (이름·크기·내용의 sha1) 을 입력 순서로 모아 낸
-        sha1 앞 8자리라 가운데 이미지만 다른 선택이나 바꿔 넣은·고친 이미지는 이름이 달라지고(결과 폴더도 따로), 폴더를 옮기거나 복사해
-        경로·수정 시각이 바뀌어도 그대로다(묶음·결과 폴더를 함께 옮기면 판독 기록이 이어진다). 내용은 8MiB 이하면 파일 전체(BMP·TIFF 의
-        가운데만 고쳐 크기가 같아도 알아본다), 넘으면 앞·가운데·끝 64KiB 씩만 읽는다. compact=True는 전체 파일을 읽고 짧은 이름을 쓴다
-        (기존 PDF 뒤에 계속 추가할 때 중첩된 파일명이 길어지지 않도록). progress(끝난 입력, 전체)로 진행을 알린다."""
-        import hashlib
-        h = hashlib.sha1()
-        for i, s in enumerate(srcs, 1):
-            with open(s, "rb") as f:
-                n = os.fstat(f.fileno()).st_size; d = hashlib.sha1()
-                if compact:
-                    for chunk in iter(lambda: f.read(1 << 20), b""):
-                        d.update(chunk)
-                elif n <= 8 << 20:
-                    d.update(f.read())
-                else:
-                    for at in (0, n // 2, n - 65536):
-                        f.seek(at); d.update(f.read(65536))
-            h.update(f"{s.name}|{n}|{d.hexdigest()}\n".encode("utf-8"))
-            if progress: progress(i, len(srcs))
-        # Appending an existing bundle must not keep growing its filename at every paste.
-        name = (f"이미지모음-{h.hexdigest()[:16]}.pdf" if compact else
-                f"{srcs[0].stem}~{srcs[-1].stem} ({len(srcs)}장 {h.hexdigest()[:8]}).pdf")
-        out = srcs[0].with_name(name)
-        return safe_output_path(out, srcs[0])
+        from .bundle_files import bundle_path
+        return bundle_path(srcs, progress, compact=compact)
 
     def _bundle_images(self, paths: list[str], *, reset_pages: bool = False, preserve_order: bool = False) -> None:
         """이미지 여러 장 → 이름의 숫자 순서로 한 PDF 로 묶어 첫 이미지 옆에 저장(무손실: JPEG 는 그대로, 나머지는 PNG).
@@ -7697,8 +7485,11 @@ class App(ResultNavigation, tk.Tk):
         if bad:
             messagebox.showinfo(APP_NAME, "여러 개를 고를 때는 이미지만 고르십시오(PDF 는 한 번에 하나).\n  " + "\n  ".join(Path(b).name for b in bad[:5])); return
         if self.running: return
+        self._paste_queue = []
         self._bundle_reset_pages = reset_pages
         self._bundle_append = preserve_order
+        # Existing page numbers are unchanged when another batch is appended.
+        self._append_scope = self.v_pages.get().strip() if preserve_order else ""
         from .pdfio import _natural_key
         srcs = [Path(p) for p in paths]
         if not preserve_order:
@@ -7709,37 +7500,27 @@ class App(ResultNavigation, tk.Tk):
         for b in (self.b_stop, getattr(self, "b_stop2", None)):          # 묶기는 중간에 멈추지 않는다
             if b is not None: b.configure(state="disabled")
         def t():
-            out = part = None; log = ""
+            out = draft = None; log = ""
             err = "이미지를 묶지 못했습니다"
             try:
-                out = self._bundle_path(srcs, progress=lambda d, n: self.q.put(("bundle", "hash", d, n)),
-                                        **({"compact": True} if preserve_order else {}))
-                if out.exists():
-                    err = None
+                from .bundle_files import make_bundle
+                out, created, draft = make_bundle(srcs, preserve_order, self.q.put)
+                err = None
+                if not created:
                     log = (f"같은 이미지 순서로 묶은 파일을 다시 씀: {out.name}\n  {names}\n" if preserve_order else
                            f"같은 이미지 {len(srcs)}장으로 묶은 파일을 다시 씀: {out.name}\n  {names}\n")
                     return
                 old = None if preserve_order else srcs[0].with_name(f"{srcs[0].stem}~{srcs[-1].stem} ({len(srcs)}장).pdf")
-                out.parent.mkdir(parents=True, exist_ok=True)
-                part = out.with_name(out.name + ".part")                       # 다 쓴 뒤에만 이름을 붙인다(끊긴 묶음을 다시 쓰지 않게)
-                if preserve_order:
-                    from .image_bundle import save_sources_as_pdf as save_bundle
-                else:
-                    from .pdfio import save_images_as_pdf as save_bundle
-                save_bundle(srcs, part, progress=lambda d, n: self.q.put(("bundle", "prog", d, n)))
-                os.replace(part, out); err = None
                 log = (f"기존 이미지 뒤에 붙여넣은 이미지를 추가했습니다: {out.name}\n  {names}\n" if preserve_order else
                        f"이미지 {len(srcs)}장을 이름 순서로 묶음: {out.name}\n  {names}\n") + (
                     f"  참고: 예전 판이 묶은 '{old.name}' 이(가) 옆에 있습니다 — 그 판독 기록은 '{result_dir_for(str(old)).name}' 에 따로 있으니 이어 쓰려면 [일반 OCR]의 [PDF 고르기…]로 그 PDF를 고르십시오.\n"
                     if old is not None and old.exists() and result_dir_for(str(old)).is_dir() else "")
             except ModuleNotFoundError as e:
-                err = f"패키지가 없어 이미지를 묶지 못했습니다: {e.name}. [더 보기] 메뉴의 [패키지 설치·점검]을 누르십시오."
+                err = f"패키지가 없어 이미지를 묶지 못했습니다: {e.name}. [메뉴] → [도움말·업데이트] → [패키지 설치·점검]을 누르십시오."
             except Exception as e:
                 err = f"이미지를 묶지 못했습니다: {e}"
             finally:
-                if err and part is not None:
-                    with contextlib.suppress(OSError): part.unlink()
-                self.q.put(("bundle", "done", out, err, log))
+                self.q.put(("bundle", "done", out, err, log, draft))
         self._worker = threading.Thread(target=t, daemon=True, name="image-bundle")
         self._worker.start()
 
@@ -7753,22 +7534,39 @@ class App(ResultNavigation, tk.Tk):
             else:
                 self.v_status.set(f"이미지를 한 권으로 묶는 중… {d}/{n}장" if kind == "prog" else f"고른 이미지 확인 중(같은 묶음이 있는지)… {d}/{n}장")
             return
-        out, err, log = a
+        out, err, log = a[:3]
+        queued = vars(self).pop("_paste_queue", [])
         self._bundle_in_progress = False
         reset_pages = getattr(self, "_bundle_reset_pages", False)
         self._bundle_reset_pages = False
         appended = vars(self).get("_bundle_append", False)
+        scope = vars(self).pop("_append_scope", "")
         self._bundle_append = False
         self._set_running(False); self.v_status.set("준비됨")
         if err:
             self.progress.configure(value=0); self.v_prog.set("이미지 묶기 실패")
+            if queued:
+                err += f"\n대기 중인 {len(queued)}장은 추가하지 않았습니다. 원본과 캡처는 보존했습니다."
+                self._append("추가 대기 파일을 다시 선택하세요.\n" + "\n".join(queued) + "\n")
             messagebox.showerror(APP_NAME, err); return
         self.progress.configure(value=1000); self.v_prog.set("이미지 묶기 끝")
         if reset_pages:
             self._reset_screenshot_pages()
+        previous = vars(self).get("_image_append_draft")
+        superseded = appended and previous is not None and previous.path == Path(self.pdf())
         self._append(log); self._use_pdf(str(out))
+        if appended and scope:
+            self.v_pages.set(scope)
+            self._remember_inputs()
+            write_config(self)
+        self._image_append_draft = a[3] if len(a) > 3 else None
+        if superseded and previous.path != out:
+            previous.discard_if_unused(self)
         preview = vars(self).get("image_preview")
-        if appended and preview is not None:
+        if queued:
+            # One more write even when many captures arrived while the first one was being saved.
+            self._bundle_images([str(out), *queued], reset_pages=True, preserve_order=True)
+        elif appended and preview is not None:
             preview.show_last_page()
 
     def toggle_key(self):
@@ -7853,7 +7651,9 @@ class App(ResultNavigation, tk.Tk):
         if getattr(self, "v_tlpdf", None) is not None:
             self.cfg["textlayer_pdf"] = self.v_tlpdf.get()
         if vars(self).get("v_hwpx_auto_layout") is not None:
-            self.cfg["hwpx_auto_layout"] = self.v_hwpx_auto_layout.get()
+            from .gui_hwpx_layout import pdf_selected
+            if not pdf_selected(self):
+                self.cfg["hwpx_auto_layout"] = self.v_hwpx_auto_layout.get()
         for key, name in (("normalize_traditional", "v_traditional"), ("normalize_yun", "v_yun"), ("normalize_korean_forms", "v_korean_forms"),
                           ("normalize_punctuation", "v_punctuation"), ("punctuation_rules", "v_punctuation_rules"), ('hanja_rules', 'v_hanja_rules')):
             variable = getattr(self, name, None)
@@ -7954,7 +7754,7 @@ class App(ResultNavigation, tk.Tk):
                          model=self.v_model.get().strip(), second_model=self.v_model2.get().strip(), second_pass=bool(self.v_second.get()), upscale=up,
                          use_cache=bool(self.v_cache.get()), force=bool(self.v_force.get()), suspects=bool(self.v_suspects.get()), blind=bool(self.v_blind.get()),
                          context_model=self.layout_key() != "source" and App._context_model_enabled(self),
-                         layout=self.layout_key(), preset=App.preset_ref(self), join_pages=bool(self.v_join.get()),
+                         layout=self.layout_key(), preset=App.preset_ref(self), join_pages=book_option(self, "join_pages", bool(self.v_join.get())),
                          normalize_traditional=bool(self.v_traditional.get()) if getattr(self, "v_traditional", None) is not None else True,
                          normalize_yun=bool(self.v_yun.get()) if getattr(self, "v_yun", None) is not None else True,
                          normalize_punctuation=bool(self.v_punctuation.get()) if getattr(self, "v_punctuation", None) is not None else True,
@@ -8166,7 +7966,7 @@ class App(ResultNavigation, tk.Tk):
 
     def do_partial(self):
         """[읽은 쪽까지 HWPX 만들기]: 중간에 멈춘 실행의 판독 기록만으로 문서를 만든다 — 모델을 부르지 않는다(문맥 교정 없음).
-        기록이 있는 쪽만 문서에 들어가고(cli.cmd_build), 남은 쪽은 [한 번에 인식]을 다시 누르면 이어서 읽는다."""
+        기록이 있는 쪽만 문서에 들어가고(cli.cmd_build), 남은 쪽은 [OCR 시작]을 다시 누르면 이어서 읽는다."""
         if self.running:
             return
         if (not self._need_records(PARTIAL_LABEL) or not App._result_editors_ready(self, self.pdf())
@@ -8335,7 +8135,7 @@ class App(ResultNavigation, tk.Tk):
         self.start(["ledger", self.pdf(), "--work", str(self.work())], "혼동 장부")
 
     def tidy_result_folder(self):
-        """[더 보기] → [결과 폴더 정리]: 이전 판이 결과 폴더 맨 위에 펼쳐 둔 작업 자료를 '작업자료' 폴더 하나로 옮긴다(state.tidy_result_dir — 묻고 나서,
+        """[메뉴] → [결과 열기] → [결과 폴더 정리]: 이전 판이 결과 폴더 맨 위에 펼쳐 둔 작업 자료를 '작업자료' 폴더 하나로 옮긴다(state.tidy_result_dir — 묻고 나서,
         실행 중에는 하지 않는다). 옮긴 뒤 검수 화면이 있었으면 그림 경로가 바뀌므로 다시 만든다(모델 호출 없음)."""
         if self.running or vars(self).get("_planning") or not self._need_pdf():
             return
@@ -8473,7 +8273,7 @@ class App(ResultNavigation, tk.Tk):
             return
         rv = public_root(work) / "review.html"
         if not rv.is_file():
-            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [HWPX 만들기] 또는 [더 보기] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
+            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [HWPX 만들기] 또는 [메뉴] → [보기·설정] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
                                           f"저장 위치: {rv}")
             return
         try:
@@ -8653,7 +8453,7 @@ class App(ResultNavigation, tk.Tk):
                 self.v_pkg.set("설치 구성요소 모두 있음")
             return
         if missing:
-            self.v_pkg.set(f"빠진 패키지 {len(missing)}개 → [더 보기] 메뉴의 [패키지 설치·점검]")       # 긴 목록은 머리띠를 밀어내므로 기록에
+            self.v_pkg.set(f"빠진 패키지 {len(missing)}개 → [메뉴] → [도움말·업데이트] → [패키지 설치·점검]")       # 긴 목록은 머리띠를 밀어내므로 기록에
             self._append("빠진 패키지: " + ", ".join(missing) + "\n")
             if not getattr(self, "_asked_install", False) and not self.running:
                 self._asked_install = True
@@ -8736,6 +8536,18 @@ class App(ResultNavigation, tk.Tk):
                     self.table.see(iid); self.table.selection_set(iid); break
 
     def on_close(self):
+        if vars(self).get("_closing"):
+            return
+        for editor in list(vars(self).get("_ai_edit_windows", ())):
+            if not editor.winfo_exists():
+                continue
+            if editor.busy:
+                editor.lift()
+                self.v_status.set("AI 문서 편집이 진행 중입니다. 편집을 마치거나 중지한 뒤 닫아 주세요.")
+                return
+            if not editor._close():
+                editor.lift()
+                return
         for window in list(vars(self).get("_collate_edit_windows", ())):
             if window.winfo_exists() and not window.close():
                 window.lift()
@@ -8768,7 +8580,8 @@ class App(ResultNavigation, tk.Tk):
             if not messagebox.askyesno(APP_NAME, "작업이 진행 중입니다. 그래도 닫을까요?\n(지금 쓰는 쪽을 마저 쓰고 멈춥니다 — 몇 초 걸릴 수 있습니다)"):
                 return
             # 바로 끊지 않는다: 작업 스레드(daemon)가 기록을 쓰는 중에 창이 사라지면 쓰다 만 파일이 남는다 → 중지를 걸고 끝나기를 잠시 기다린다
-            self._closing = True; self._closing_since = time.time()
+            self._closing = self._shutdown_wait = True
+            self._closing_since = time.monotonic()
             try:
                 from . import cli
                 cli.CANCEL.set()
@@ -8783,8 +8596,13 @@ class App(ResultNavigation, tk.Tk):
     def _close_when_idle(self):
         w = getattr(self, "_worker", None)
         active = (w is not None and w.is_alive()) or vars(self).get("_bundle_in_progress", False)
-        if keep_waiting(active, self._closing_since, time.time()):
-            self.after(200, self._close_when_idle); return
+        if active:
+            # 15 seconds changes the message only. Never interrupt a pending disk write.
+            if not keep_waiting(True, self._closing_since, time.monotonic()):
+                self.v_status.set("저장 완료를 기다리고 있습니다. 작업이 끝나면 자동으로 닫힙니다.")
+            self.after(200, self._close_when_idle)
+            return
+        self._shutdown_wait = False
         self.save_settings(quiet=True)
         self.destroy()
 

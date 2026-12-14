@@ -115,23 +115,6 @@ def export_menu(app, button):
     _show(app, menu, button)
 
 
-def review_menu(app, button):
-    menu = tk.Menu(app, tearoff=False)
-    menu.add_command(label='AI 문서 편집…', command=lambda: open_ai_document_editor(app))
-    if not app.pdf():
-        _show(app, menu, button)
-        return
-    menu.add_separator()
-    recheck = (public_root(app.selected_result_work()) / '재판독_비교.json').is_file()
-    if recheck:
-        menu.add_command(label='재판독 변경 검토·확정', command=app.open_review)
-    menu.add_command(label='원본과 HWPX 나란히 대조·편집', command=app.open_result_editor)
-    if not recheck:
-        menu.add_command(label='쪽별 판독 표시 보기', command=app.open_review)
-    menu.add_command(label='모델별 판독 비교·교정', command=app.open_local_comparison)
-    _show(app, menu, button)
-
-
 def open_ai_document_editor(app):
     from .gui_ai_document_edit import AIDocumentEditor
     from .gui_result_versions import ResultNavigation

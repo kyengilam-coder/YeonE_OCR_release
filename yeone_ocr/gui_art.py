@@ -289,7 +289,7 @@ def sliders(size: int, color: str, stroke: float = 1.5) -> str:
 
 
 def menu_lines(size: int, color: str, stroke: float = 1.6) -> str:
-    """가로줄 셋(명령 띠의 [더 보기] 메뉴)."""
+    """가로줄 셋(명령 띠의 전체 메뉴)."""
     return _icon(size, color, stroke, [[(2.5, 4.5), (13.5, 4.5)], [(2.5, 8), (13.5, 8)], [(2.5, 11.5), (13.5, 11.5)]])
 
 
@@ -311,24 +311,29 @@ def switch(w: int, h: int, on: bool, track_on: str, track_off: str, knob: str = 
 
 
 def brand_mark(size: int, start: str, end: str, glyph: str = "#ffffff") -> str:
-    """이름 앞의 표지: 왼쪽 위 start → 오른쪽 아래 end 로 물드는 둥근 사각 위에 흰 스캔 틀(네 귀 꺾쇠)과 가운데 읽는 줄."""
-    s = float(size)
-    a, b = hex_rgb(start), hex_rgb(end)
-    g = hex_rgb(glyph) + (255,)
-    r = s * 0.28
-    k = s / 16.0
-    half = 0.8 * k
-    corners = [[(4, 6), (4, 4), (6, 4)], [(10, 4), (12, 4), (12, 6)], [(12, 10), (12, 12), (10, 12)], [(6, 12), (4, 12), (4, 10)]]
-    segs = [(p[0] * k, p[1] * k, q[0] * k, q[1] * k) for path in corners for p, q in zip(path, path[1:])]
-    segs.append((5.6 * k, 8 * k, 10.4 * k, 8 * k))
+    """명령 띠의 펼친 책. 네 모서리와 책을 가로지르는 스캔선은 밝은 강조색으로 표시한다."""
+    unit = 32 / max(1, size)
+    ink = hex_rgb(glyph) + (255,)
+    mint = hex_rgb(end) + (255,)
+    shade = hex_rgb(blend(start, end, 0.65)) + (255,)
+    page = hex_rgb(blend(glyph, end, 0.32)) + (255,)
 
     def at(x: float, y: float):
-        if not _in_rrect(x, y, 0, 0, s, s, r):
-            return None
-        if any(_seg_dist(x, y, *sg) <= half for sg in segs):
-            return g
-        t = max(0.0, min(1.0, (x + y) / (2 * s)))
-        return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3)) + (255,)
+        u, y = abs(x * unit - 16), y * unit
+        # 좌우와 위아래를 접어 스캔 틀의 모서리 하나만 그린다.
+        v = abs(y - 16)
+        if (u >= 8 and v >= 6 and _in_rrect(u, v, 0, 0, 16, 15, 4)
+                and not _in_rrect(u, v, 0, 0, 13.75, 12.75, 1.75)):
+            return mint
+        if abs(y - 15) <= 1:
+            return mint
+        if 1 <= u <= 11.5 and abs(y - 15) > 1.75:
+            top = 6 + 3 * ((11.5 - u) / 10.5) ** 2
+            if top <= y <= top + 14:
+                return ink if y < 15 else page
+            if top + 15.5 <= y <= top + 17.5:
+                return shade
+        return None
 
     return png_b64(size, size, _render(size, size, at))
 

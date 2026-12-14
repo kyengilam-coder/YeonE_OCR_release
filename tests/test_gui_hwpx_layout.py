@@ -67,19 +67,64 @@ def _exercise(tmp_path, monkeypatch):
         sys.exit(77)
     try:
         assert window._simple()
+        window.update()
+        assert [int(t.cget("value")) for t in window._tab_bar.pack_slaves()] == [0, 2, 1]
+        assert window.b_welcome_pdf.winfo_viewable()
+        assert window.bind("<Control-o>") and window.bind("<Alt-m>")
+        with pytest.MonkeyPatch.context() as actions:
+            editor = Mock()
+            actions.setattr(gui_document_actions, "open_ai_document_editor", editor)
+            window.workspace_shortcuts[2].invoke()
+            editor.assert_called_once_with(window)
+            for i, tab in enumerate((2, 1)):
+                window.workspace_shortcuts[i].invoke()
+                assert window._selected_tab == tab
+                window.select_tab(0)
         for loaded in (False, True):
             if loaded:
                 window._use_pdf(str(source))
                 window._sync_run_card()
+                window._sync_book_card(0)
+                window.update()
+                assert not window.b_welcome_pdf.winfo_viewable()
+                with pytest.MonkeyPatch.context() as menus:
+                    menus.setattr(gui.tk.Menu, "tk_popup", Mock())
+                    window._post_menu()
+                    window._menu.invoke("빠른 시작")
+                    window.update()
+                    assert window.b_welcome_pdf.winfo_viewable() and window.b_quick_close.winfo_viewable()
+                    assert window._book_cards[0]["title"].winfo_viewable()
+                    window.b_quick_close.invoke()
+                    window.update()
+                    assert not window.b_welcome_pdf.winfo_viewable() and window.pdf() == str(source)
             for simple in (True, False):
                 window.set_simple_view(simple, save=False)
                 window.update()
+                assert bool(window._defaults_panel.winfo_viewable()) == (simple and not loaded)
+                assert bool(window.b_welcome_pdf.winfo_viewable()) == (simple and not loaded)
+                assert bool(window.b_run.winfo_viewable()) == (loaded or not simple)
+                assert not window.b_stop.winfo_viewable()
+                if loaded:
+                    assert window.b_open_pdf.winfo_viewable() and window.b_ai_editor.winfo_viewable()
+                    assert window.b_run_pdf.grid_info()["row"] == window.b_hwpx_export.grid_info()["row"]
+                    assert window.b_run_pdf.winfo_rootx() > window.b_hwpx_export.winfo_rootx()
                 assert window.v_layout_active.get()
-                assert window.b_layout_check.cget("text") == "출판용 편집"
+                assert window.b_layout_check.cget("text") == "편집 정교화"
+                visible = loaded or not simple
+                assert bool(window.b_layout_check.winfo_viewable()) == visible
+                assert bool(window.b_layout_tools.winfo_viewable()) == visible
+                if loaded and simple:
+                    assert not window.b_layout_ai.winfo_viewable()
+                    assert not window.b_edit_repair.winfo_viewable()
+                    window.b_layout_tools.invoke()
+                    window.update()
+                    assert window.b_edit_repair.winfo_viewable()
                 for control in (window.b_layout_check, window.b_layout_format, window.b_layout_ai):
-                    assert control.winfo_viewable()
-                    assert control.winfo_width() >= control.winfo_reqwidth()
+                    assert bool(control.winfo_viewable()) == visible
+                    if visible:
+                        assert control.winfo_width() >= control.winfo_reqwidth()
                     assert control.instate(["!disabled"]) == (loaded or control is window.b_layout_format)
+        _groups(window, source)
         window.withdraw()
         monkeypatch.setattr(window, "_prepare_env", lambda: True)
         monkeypatch.setattr(window, "start", Mock())
@@ -100,6 +145,40 @@ def _exercise(tmp_path, monkeypatch):
             window.start.reset_mock()
     finally:
         window.destroy()
+
+
+def _groups(window, source):
+    window.set_simple_view(True, save=False)
+    window.update()
+    assert window.b_layout_ai.winfo_viewable()  # Previous compact view was expanded
+    assert not window.b_open_review.winfo_viewable()
+    assert not window.nb.winfo_viewable()
+    window.b_review_tools.invoke()
+    window.b_progress_tools.invoke()
+    window._nb_tabs[1].invoke()
+    window.update()
+    assert window.nb.winfo_viewable() and window.nb.index("current") == 1
+    assert window.b_open_review.winfo_viewable() and window._band.winfo_viewable()
+    window.select_tab(2)
+    window._use_pdf(str(source))
+    window.v_pages.set("2,4")
+    window.update()
+    assert window.b_run.cget("text") == "선택한 쪽 OCR 시작"
+    assert window._pages() == ["--pages", "2,4"]
+    assert not window.b_open_review.winfo_viewable() and not window.nb.winfo_viewable()
+    assert not window.b_layout_tools.winfo_viewable() and not window.b_layout_check.winfo_viewable()
+    assert window.b_hwpx_export.cget("text") == "HWPX로 출력"
+    window.select_tab(0)
+    window.update()
+    assert window.nb.winfo_viewable() and window.b_open_review.winfo_viewable()
+    for button in (window.b_review_tools, window.b_layout_tools, window.b_log_toggle, window.b_progress_tools):
+        button.invoke()
+    window.update()
+    assert not window.nb.winfo_viewable() and not window.b_layout_ai.winfo_viewable()
+    assert not window.b_open_review.winfo_viewable() and not window._band.winfo_viewable()
+    assert window.pdf() == str(source) and not window.v_pages.get()
+    window.set_simple_view(False, save=False)
+    window.update()
 
 
 def _local_and_export(app):
@@ -131,7 +210,8 @@ def _local_and_export(app):
     assert "--hwpx-layout-ai" not in args
     app.b_layout_check.invoke()
     app.save_settings(quiet=True)
-    assert not app.v_layout_active.get() and not app.cfg["hwpx_auto_layout"]
+    assert not app.v_layout_active.get() and app.cfg["hwpx_auto_layout"]
+    assert not gui.load_book_settings(app.work())["hwpx_auto_layout"]
     gui_document_actions.export_records(app, folder=work.dir)
     plain = app.start.call_args.args[0]
     assert all(flag not in plain for flag in ("--hwpx-auto-layout", "--hwpx-publication",
@@ -172,6 +252,9 @@ def _publication_dialog(app):
     buttons["저장"].invoke()
     cfg = gui.load_config()
     assert (cfg["hwpx_body_pt"], cfg["hwpx_line_percent"], cfg["hwpx_publication_review_colors"]) == (
+        11.5, 165, False)
+    book = gui.load_book_settings(app.work())
+    assert (book["hwpx_body_pt"], book["hwpx_line_percent"], book["hwpx_publication_review_colors"]) == (
         12.5, 171, True)
     assert cfg["highlight"] and app.v_hl.get()
     body, line, review, buttons = open_format()

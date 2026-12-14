@@ -18,11 +18,13 @@ def var(value):
 
 
 class ImmediateThread:
-    def __init__(self, target, **kw):
+    def __init__(self, target, *, args=(), kwargs=None, **kw):
         self.target = target
+        self.args = args
+        self.kwargs = kwargs or {}
 
     def start(self):
-        self.target()
+        self.target(*self.args, **self.kwargs)
 
 
 class GuiResources(unittest.TestCase):

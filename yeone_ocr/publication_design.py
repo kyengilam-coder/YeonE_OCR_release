@@ -124,5 +124,5 @@ def request(original,records,args,stop,client=None):
     if stop():
         raise InterruptedError
     if not complete or not isinstance(raw,str) or len(raw)>70000:
-        raise ValueError("출판 설계를 완료하지 못했습니다.")
+        raise ValueError("AI 편집 설계를 완료하지 못했습니다.")
     return validate(json.loads(raw),evidence)

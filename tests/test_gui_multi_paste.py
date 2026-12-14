@@ -2,15 +2,15 @@
 import contextlib
 import copy
 import io
-from pathlib import Path
 import queue
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from PIL import Image, ImageGrab
 import pymupdf
-
 import test_gui_input_tabs as input_tabs
+from PIL import Image, ImageGrab
+
 from yeone_ocr import pdfio, screenshots
 
 
@@ -91,6 +91,44 @@ class MultipleImagePaste(unittest.TestCase):
         self.assertEqual(self.saved[-1]["ocr_inputs"]["0"]["pdf"], "book.pdf")
         self.error.assert_not_called()
 
+    def test_pastes_while_saving_are_grouped_in_clipboard_order(self):
+        from yeone_ocr import bundle_files
+
+        app = self.app()
+        captures = [(i * 12, 0, 255) for i in range(14)]
+        self.paste(app, Image.new("RGB", (60, 40), captures[0]))
+        ten = self.image("page10.png", (255, 255, 0))
+        two = self.image("page2.png", (0, 255, 0))
+        with mock.patch.object(bundle_files, "make_bundle", wraps=bundle_files.make_bundle) as make:
+            for value in [Image.new("RGB", (60, 40), color) for color in captures[1:]] + [[str(ten), str(two)]]:
+                with mock.patch.object(ImageGrab, "grabclipboard", return_value=value):
+                    app.paste_screenshot()
+            self.assertEqual(len(app._paste_queue), len(captures))
+            self.assertEqual(len(list((self.root / "screenshots").glob("*.png"))), len(captures))
+            while app.running:
+                item = app.q.get(timeout=10)
+                app._bundle_msg(*item[1:])
+            self.assertEqual(make.call_count, 2)
+        self.assertEqual(self.colors(app.pdf()), captures + [(0, 255, 0), (255, 255, 0)])
+        self.assertNotIn("_paste_queue", vars(app))
+        self.error.assert_not_called()
+
+    def test_queued_pastes_do_not_attach_to_another_book_on_failure(self):
+        app = self.app()
+        self.paste(app, Image.new("RGB", (60, 40), "red"))
+        original = app.pdf()
+        with mock.patch("yeone_ocr.bundle_files.make_bundle", side_effect=OSError("no space")):
+            for color in ("blue", "green"):
+                with mock.patch.object(ImageGrab, "grabclipboard", return_value=Image.new("RGB", (60, 40), color)):
+                    app.paste_screenshot()
+            self.drain_bundle(app)
+        self.assertEqual(app.pdf(), original)
+        self.assertIn("대기 중인 1장", self.error.call_args.args[1])
+        self.assertNotIn("_paste_queue", vars(app))
+        self.assertEqual(len(list((self.root / "screenshots").glob("*.png"))), 3)
+        self.paste(app, Image.new("RGB", (60, 40), "white"))
+        self.assertEqual(self.colors(app.pdf()), [(255, 0, 0), (255, 255, 255)])
+
     def test_same_screenshot_pasted_three_times_keeps_three_pages(self):
         app = self.app()
         color = (40, 120, 210)
@@ -118,6 +156,32 @@ class MultipleImagePaste(unittest.TestCase):
         self.assertEqual(old.read_bytes(), before)
         self.assertLess(len(Path(app.pdf()).name), 60)
         self.error.assert_not_called()
+
+    def test_only_fresh_unused_drafts_are_retired_on_the_next_successful_paste(self):
+        app = self.app()
+        for color in ("red", "green", "blue"):
+            self.paste(app, Image.new("RGB", (60, 40), color))
+        folder = Path(app.pdf()).parent
+        self.assertEqual(list(folder.glob("*.pdf")), [Path(app.pdf())])
+        self.assertEqual(len(list(folder.glob("*.png"))), 3)
+        retained = Path(app.pdf())
+        work = self.gui.work_dir_for(app.pdf())
+        work.mkdir(parents=True)
+        record = work / "record.json"
+        record.write_text("test", encoding="utf-8")
+        self.paste(app, Image.new("RGB", (60, 40), "yellow"))
+        self.assertEqual(len(self.colors(app.pdf())), 4)
+        self.assertTrue(retained.exists())
+        self.assertEqual(record.read_text(encoding="utf-8"), "test")
+
+    def test_appending_keeps_checked_pages(self):
+        app = self.app()
+        for color in ("red", "green"):
+            self.paste(app, Image.new("RGB", (60, 40), color))
+        app.v_pages.set("2")
+        self.paste(app, Image.new("RGB", (60, 40), "blue"))
+        self.assertEqual(app.v_pages.get(), "2")
+        self.assertEqual(self.saved[-1]["ocr_inputs"]["2"]["pages"], "2")
 
     def test_clear_then_paste_starts_a_single_page_and_preserves_previous_bundle(self):
         app = self.app()
@@ -230,6 +294,7 @@ class MultipleImagePaste(unittest.TestCase):
 
     def test_three_pasted_scans_complete_offline_ocr_and_searchable_pdf_in_order(self):
         from test_textlayer import scan
+
         from yeone_ocr import cli, textlayer
         from yeone_ocr.reader_mock import MockReader
 

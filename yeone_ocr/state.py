@@ -1,7 +1,10 @@
 """작업 폴더와 쪽별 상태·판독 기록. '완료'는 실제 수행한 범위에만 붙는다(지침 33)."""
 from __future__ import annotations
 import hashlib, json, os, shutil, time, threading
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
+from .file_lock import exclusive_file_lock
+from .status_journal import CHECKPOINT, FILENAME, StatusJournal, read_status_snapshot, replay
 from .hwpx_output_rules import CONVERSION_LABELS, CONVERSION_RULES, RULES as HWPX_OUTPUT_RULES
 
 STATUSES = ["미처리", "영역 분류 완료", "1차 OCR 완료", "2차 독립 판독 비교 완료", "판독 확인 필요",
@@ -14,6 +17,14 @@ BOOK_SETTINGS = "book_settings.json"           # 결과 폴더의 책별 설정(
 BOOK_KEYS = {"layout": ("page", "flow", "source", "auto"), "template": str, "reference_hwpx": str, "yu_policy": ('classical','post1900','vernacular'), "preset": str, "bold_split": bool, "pages": str, "print_offset": str,
              "mode": ("auto", "vertical", "horizontal_zh"), "textlayer_pdf": bool,
              "source_review": bool, "hwpx_bookmarks": ("headings", "none")}
+BODY_POINTS = tuple(n / 2 for n in range(18, 31))
+LINE_PERCENT = tuple(range(140, 201))
+BOOK_OCR = ("local_profile", "local_columns", "local_line_verification")
+BOOK_DOCUMENT = ("join_pages", "page_breaks", "docx")
+BOOK_KEYS.update(hwpx_auto_layout=bool, hwpx_body_pt=BODY_POINTS, hwpx_line_percent=LINE_PERCENT,
+                 hwpx_publication_review_colors=bool,
+                 local_profile=("default", "traditional", "simplified", "mixed"))
+BOOK_KEYS.update(dict.fromkeys((*BOOK_OCR[1:], *BOOK_DOCUMENT), ("default", "on", "off")))
 BOOK_KEYS.update(dict.fromkeys(HWPX_OUTPUT_RULES, bool))
 BOOK_KEYS.update(dict.fromkeys(CONVERSION_RULES, tuple(CONVERSION_LABELS)))
 LAST_COST = "last_cost.json"                   # 결과 폴더의 마지막 실행 전 비용 어림(창의 장부 — 실행을 고른 뒤에만 쓴다). 결과물이 아니라 원본이 바뀌어 보관할 때도 그대로 둔다
@@ -160,6 +171,8 @@ def free_name(path: Path) -> Path:
 
 
 def _book_ok(shape, v) -> bool:
+    if shape is LINE_PERCENT and type(v) is not int:
+        return False
     return v in shape if isinstance(shape, tuple) else type(v) is shape          # type 으로 본다: bool 은 int 의 하위 꼴, 1 이 True 로 들어오지 않게
 
 
@@ -259,12 +272,16 @@ def save_book_settings(work_dir, new: dict, loaded: dict | None = None, *, creat
 
 
 def target_pages(pdf: str, pages: str = "") -> list[int]:
-    """대상 쪽 번호(1부터) — 쪽 수는 원본만 센다(이미지 파일은 1쪽, 이미지 폴더는 이미지 수, PDF 는 pymupdf). 쪽 범위를 읽지 못하면 ValueError."""
-    from .pdfio import image_sources, parse_pages
+    """대상 쪽 번호(1부터) — 이미지 묶음은 판독할 때와 같은 기준으로 프레임을 센다. 쪽 범위를 읽지 못하면 ValueError."""
+    from .pdfio import image_frame_count, image_sources, parse_pages
     src = Path(pdf)
     images = image_sources(src)
     if images:
-        n = len(images)
+        from PIL import Image
+        n = 0
+        for path in images:
+            with Image.open(path) as image:
+                n += image_frame_count(image)
     elif src.is_dir():
         raise ValueError(f"폴더에 이미지가 없습니다: {src}")
     else:
@@ -281,19 +298,22 @@ def review_page_mark(review, success='done'):
     return 'engine_and_review' if engine and pending else 'engine_issue' if engine else 'review_pending' if pending else success
 
 
-def page_marks(work, pages: list[int], force: bool = False) -> dict[int, str]:
+def page_marks(work, pages: list[int], force: bool = False, *, have=None, cancelled=None) -> dict[int, str]:
     """쪽 띠(실행 전)의 칸 상태 {쪽: 'record'|'fail'|'remain'}: 판독 기록(readings/p###.json)이 있으면 record(다시 판독이면 remain),
     기록이 없고 상태에 '판독 확인 필요'가 있으면 fail(cmd_read 의 두 갈래 — '판독 실패(다시 시도 가능)'·'판독 중 예외' — 모두 기록 없이 이 상태만 남김),
     그 밖에는 remain. 읽기만 하고 폴더·파일을 만들지 않는다."""
     w = Path(work)
     rd = w / "readings"
-    have = {int(p.stem[1:]) for p in rd.glob("p*.json") if p.stem[1:].isdigit()} if rd.is_dir() else set()
+    if have is None:
+        have = {int(p.stem[1:]) for p in rd.glob("p*.json") if p.stem[1:].isdigit()} if rd.is_dir() else set()
     try:
-        st = json.loads((w / "state.json").read_text(encoding="utf-8")).get("pages", {})
+        st = read_status_snapshot(w).get("pages", {})
     except (OSError, ValueError, AttributeError):
         st = {}
     out = {}
     for n in pages:
+        if cancelled is not None and cancelled():
+            break
         if n in have:
             out[n] = "remain" if force else "record"
             if not force:
@@ -360,13 +380,16 @@ class Work:
         self.review_path = self.public / "review.html"
         self.report_path = self.public / "report.md"
         self.state_path = self.dir / "state.json"
+        self._journal = StatusJournal(self.state_path)
+        self._batch_depth = 0
+        self._writing_state = False
         self._page_locks: dict[int, threading.RLock] = {}
         if not initialize:                              # 비용 미리보기: 폴더·원본 지문을 새로 쓰지 않는다
             return
         for d in (self.pages_dir, self.textlayer_dir, self.readings_dir, self.crops_dir, self.out_dir):
             d.mkdir(parents=True, exist_ok=True)
         # 새 작업만 원본 지문을 등록한다. 조회용 Work 생성으로 기존 자료를 옮기지 않는다. 창이 실행 직전에 남긴 책별 설정만 있는 폴더도 새 작업이다
-        entries = [d for d in self.dir.iterdir() if d.name not in (BOOK_SETTINGS, LAST_COST, BOOK_FILES_DIR)]
+        entries = [d for d in self.dir.iterdir() if d.name not in (BOOK_SETTINGS, LAST_COST, BOOK_FILES_DIR, ".locks")]
         if not entries or all(d.is_dir() and not any(d.iterdir()) for d in entries):
             self.ensure_source()
 
@@ -417,12 +440,12 @@ class Work:
         """원본 내용과 영상 설정이 같은 작업만 재사용한다. 옛 결과는 삭제하지 않고 archives/에 보관한다."""
         if not self.pdf_path.exists():
             return                                      # 기록만 다루는 평가·시험은 원본이 없을 수 있다
-        with self._lock:
+        with self.state_writer():
             manifest_path = self.dir / "source.json"
             previous, current, same = self._source_state(dpi)
             if expected_sha256 is not None and current["sha256"] != expected_sha256:
                 raise ValueError("판독 결과에 연결된 원본과 현재 원본이 다릅니다.")
-            names = ("pages", "textlayer", "readings", "crops", "out", "collate", "eval", "state.json",
+            names = ("pages", "textlayer", "readings", "crops", "out", "collate", "eval", "state.json", FILENAME,
                      "review.html", "report.md", "confusion.json", "context.json", "source.json")
             where = lambda n: (self.public if n in PUBLIC_NAMES else self.dir) / n    # 문서·검수 화면·보고는 결과 폴더에
             populated = any(where(n).is_file() or
@@ -457,7 +480,35 @@ class Work:
                 write_atomic(manifest_path, json.dumps(current, ensure_ascii=False, indent=1))
 
     # ---- 상태 ----
-    def load_state(self) -> dict:
+    @contextmanager
+    def state_writer(self):
+        """Serialize the whole read/modify/write across workers and GUI instances."""
+        with self._lock:
+            if self._writing_state:
+                yield
+                return
+            with exclusive_file_lock(self.dir / ".locks" / "state.lock"):
+                self._writing_state = True
+                try:
+                    yield
+                finally:
+                    self._writing_state = False
+
+    @contextmanager
+    def status_batch(self):
+        """Durable incremental updates during OCR. Always consolidate after worker shutdown."""
+        with self._lock:
+            self._batch_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._batch_depth -= 1
+                if not self._batch_depth and self._journal.path.is_file():
+                    with self.state_writer():
+                        self.save_state(self._journal.current(self._base_state))
+
+    def _base_state(self) -> dict:
         if self.state_path.exists():
             try:
                 return json.loads(self.state_path.read_text(encoding="utf-8-sig"))      # -sig: 메모장이 붙인 BOM 도 받는다
@@ -468,12 +519,31 @@ class Work:
                 WARN(f"주의: {self.state_path} 이(가) 깨져 있어(쓰다 만 JSON) {bad.name} 으로 옮기고 상태를 새로 시작합니다. 판독 기록은 그대로입니다.")
         return {"file": self.pdf_path.name, "pages": {}}
 
+    def load_state(self) -> dict:
+        with self._lock:
+            try:
+                return read_status_snapshot(self.dir)
+            except (ValueError, FileNotFoundError):
+                # Existing repair policy for a broken base file. Re-read under the
+                # writer lock in case another process has already recovered it.
+                if not self.state_path.exists() and not self._journal.path.exists():
+                    return {"file": self.pdf_path.name, "pages": {}}
+                with self.state_writer():
+                    state = self._base_state()
+                    replay(state, self._journal.path)
+                    return state
+
     def save_state(self, st: dict) -> None:
-        write_atomic(self.state_path, json.dumps(st, ensure_ascii=False, indent=1))
+        with self.state_writer():
+            if self._journal.path.is_file():
+                self._journal.current(self._base_state)
+            else:
+                self._journal.invalidate()
+            self._journal.checkpoint(st, write_atomic, WARN)
 
     def record_document_build(self, pages, *, layout, outputs, template="", preset="", review=None) -> None:
         """Commit verified HWPX output names and page statuses together."""
-        with self._lock:
+        with self.state_writer():
             state = self.load_state()
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             state["last_build"] = {
@@ -490,28 +560,37 @@ class Work:
             self.save_state(state)
 
     def set_status(self, page: int, status: str, note: str | None = None, remove: list[str] | None = None) -> None:
-        if status not in STATUSES:
-            raise ValueError(f"알 수 없는 상태: {status}. 가능: {STATUSES}")
-        with self._lock:
-            self._set_status_locked(page, status, note, remove)
+        self.set_statuses(page, [status], note=note, remove=remove)
 
-    def _set_status_locked(self, page, status, note, remove):
-        st = self.load_state()
-        p = st["pages"].setdefault(str(page), {"statuses": ["미처리"], "notes": []})
-        s = [x for x in p["statuses"] if x != "미처리" and x not in (remove or [])]
-        if status not in s:
-            s.append(status)
-        if s == p["statuses"] and not note:
-            return                      # already recorded: the whole-book state file is not rewritten
-        p["statuses"] = s
-        if note:
-            p["notes"].append(note)
-        p["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        self.save_state(st)
+    def set_statuses(self, page: int, flags: list[str], *, note=None, remove=None) -> None:
+        """Apply one page's flags together. Human edits always go straight to state.json."""
+        if not flags or any(flag not in STATUSES for flag in flags):
+            raise ValueError(f"알 수 없는 상태: {flags}. 가능: {STATUSES}")
+        with self.state_writer():
+            fast = (self._batch_depth and not note and not remove and self.state_path.is_file()
+                    and not any(flag in HUMAN_ONLY or flag == "미처리" for flag in flags))
+            state = self._journal.current(self._base_state) if fast else self.load_state()
+            old = state["pages"].get(str(page), {}).get("statuses", ["미처리"])
+            keep = [x for x in old if x != "미처리" and x not in (remove or ())]
+            updated = list(dict.fromkeys([*keep, *flags]))
+            if updated == old and not note:
+                return
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            if fast:
+                self._journal.append(page, flags, stamp)
+                if self._journal.count >= CHECKPOINT:
+                    self.save_state(state)
+                return
+            entry = state["pages"].setdefault(str(page), {"notes": []})
+            entry["statuses"] = updated
+            entry["updated"] = stamp
+            if note:
+                entry.setdefault("notes", []).append(note)
+            self.save_state(state)
 
     def ensure_pages(self, pages: list[int], total_pages: int | None = None) -> None:
         """쪽들을 상태에 등록한다(있으면 그대로). 잠금 안에서 한 번의 읽기-고치기-쓰기 — 판독 스레드의 set_status 와 겹치지 않게."""
-        with self._lock:
+        with self.state_writer():
             st = self.load_state()
             for n in pages:
                 st["pages"].setdefault(str(n), {"statuses": ["미처리"], "notes": []})
@@ -520,7 +599,13 @@ class Work:
             self.save_state(st)
 
     def statuses(self, page: int) -> list[str]:
-        return self.load_state()["pages"].get(str(page), {}).get("statuses", ["미처리"])
+        with self._lock:
+            if self._batch_depth:
+                with self.state_writer():
+                    st = self._journal.current(self._base_state)
+            else:
+                st = self.load_state()
+            return list(st["pages"].get(str(page), {}).get("statuses", ["미처리"]))
 
     # ---- 기록 ----
     def record_path(self, page: int) -> Path:

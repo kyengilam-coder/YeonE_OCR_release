@@ -60,6 +60,10 @@ class BookCountsAndText(unittest.TestCase):
             Image.new("RGB", (20, 30), "white").save(folder / f"p{i}.png")
         self.assertEqual(book_counts(str(folder / "p1.png"), self.td / "w1")["target"], 1)
         self.assertEqual(book_counts(str(folder), self.td / "w2")["target"], 3)
+        with Image.new("RGB", (20, 30), "white") as first, Image.new("RGB", (20, 30), "black") as last:
+            first.save(folder / "묶음.tif", save_all=True, append_images=[last])
+        self.assertEqual(book_counts(str(folder / "묶음.tif"), self.td / "w3", "2")["target"], 1)
+        self.assertEqual(book_counts(str(folder), self.td / "w4")["target"], 5)
         empty = self.td / "빈"; empty.mkdir()
         with self.assertRaises(ValueError):
             book_counts(str(empty), self.td / "w3")
@@ -254,7 +258,7 @@ class WorkTabRealTk(unittest.TestCase):
         for b in (app.b_run, app.b_run_pdf, app.b_estimate, app.b_open_hwpx, app.b_open_pdf, app.b_open_review, app.b_open_work):
             self.assertEqual(self.state(b), "disabled", b.cget("text"))
         w = app._book_cards[0]
-        self.assertEqual(w["title"].cget("text"), "원본을 고르십시오")
+        self.assertEqual(w["title"].cget("text"), "PDF 열기")
         self.assertEqual(str(w["pick"].cget("style")), "Ink.TButton")                       # 빈 상태의 주 단추는 먹 채움
         self.assertEqual(app.v_output_dir.get(), "")
         self.assertEqual(w["save_state"].cget("text"), "원본이 없어 아직 저장할 곳이 없습니다")
@@ -344,7 +348,7 @@ class WorkTabRealTk(unittest.TestCase):
         self.assertIsNotNone(app.image_preview.empty_widget)
         if not app._input_vars[2]["pdf"].get():
             self.assertEqual(self.state(w["clear"]), "disabled")
-            self.assertEqual(w["title"].cget("text"), "원본을 고르십시오")
+            self.assertEqual(w["title"].cget("text"), "이미지 열기")
         app.select_tab(0); self.settle()
 
 

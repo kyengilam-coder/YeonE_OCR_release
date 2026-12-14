@@ -14,6 +14,40 @@ def row(base, *pieces, alignment="keep"):
             "pieces": [{"id": n, "text": text} for n, text in pieces]}
 
 
+def test_text_spans_keep_inline_controls_and_tails():
+    from lxml import etree
+    from yeone_ocr.ai_document_edit import HP, _append_text
+
+    node = etree.Element(HP + "t")
+    source = etree.Element(HP + "tab", width="1800", leader="2")
+    source.tail = "기존 꼬리"
+    prefix = "藥典𤣩 " * 1024
+    _append_text(node, [*prefix, source, *"문단 뒤", "\n", "\t", *"끝"])
+    assert node.text == prefix
+    assert [v.tag for v in node] == [HP+"tab", HP+"lineBreak", HP+"tab"]
+    assert node[0].attrib == source.attrib and node[0].tail == "문단 뒤"
+    assert node[1].tail is None and node[2].tail == "끝"
+    assert node[2].get("width") == "4000"
+    assert source.tail == "기존 꼬리" and source.getparent() is None
+
+
+@pytest.mark.parametrize("text", ["", "같은 글꼴 𤣩" * 300, "\t제목\t\n본문\n", "쪽 끝\t"])
+def test_uniform_run_matches_character_mapping(tmp_path, text):
+    from lxml import etree
+
+    source = tmp_path / "text.hwpx"
+    with HwpxDocument.new() as doc:
+        doc.add_paragraph("본문")
+        doc.save_to_path(source)
+    document = Document(source)
+    i = next(p.id for p in document.paragraphs if p.text == "본문")
+    plan = row(i, (0, text[:2]), (0, text[2:]))
+    fast = document.render_row(plan, {}, set())
+    plan["_bold"] = ("1", [])  # force the per-character path without adding bold text
+    mapped = document.render_row(plan, {}, set())
+    assert etree.tostring(fast) == etree.tostring(mapped)
+
+
 def test_preview_saves_scoped_structural_edit_without_losing_character_style(tmp_path):
     source, pdf = tmp_path / "source.hwpx", tmp_path / "source.pdf"
     with HwpxDocument.new() as doc:

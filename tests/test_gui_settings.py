@@ -373,11 +373,11 @@ class SettingsTabRealTk(unittest.TestCase):
         self.assertEqual(bk["save_state"].cget("text"), "원본이 없어 아직 저장할 곳이 없습니다")
         app.select_tab(0); app._use_pdf(str(self.pdf)); app.select_tab(3); self.settle()
         self.assertEqual(bk["title"].cget("text"), "이 책 — 개보본초.ocr.pdf")
-        self.assertEqual(bk["sub"].cget("text"), "아래 7가지(고급 포함)는 이 책에만 적용됩니다 · 일반 OCR 탭에서 고른 책")
+        self.assertEqual(bk["sub"].cget("text"), "판독과 출력 설정을 이 책에 저장합니다 · 일반 OCR 탭에서 고른 책")
         self.assertEqual(bk.get("seal_chars"), "개보")
         self.assertEqual(bk["save_state"].cget("text"), "결과 폴더가 생기면(첫 실행) 저장")
         self.assertIn("「개보본초.ocr.pdf」(일반 OCR 탭)의 책별 설정입니다", bk["title_tip"].text)
-        self.assertTrue(bk["title_tip"].text.startswith("쪽 범위·인쇄 쪽수·읽기 방향·문서 짜임·양식·짜임 규칙·획 굵기는"))
+        self.assertTrue(bk["title_tip"].text.startswith("판독 범위, 읽기 방향, 서식과 양식은"))
         app.select_tab(0)
 
     def test_10_collapsed_sections_open_and_close(self):

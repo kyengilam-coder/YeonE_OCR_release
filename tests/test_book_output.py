@@ -61,6 +61,44 @@ def test_preview_uses_pdf_layer_or_explains_unread_scan(tmp_path):
     assert not (tmp_path / "empty").exists()
 
 
+@pytest.mark.parametrize("saved", [True, False])
+def test_preview_filters_preferred_and_fallback_pages_to_book_range(tmp_path, saved):
+    source = tmp_path / "book.pdf"
+    with pymupdf.open() as doc:
+        for number in range(1, 6):
+            doc.new_page().insert_text((30, 40), f"PDF sample {number}")
+        doc.save(source)
+    work = Work(source, tmp_path / "work")
+    for number in range(1, 6):
+        if saved or number not in (2, 4):
+            work.save_record(number, rec(number, [text_region("b", [f"OCR sample {number}"])]))
+    output, origin, pages = preview_document(source, work.dir, ["--layout", "flow", "--no-normalize"],
+                                              preferred=(1, 4, 5), page_spec="2, 4")
+    try:
+        assert pages == [2, 4]
+        assert ("저장된 OCR" if saved else "PDF 글자층") in origin
+        with ZipFile(output) as archive:
+            section = ET.fromstring(archive.read("Contents/section0.xml"))
+        text = "".join(section.itertext())
+        assert all(f"sample {n}" in text for n in (2, 4))
+        assert all(f"sample {n}" not in text for n in (1, 3, 5))
+    finally:
+        output.unlink()
+
+
+def test_preview_never_substitutes_pages_outside_an_unread_or_empty_range(tmp_path):
+    source = tmp_path / "book.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page().insert_text((30, 40), "Outside the selected range")
+        doc.new_page()
+        doc.new_page()
+        doc.save(source)
+    with pytest.raises(ValueError, match="대표 쪽을 먼저 판독"):
+        preview_document(source, tmp_path / "empty", [], preferred=(1,), page_spec="2-3")
+    with pytest.raises(ValueError, match="미리 볼 쪽이 없습니다"):
+        preview_document(source, tmp_path / "empty", [], page_spec="9")
+
+
 def test_preview_matches_source_heading_geometry_and_chooses_closest_template_style(tmp_path):
     from hwpx import HwpxDocument
 

@@ -18,13 +18,18 @@ def select_template(template, layout, path):
         template.set(path)
 
 
-def _source_records(work, doc, preferred, limit=3, *, adaptive=False):
-    """Prefer analyzed types, then pages with a different mix of OCR regions."""
+def _source_records(work, doc, preferred, *, adaptive=False, page_spec=""):
+    """Choose representative pages within the output range for either source."""
+    from .pdfio import parse_pages
+    allowed = parse_pages(page_spec.strip(), len(doc))
+    if not allowed:
+        raise ValueError("지정한 PDF 범위에 미리 볼 쪽이 없습니다.")
+    preferred = tuple(n for n in preferred if n in allowed)
+    candidates = dict.fromkeys([*preferred, *allowed])
+    limit = max(3, min(5, len(set(preferred))))
     if work.readings_dir.is_dir() and work.source_matches():
         chosen, fallbacks, known = [], [], set()
-        for n in dict.fromkeys([*preferred, *range(1, len(doc) + 1)]):
-            if not 1 <= n <= len(doc):
-                continue
+        for n in candidates:
             record = work.load_record(n, repair=False)
             if not isinstance(record, dict) or record.get("pdf_page") != n:
                 continue
@@ -49,9 +54,7 @@ def _source_records(work, doc, preferred, limit=3, *, adaptive=False):
     from .schema import PageReading, Region, Paragraph, Column
     flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
     selected = []
-    for n in dict.fromkeys([*preferred, *range(1, len(doc) + 1)]):
-        if not 1 <= n <= len(doc):
-            continue
+    for n in candidates:
         page = doc[n - 1]
         width, height = page.cropbox.width, page.cropbox.height
         regions = []
@@ -73,11 +76,11 @@ def _source_records(work, doc, preferred, limit=3, *, adaptive=False):
             if len(selected) == limit:
                 break
     if not selected:
-        raise ValueError("미리보기에 사용할 본문이 없습니다. PDF에서 대표 쪽을 먼저 판독한 뒤 다시 여십시오.")
+        raise ValueError("선택한 PDF 범위에 미리 볼 본문이 없습니다. 해당 범위의 대표 쪽을 먼저 판독한 뒤 다시 여십시오.")
     return sorted(selected, key=lambda rec: rec["pdf_page"]), "PDF 글자층 (원본 줄 위치 포함)"
 
 
-def preview_document(pdf, work_dir, output_options, preferred=(), *, analysis=None):
+def preview_document(pdf, work_dir, output_options, preferred=(), *, analysis=None, page_spec=""):
     """Build selected pages with the normal writer in a disposable workspace."""
     from .cli import build_outputs, build_parser, preset_ref
     from .pdfio import open_pdf
@@ -104,8 +107,7 @@ def preview_document(pdf, work_dir, output_options, preferred=(), *, analysis=No
                     preferred = tuple(pages[kind][0] for kind in
                                       ('차례', '목차', '색인', '본문', '문헌 목록', '각주') if pages.get(kind))
         adaptive = args.layout == 'auto' or (args.layout == 'flow' and bool(resolve_preset(preset_ref(args)).source_sha256))
-        records, origin = _source_records(source, doc, preferred, limit=max(3, min(5, len(set(preferred)))),
-                                          adaptive=adaptive)
+        records, origin = _source_records(source, doc, preferred, adaptive=adaptive, page_spec=page_spec)
         args.docx = False
         args.out = "미리보기"
         staging = Work(pdf, Path(temporary) / "작업자료")

@@ -132,6 +132,7 @@ def make_review(work: Work, records: list[dict], out_path: str | None = None, co
              "<mark>〔</mark><mark class=c>入</mark><mark>/人〕</mark> 실선 밑줄 = 이 판독의 다른 대목이 더 쓰는 후보(문맥 추정, 확정 아님)</div></header>"]
     parts.append(_normalization_reports(work, out))
     from .grades import page_grades
+    pages = work.load_state().get("pages", {})  # one consistent snapshot for the whole review
     for rec in records:
         pr = PageReading.model_validate(rec["merged"])
         n = pr.pdf_page
@@ -140,7 +141,7 @@ def make_review(work: Work, records: list[dict], out_path: str | None = None, co
         except Exception:
             pg = None
         img = os.path.relpath(work.page_image_path(n), out.parent).replace(os.sep, "/")   # URL 은 '/' — 결과 폴더 맨 위에서 작업자료/pages 를 가리킨다
-        sts = " ".join(f"<span>{html.escape(s)}</span>" for s in work.statuses(n))
+        sts = " ".join(f"<span>{html.escape(s)}</span>" for s in pages.get(str(n), {}).get("statuses", ["미처리"]))
         img = html.escape(img, quote=True)
         parts.append(f"<section class=page id=p{n}><div class=img><div class=sheet><img src='{img}' loading=lazy alt='PDF {n}쪽'>{overlay_boxes(pr)}</div>"
                      "<div class=legend>상자: 회색 = 문자 영역 · 파랑 = 도판 · 빨강 = 제목 · 붉은 점선 = 영역 밖 글줄 흔적(모델이 어느 영역에도 넣지 않음, 확인 필요)</div>")

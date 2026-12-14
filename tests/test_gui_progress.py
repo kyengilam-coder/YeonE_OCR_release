@@ -346,8 +346,15 @@ class ProgressCardRealTk(unittest.TestCase):
             popup.assert_called_once()
         menu = app._menu
         labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
-        self.assertEqual(labels[:6], ["OCR 모델 비교·교정…", "비용 미리 보기", "결과 폴더 정리…", "엔진 혼동 장부…", "자세히 보기", "고급 도구 펼치기"])
-        self.assertEqual(labels[6:8], ["도움말", "업데이트 확인"]); self.assertIn(gui.__version__, labels[-1])
+        self.assertIn("AI 문서 편집…", labels)
+        self.assertIn("이 책 설정…", labels)
+        for name, expected in (("OCR·내보내기", "비용 미리 보기"), ("결과 열기", "결과 폴더 정리…"),
+                               ("검수·교정", "OCR 모델 비교·교정…"), ("검수·교정", "엔진 혼동 장부…"),
+                               ("보기·설정", "자세히 보기"), ("보기·설정", "고급 도구 펼치기"),
+                               ("도움말·업데이트", "업데이트 확인"), ("도움말·업데이트", "도움말")):
+            sub = menu.nametowidget(menu.entrycget(name, "menu"))
+            self.assertIsNotNone(sub.index(expected))
+        self.assertIn(gui.__version__, labels[-1])
         self.assertEqual(str(menu.entrycget(menu.index("end"), "state")), "disabled")
         gui.App._draw_glow(app, 640)                                                               # 띠 아래 빛줄: 강조색 → 청록
         fills = [app._header_rule.itemcget(i, "fill") for i in app._header_rule.find_all()]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .local_options import FAST_STRATEGIES
 
+from contextlib import ExitStack
 import copy
 import hashlib
 import json
@@ -468,9 +469,20 @@ def _backup_once(work, number, existing, record, extras):
         value = {k: v for k, v in value.items() if k not in _VOLATILE_RECORD_FIELDS}
         first = dict(value.get("local_first") or {})
         first.pop("revalidated_at", None)
+        first.pop("preview", None)
         return {**value, "local_first": first}
     if stable(existing) != stable(record):
         work.backup_record(number)
+
+
+def _preview_stamp(project, number, args, path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return {"renderer": 1, "source": project.source_sha256, "page": number, "dpi": args.dpi,
+            "enhance": getattr(args, "local_enhance", None) or "none",
+            "size": info.st_size, "mtime_ns": info.st_mtime_ns}
 
 
 def _save_record(project, number, args, work, started, review, *, render=True, extras=None):
@@ -499,9 +511,9 @@ def _save_record(project, number, args, work, started, review, *, render=True, e
     from .state import write_atomic_with
     existing = work.load_record(number)
     # The preview must use the same pixels and frame as local recognition.
-    if render and (not work.page_image_path(number).is_file() or getattr(args, "local_enhance", "none") not in (None, "none")
-                   or not (existing or {}).get("local_first")):
-        # The page image of an earlier local-first run is the same pixels (same source, same DPI): keep it.
+    path = work.page_image_path(number)
+    previous = ((existing or {}).get("local_first") or {}).get("preview")
+    if render and (not previous or _preview_stamp(project, number, args, path) != previous):
         # The rendered PNG is copied as it is (no decode and re-encode of the same pixels).
         rendered = {}
         write_atomic_with(work.page_image_path(number),
@@ -513,11 +525,15 @@ def _save_record(project, number, args, work, started, review, *, render=True, e
                             rendered["size"], rendered["details"])
         write_atomic(work.pages_dir / f"p{number:03d}.src.txt", "로컬 OCR 전체 쪽 렌더링")
     record = _record(project, number, args, work, started, review, extras)
+    preview = _preview_stamp(project, number, args, path) if render else previous
+    if preview:
+        record["local_first"]["preview"] = preview
     _backup_once(work, number, existing, record, extras)
     work.save_record(number, record)
-    work.set_status(number, "1차 OCR 완료")
+    flags = ["1차 OCR 완료"]
     if record["merged"]["uncertain"] or record["local_first"]["ai_proposals"]:
-        work.set_status(number, "판독 확인 필요")
+        flags.append("판독 확인 필요")
+    work.set_statuses(number, flags)
     return record
 
 
@@ -972,7 +988,7 @@ def _current_baseline(project, number, args, outcome, log):
 def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summary):
     from . import cli
 
-    with work._lock:
+    with work.state_writer():
         state = work.load_state()
         state['local_first_last_run'] = summary
         work.save_state(state)
@@ -1023,11 +1039,11 @@ def command(args, *, work=None, doc=None):
     ai_pages = max(1, min(4, int(getattr(args, "local_ai_pages", 2) or 2)))
     with render_cache(pages=3 + 2 * ai_pages), input_enhancement(enhancement), line_verification(verify), fast_horizontal_ocr(fast and not verify), \
             easyocr_runtime(getattr(args, "local_easyocr_threads", 2) or 2, getattr(args, "local_easyocr_batch", 1) or 1), \
-            EnginePool(should_stop=cli.CANCEL.is_set, log=cli.log) as pool:
-        return _command(args, work=work, doc=doc, pool=pool)
+            EnginePool(should_stop=cli.CANCEL.is_set, log=cli.log) as pool, ExitStack() as writes:
+        return _command(args, work=work, doc=doc, pool=pool, writes=writes)
 
 
-def _command(args, *, work=None, doc=None, pool=None):
+def _command(args, *, work=None, doc=None, pool=None, writes=None):
     from . import cli
     from .comparison import ComparisonError
     from .comparison_storage import ProjectStorageError
@@ -1087,10 +1103,12 @@ def _command(args, *, work=None, doc=None, pool=None):
                 args.print_offset = cli.detect_print_offset(doc)
         resume = getattr(args, "local_resume", "unfinished") or "unfinished"
         project = _project(source, work, lazy_pages=resume == "continue" and not getattr(args, "local_review_only", False))
-        with work._lock:
+        with work.state_writer():
             state = work.load_state()
             state["local_first_project"] = str(project.project_path)
             work.save_state(state)
+        if writes is not None:
+            writes.enter_context(work.status_batch())
         cli.log(f"▶ 로컬 우선 인식: {len(pages)}쪽 · 의심 구간 검증 상한 {str(cap) + '회' if cap else '없음(서비스 한도 적용)'} · "
                 f"쪽 AI 판독 {getattr(args, 'local_ai_page', 'off')} · "
                 f"검증 제안 자동 반영 {'켬' if getattr(args, 'local_ai_accept', False) else '끔'} · 유료 API 상한 {api_cap}회")
