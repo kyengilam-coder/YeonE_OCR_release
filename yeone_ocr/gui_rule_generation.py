@@ -62,12 +62,8 @@ class BookRuleDialog(tk.Toplevel):
         navy = '#0D1930'
         header = tk.Frame(self, background=navy, padx=p(20), pady=p(11))
         header.grid(row=0, column=0, sticky='ew')
-        icon = tk.Canvas(header, background=navy, width=p(32), height=p(35), highlightthickness=0)
-        icon.pack(side='left', padx=(0, p(12)))
-        icon.create_rectangle(p(3), p(2), p(28), p(32), fill='#D9F4ED', outline='')
-        icon.create_rectangle(p(3), p(2), p(8), p(32), fill='#3FC5A7', outline='')
-        for y, end in ((11, 24), (16, 24), (21, 20)):
-            icon.create_line(p(12), p(y), p(end), p(y), fill='#007865', width=p(2))
+        if mark := vars(app).get("icons", {}).get("brand"):
+            tk.Label(header, image=mark, bg=navy, bd=0).pack(side="left", padx=(0, p(12)))
         fonts = vars(app).get('fonts', {})
         tk.Label(header, text='이 책 설정', background=navy, foreground='#82DFC8',
                  font=fonts.get('CAP_B', 'TkDefaultFont'), anchor='w', padx=0, pady=0).pack(fill='x')
@@ -551,7 +547,8 @@ class BookRuleDialog(tk.Toplevel):
                         path.unlink(missing_ok=True)
                         self.status.set('출력 설정이 바뀌었습니다. 미리보기를 다시 여십시오.')
                         continue
-                    self.status.set(f'{origin} · PDF {", ".join(map(str, numbers))}쪽 미리보기')
+                    scope = ' · 분석한 책별 양식·규칙 우선' if self.result else ''
+                    self.status.set(f'{origin} · PDF {", ".join(map(str, numbers))}쪽 미리보기{scope}')
                     try:
                         open_path(path)
                     except OSError:

@@ -2055,6 +2055,33 @@ def run(report_path: Path) -> int:
             return dict(paragraphs=len(paragraphs), network_calls=0)
     check("automatic-hwpx-reflow", automatic_hwpx_probe)
 
+    def document_format_probe():
+        import tkinter as tk
+        from .cli import build_parser
+        from .document_format import DEFAULTS, PRESETS
+        from .gui_format_fields import FormatFields
+        from .gui_hwpx_layout import Publication
+        from .publication_styles import Appearance
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            fields = FormatFields(root, px=round, changed=lambda: None)
+            fields.set_values(PRESETS["한의학 고전"], DEFAULTS)
+            request = ["build", "sample.pdf", "--layout", "flow"]
+            Publication.from_fields({"review": False, **fields.get_values()}).apply(request)
+            args = build_parser().parse_args(request)
+            style = Appearance(args.hwpx_body_pt, args.hwpx_line_percent, args.hwpx_document_format)
+            assert style.metrics("본문")[:2] == (1200, 170)
+            assert style.face("본문", "hanja") == "Source Han Serif TC Medium"
+            assert style.face("본문", "latin") == "Times New Roman"
+            assert style.align("약성 개요") == "CENTER"
+            return {"fields": len(fields.get_values()), "network_calls": 0}
+        finally:
+            root.destroy()
+
+    check("document-format-controls-and-export-options", document_format_probe)
+
     def editorial_policy_probe():
         from .blocks import Block
         from .document_editing import format_blocks

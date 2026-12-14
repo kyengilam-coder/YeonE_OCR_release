@@ -1925,6 +1925,8 @@ def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited,
         art = {}
         if trace is not None and getattr(args,"hwpx_publication",False):
             from .publication_art import cover_blocks
+            if not template and getattr(args, "hwpx_document_format", None):
+                options["document_format"] = args.hwpx_document_format
             blocks, art = cover_blocks(blocks,args,originals,Path(directory))
         if template:
             from .hwpx_template import build_hwpx_template
@@ -2427,6 +2429,16 @@ def _check_document(args) -> str | None:
     (전에는 문서 조립 단계에서 알리고 양식 없이 계속 만들었다 — 문맥 교정 호출을 다 쓴 뒤에 원하지 않은 문서가 나온다.)
     원본 쪽대로에서는 짜임 규칙을 보지 않는다(쓰지 않는 규칙 파일이 없어도 막지 않게)."""
     template = getattr(args, "template", None)
+    if appearance := getattr(args, "hwpx_document_format", None):
+        from .automatic_output import applicable
+        if not getattr(args, "hwpx_publication", False) or not applicable(args):
+            return "문서 서식은 가로쓰기 기본 편집용 HWPX(--layout flow --hwpx-publication)에 적용하세요. 양식과 원문 유지 설정도 확인하세요."
+        if appearance.get("review") is False:
+            args.no_highlight = True
+        if "body" in appearance:
+            args.hwpx_body_pt = appearance["body"]
+        if "line" in appearance:
+            args.hwpx_line_percent = appearance["line"]
     if getattr(args, "hwpx_publication", False):
         args.hwpx_auto_layout = True
     if getattr(args,"hwpx_resume",False) or getattr(args,"hwpx_repair_ai",None) or getattr(args,"hwpx_repair_pages",""):
@@ -3313,6 +3325,9 @@ def build_parser():
                        help="편집용 기본 HWPX를 저장하기 전에 PDF와 OCR 위치를 대조하여 문단·열·목차를 정리")
         p.add_argument("--hwpx-publication",action="store_true",
                        help="편집 정교화 · 책 전체의 표제 위계, 글꼴, 주석, 쪽 나누기를 한글 스타일로 적용")
+        from .document_format import parse as parse_document_format
+        p.add_argument("--hwpx-document-format", type=parse_document_format, metavar="JSON",
+                       help="편집 정교화용 언어별 글꼴·문단·용지 설정")
         p.add_argument("--hwpx-body-pt", type=float, choices=[n/2 for n in range(18,31)], default=11.5, metavar="PT")
         p.add_argument("--hwpx-line-percent",type=int,choices=range(140,201),default=165,metavar="PERCENT")
         p.add_argument("--hwpx-design-instruction", default="", help="대표 쪽 AI 설계에 사용할 편집 지시")

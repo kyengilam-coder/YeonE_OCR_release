@@ -93,6 +93,7 @@ def make_menu(app):
             can_run and (tab == 2 or pdf),
         )
         if tab == 0:
+            _button(menu, "공통 문서 서식…", app.b_common_format, ready)
             _item(menu, "AI 문서 편집…", lambda: open_ai_document_editor(app), ready)
         menu.add_separator()
 
@@ -108,7 +109,8 @@ def make_menu(app):
 
         if tab == 0:
             edit = group("편집 정교화")
-            _button(edit, "본문 서식…", app.b_layout_format, ready)
+            if pdf:
+                _button(edit, "이 책 문서 서식…", app.b_layout_format, ready)
             _button(edit, "AI 편집 설계…", app.b_layout_ai, can_run)
             edit.add_separator()
             _button(edit, "편집 이어하기", app.b_edit_resume, can_run)

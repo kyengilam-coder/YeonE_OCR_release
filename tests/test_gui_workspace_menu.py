@@ -48,6 +48,7 @@ def app(display, tmp_path):
         "export",
         "hwpx_export",
         "run_pdf",
+        "common_format",
         "layout_format",
         "layout_ai",
         "edit_resume",
@@ -105,6 +106,7 @@ def test_new_menu_uses_existing_ocr_flow_and_is_keyboard_ready(app):
         assert popup.call_args.args[-1] == 0
         first = app._menu
         assert first.entrycget("이 책 설정…", "state") == "disabled"
+        assert first.entrycget("공통 문서 서식…", "state") == "normal"
         first.invoke("AI 문서 편집…")
         editor.assert_called_once_with(app)
         submenu(first, "OCR·내보내기").invoke("OCR 시작")
@@ -113,6 +115,7 @@ def test_new_menu_uses_existing_ocr_flow_and_is_keyboard_ready(app):
         workspace.post_menu(app)
         assert not first.winfo_exists()
         menu = app._menu
+        assert submenu(menu, "편집 정교화").entrycget("이 책 문서 서식…", "state") == "normal"
         menu.invoke("이 책 설정…")
         app.make_book_rule.assert_called_once_with()
         submenu(menu, "OCR·내보내기").invoke("OCR 시작")

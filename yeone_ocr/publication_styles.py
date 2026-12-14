@@ -1,7 +1,10 @@
 """One semantic HWPX style per function, independent of the PDF scan scale."""
 from __future__ import annotations
 
+from lxml import etree
+
 from .ai_document_edit import HH, HP, HC
+from .document_format import DEFAULTS, SCRIPTS
 from .pdf_reflow import _add, _text_width, _bold_ref
 from .pdf_sheets import _tab, GAP
 
@@ -14,17 +17,82 @@ CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "�
 COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "명단", "판권"}
 
 
-class Styles:
-    def __init__(self, doc, args, design):
-        self.doc = doc
-        self.body = round(getattr(args, "hwpx_body_pt", 11.5)*100)
-        self.leading = getattr(args, "hwpx_line_percent", 165)
+_GROUPS = {
+    **dict.fromkeys(CHAPTERS, "chapter"),
+    "책 제목": "title", "분류": "section", "부록 소제목": "section",
+    "약재명": "item", "항목": "item", "주석": "note", "소문": "note",
+    "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "인용": "quote",
+    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 한 단", "색인 한 단"), "toc"),
+}
+_BODY = {"본문", "계속", "해설"}
+PAPER_MM = {"A4": (210, 297), "B5": (176, 250), "A5": (148, 210)}
+_SIDES = ("left", "right", "top", "bottom")
+
+
+def apply_paper(section, overrides):
+    """Change only requested dimensions before fitting pictures, tables and leader tabs."""
+    if not overrides or not ("paper" in overrides or any("margin_"+s in overrides for s in _SIDES)):
+        return False
+    from .hwpx_writer import HWPUNIT_PER_MM
+    page = section.find(".//"+HP+"pagePr")
+    if page is None or (margin := page.find(HP+"margin")) is None:
+        raise ValueError("HWPX 용지 설정을 찾지 못했습니다.")
+    if paper := overrides.get("paper"):
+        width, height = PAPER_MM[paper]
+        page.attrib.update({"width":str(round(width*HWPUNIT_PER_MM)), "height":str(round(height*HWPUNIT_PER_MM))})
+    for side in _SIDES:
+        if "margin_"+side in overrides:
+            margin.set(side, str(round(overrides["margin_"+side]*HWPUNIT_PER_MM)))
+    return True
+
+
+class Appearance:
+    """Shared, document-independent preview and typesetting rules."""
+    def __init__(self, body_pt, line_percent, overrides, design=None):
+        if design is None:
+            from .publication_design import Design
+            design = Design()
+        self.overrides = overrides or {}
+        self.body = round(self.overrides.get("body", body_pt)*100)
+        self.leading = int(self.overrides.get("line", line_percent))
+        self.indent = self.overrides.get("indent", design.indent)
         self.design = design
-        self.width = _text_width(doc, doc.paragraphs)
-        self.names = {}
-        self.get("본문")
+        # The basic page reserves 15 mm each for header and footer. Scale
+        # only automatic title-page gaps, never entered paragraph spacing.
+        sheet = {**DEFAULTS, **self.overrides}
+        def usable_height(values):
+            return PAPER_MM[values["paper"]][1] - values["margin_top"] - values["margin_bottom"] - 30
+        self.title_scale = min(1, usable_height(sheet)/usable_height(DEFAULTS))
+
+    def option(self, role, key, fallback=None):
+        if role in _GROUPS:
+            return self.overrides.get(_GROUPS[role]+"_"+key, fallback)
+        if role in _BODY:
+            return self.overrides.get(key, fallback)
+        return fallback
+
+    def face(self, role, language):
+        if role in STRONG and language in ("hangul", "hanja") and "heading_"+language in self.overrides:
+            return self.overrides["heading_"+language]
+        fallback = "함초롬돋움" if role in STRONG and self.design.face=="고딕" else DEFAULTS[language]
+        return self.overrides.get(language, fallback)
+
+    def align(self, role):
+        fallback = ("CENTER" if role in CENTER or role == "발행지" else
+                    "RIGHT" if role in ("서명", "날짜") else "LEFT")
+        return self.option(role, "align", fallback)
+
+    def bold(self, role):
+        return self.option(role, "bold", role in STRONG)
 
     def metrics(self, role):
+        height, spacing, before, after = self._defaults(role)
+        return (round(self.option(role, "pt", height/100)*100),
+                int(self.option(role, "line", spacing)),
+                round(self.option(role, "before", before/100)*100),
+                round(self.option(role, "after", after/100)*100))
+
+    def _defaults(self, role):
         b, design = self.body, self.design
         scale = b/1150
         chapter = round(design.chapter*scale)
@@ -51,11 +119,11 @@ class Styles:
             # Keep a printed double column within the available page height.
             return min(1050, max(900, b-100)), 148, 0, 45
         return {
-            "총서": (item, 150, 0, 9500),
-            "책 제목": (max(2800,chapter+1200), 155, 1500, 4100),
+            "총서": (item, 150, 0, round(9500*self.title_scale)),
+            "책 제목": (max(2800,chapter+1200), 155, 1500, round(4100*self.title_scale)),
             "표제 저자": (item, 165, 0, 250),
             "저자": (b, 155, 150, 450),
-            "발행처": (item, 165, 23300, 120),
+            "발행처": (item, 165, round(23300*self.title_scale), 120),
             "발행지": (b, 150, 0, 0),
             "분류": (min(chapter-100,item+150), 150, 1050, 510),
             "항목": (item, 150, 900, 290),
@@ -70,6 +138,94 @@ class Styles:
             "날짜": (b, 155, 100, 200),
         }.get(role, (b, self.leading, 0, 220))
 
+
+class Styles(Appearance):
+    def __init__(self, doc, args, design):
+        super().__init__(getattr(args, "hwpx_body_pt", DEFAULTS["body"]),
+                         getattr(args, "hwpx_line_percent", DEFAULTS["line"]),
+                         getattr(args, "hwpx_document_format", None), design)
+        self.doc = doc
+        section = doc.archive.roots[doc.paragraphs[0].section]
+        apply_paper(section, self.overrides)
+        self.width = _text_width(doc, doc.paragraphs)
+        self.names = {}
+        self._fonts = {node.get("lang").lower(): node for node in doc.header.iter(HH+"fontface")}
+        self.get("본문")
+
+    def _font_ref(self, lang, face):
+        # IDs are local to each language table, even for the same typeface.
+        group = self._fonts[lang]
+        for font in group.iter(HH+"font"):
+            if font.get("face")==face:
+                return font.get("id")
+        new_id = str(1+max((int(f.get("id")) for f in group.iter(HH+"font")), default=-1))
+        etree.SubElement(group, HH+"font", id=new_id, face=face, type="TTF", isEmbedded="0")
+        group.set("fontCnt", str(len(group.findall(HH+"font"))))
+        return new_id
+
+    def _typeface(self, char, role, *, explicit_only=False):
+        ref = char.find(HH+"fontRef")
+        for lang in SCRIPTS:
+            if explicit_only and lang not in self.overrides and not (role in STRONG and "heading_"+lang in self.overrides):
+                continue
+            ref.set(lang, self._font_ref(lang, self.face(role,lang)))
+        for key, tag in (("tracking", "spacing"), ("ratio", "ratio")):
+            value = char.find(HH+tag)
+            if value is not None and key in self.overrides:
+                value.attrib.update(dict.fromkeys(SCRIPTS, str(round(self.overrides[key]))))
+        if self.option(role,"bold") is False and (bold := char.find(HH+"bold")) is not None:
+            char.remove(bold)
+
+    @staticmethod
+    def _paragraph(prop, spacing, **dimensions):
+        for key, value in dimensions.items():
+            if value is None:
+                continue
+            for margin in prop.iter(HC+key):
+                factor = 2 if any(a.tag == HP+"default" for a in margin.iterancestors()) else 1
+                margin.set("value", str(value*factor))
+        if spacing is not None:
+            for ls in prop.iter(HH+"lineSpacing"):
+                ls.attrib.update({"type":"PERCENT","value":str(spacing)})
+
+    def apply_specialized(self, rows, groups):
+        """Keep native one/two/three-column styles and their own tabs and hanging indents."""
+        aliases = {"제목":"장제목", "소제목":"분류", "분류 표제":"분류", "이어지는 본문":"계속",
+                   "난외주":"주석", "주해":"주석"}
+        accents = {}
+        for row,(label,_) in zip(rows,groups,strict=True):
+            name = row["style"]
+            if not name.startswith("원본 "):
+                continue
+            label = label.removeprefix("오른쪽 ").removeprefix("가운데 ")
+            role = aliases.get(label,label)
+            refs = accents.setdefault((name,role), set())
+            if self.option(role,"bold") is False:
+                row.pop("_bold",None)
+            elif "_bold" in row:
+                refs.add(row["_bold"][0])
+        chars = {c.get("id"): c for c in self.doc.header.iter(HH+"charPr")}
+        for (name, role), refs in accents.items():
+            style = self.doc.styles[name]
+            prop = self.doc.properties[style.get("paraPrIDRef")]
+            if align := self.option(role,"align"):
+                prop.find(HH+"align").set("horizontal",align)
+            base = style.get("charPrIDRef")
+            for ref in refs | {base}:
+                char = chars[ref]
+                self._typeface(char, role, explicit_only=True)
+                if (size := self.option(role,"pt")) is not None:
+                    char.set("height",str(round(100*size)))
+            if self.option(role,"bold"):
+                style.set("charPrIDRef",_bold_ref(self.doc,name))
+            dims = {}
+            if role=="본문" and "indent" in self.overrides:
+                dims["intent"] = round(self.indent*int(chars[base].get("height")))
+            for field, key in (("before","prev"),("after","next")):
+                if (value := self.option(role,field)) is not None:
+                    dims[key] = round(100*value)
+            self._paragraph(prop, self.option(role,"line"), **dims)
+
     def get(self, role):
         if role in self.names:
             return self.names[role]
@@ -80,9 +236,7 @@ class Styles:
         name = "출판 " + role
         height, spacing, before, after = self.metrics(role)
         prop = _add(doc.para_props, doc.properties[base.get("paraPrIDRef")])
-        align = ("CENTER" if role in CENTER or role == "발행지" else
-                 "RIGHT" if role in ("서명", "날짜") else "LEFT")
-        prop.find(HH+"align").set("horizontal", align)
+        prop.find(HH+"align").set("horizontal", self.align(role))
         prop.set("snapToGrid","0")
         intro = role in STRONG or role == "총서"
         for br in prop.iter(HH+"breakSetting"):
@@ -91,15 +245,10 @@ class Styles:
                               "widowOrphan": str(int(not intro and role not in COMPACT)),
                               "pageBreakBefore": "0", "breakNonLatinWord": "BREAK_WORD", "breakLatinWord": "BREAK_WORD"})
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
-        indent = (self.design.indent*b if role in ("본문","해설") else
+        indent = (round(self.indent*b) if role in ("본문","해설") else
                   -2*height if role=="참고문헌" else
                   -height if role in ("주석","차례 항목","서목 항목","색인 항목") else 0)
-        for key, value in dict(intent=indent,left=inset,right=inset,prev=before,next=after).items():
-            for margin in prop.iter(HC+key):
-                factor = 2 if any(a.tag == HP+"default" for a in margin.iterancestors()) else 1
-                margin.set("value", str(value*factor))
-        for ls in prop.iter(HH+"lineSpacing"):
-            ls.attrib.update({"type":"PERCENT","value":str(spacing)})
+        self._paragraph(prop,spacing,intent=indent,left=inset,right=inset,prev=before,next=after)
         if role in LEADERS:
             _tab(doc, prop, self.width if role=="차례 한 단" else (self.width-GAP)//2)
         doc.properties[prop.get("id")] = prop
@@ -111,12 +260,7 @@ class Styles:
             if tracking is not None:
                 for language in ("hangul","hanja","japanese"):
                     tracking.set(language,"16")
-        face = "함초롬돋움" if role in STRONG and self.design.face=="고딕" else "함초롬바탕"
-        for font in doc.header.iter(HH+"fontface"):
-            lang = font.get("lang","").lower()
-            match = next((f for f in font if f.get("face")==face),None)
-            if match is not None and lang in char.find(HH+"fontRef").attrib:
-                char.find(HH+"fontRef").set(lang, match.get("id"))
+        self._typeface(char, role)
         style = _add(doc.header.find(".//"+HH+"styles"),base)
         following = style if role in COMPACT - SUBHEADS or role=="본문" else doc.styles[self.names["본문"]]
         style.attrib.update({"name":name,"engName":name,"charPrIDRef":char.get("id"),
@@ -125,6 +269,6 @@ class Styles:
         doc.style_names[style.get("id")] = name
         doc.header_changed = True
         self.names[role] = name
-        if role in STRONG:
+        if self.bold(role):
             style.set("charPrIDRef",_bold_ref(doc,name))
         return name

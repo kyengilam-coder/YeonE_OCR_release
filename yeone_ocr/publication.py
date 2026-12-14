@@ -9,6 +9,7 @@ from lxml import etree
 
 from .ai_document_edit import Document, HP, _editable, _normalized
 from .automatic_output import _text
+from .document_format import SCRIPTS
 from .pdf_reflow import _bold_ref
 from .publication_design import Design, request
 from .publication_styles import Styles, STARTS, CHAPTERS, LEADERS
@@ -201,7 +202,7 @@ def _row_plan(styles, selected, groups, breaks, first, after_art):
                    pieces=[dict(id=0,text=text)],_role=role)
         if role in LEADERS and "\t" in text:
             row["_leader"] = True
-        if role in ("본문","인용") and (m := _CITE.match(text)):
+        if role in ("본문","인용") and styles.option(role, "bold") is not False and (m := _CITE.match(text)):
             row["_bold"] = (_bold_ref(styles.doc,name), [(0,m.end())])
         if role=="해설" and (m := re.match(r"^[㐀-鿿豈-﫿](?: ?[㐀-鿿豈-﫿]){1,3}(?=：)",text)):
             row["_bold"] = (_bold_ref(styles.doc,name), [(0,m.end())])
@@ -300,8 +301,11 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         progress.design = digest(vars(design))
         styles = Styles(doc,args,design)
         classified = None
-        report["publication"] = dict(body=styles.body/100,line=styles.leading,heading_face=design.face,
-            chapter=styles.metrics("장제목")[0]/100,item=styles.metrics("항목")[0]/100,indent=design.indent)
+        report["publication"] = dict(
+            body=styles.body/100, line=styles.leading, indent=styles.indent,
+            fonts={lang:styles.face("본문",lang) for lang in SCRIPTS},
+            heading_face=design.face, heading_fonts={lang:styles.face("장제목",lang) for lang in SCRIPTS},
+            chapter=styles.metrics("장제목")[0]/100, item=styles.metrics("항목")[0]/100)
         report["running"] = {}
         report["check"] = {}
         first_id = min((x[0] for x in indices.values()),default=0)
@@ -343,6 +347,8 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                     progress.hits += 1
                 kind = decision["kind"]
                 plan = materialize(decision,doc,sel,styles,args,ids[0]==first_id,prior_art,breaks,rules)
+                if decision.get("legacy") and styles.overrides:
+                    styles.apply_specialized(plan["edits"][0]["rows"], decision["groups"])
                 checks = list(decision.get("warnings",[]))
                 if decision.get("partial"):
                     checks.append("그림 설명 분리 후 본문 확인 · "+decision["partial"])

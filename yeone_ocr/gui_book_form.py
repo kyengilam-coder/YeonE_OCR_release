@@ -6,7 +6,8 @@ from tkinter import ttk
 
 from .book_output import LAYOUT_LABELS
 from .gui_book_ocr import BookDocumentFields, BookOCRFields
-from .gui_hwpx_layout import Publication, TypographyFields, restriction
+from .document_format import book_settings
+from .gui_hwpx_layout import TypographyFields, restriction
 from .state import target_pages
 
 
@@ -85,7 +86,15 @@ class BookForm:
         self.hint = ttk.Label(row, wraplength=owner.px(510), style="Hint.TLabel")
         self.hint.pack(side="left", padx=(12, 0))
         self.controls.append(check)
-        self.typography = TypographyFields(styling, Publication.read(app))
+        from .gui_document_format import open_book
+        line = ttk.Frame(styling, style="Panel.TFrame")
+        line.pack(fill="x", pady=(6, 0))
+        self.format_button = ttk.Button(line, text="문서 서식…", command=lambda: open_book(app, owner=owner))
+        self.format_button.pack(side="left")
+        self.controls.append(self.format_button)
+        self.format_summary = ttk.Label(line, style="Hint.TLabel")
+        self.format_summary.pack(side="left", padx=(12, 0))
+        self.typography = TypographyFields(styling, app)
         self.typography.configure(style="Panel.TFrame")
         for label in self.typography.winfo_children():
             if isinstance(label, ttk.Label):
@@ -130,6 +139,8 @@ class BookForm:
             self.owner.hwpx_rules["hwpx_original_text"],
             self.owner.hwpx_rules["hwpx_source_typography"],
             self.owner.hwpx_rules["hwpx_review_colors"],
+            self.typography.body,
+            self.typography.line,
             self.typography.review,
         ):
             traces.append((var, var.trace_add("write", self.refresh)))
@@ -145,6 +156,9 @@ class BookForm:
         app = self.owner.app
         if "v_hwpx_auto_layout" not in vars(app):
             return
+        count = len(self.typography.overrides())
+        scope = f"이 책에서 {count}개 항목 지정" if count else "공통 서식 사용 중"
+        self.format_summary.configure(text=f"{scope}   ·   글꼴, 문단별 모양, 용지")
         rules = self.owner._hwpx_values()
         layout = _label_key(LAYOUT_LABELS, self.layout.get())
         reason = restriction(app, rules=rules, mode=_label_key(MODE_LABELS, self.mode.get()), layout=layout)
@@ -171,7 +185,7 @@ class BookForm:
             yu_policy=_label_key(YU_POLICY_LABELS, self.yu.get()),
             bold_split=self.bold.get(),
             hwpx_auto_layout=self.refine.get(),
-            **self.typography.get().values(),
+            **book_settings(self.typography.overrides()),
             **self.ocr.values(),
             **self.documents.values(),
         )

@@ -207,7 +207,10 @@ def test_previous_ai_design_survives_failed_replacement(tmp_path, failure):
     assert result(work)["resumed"] == 2
 
 
-def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path):
+@pytest.mark.parametrize("previous,current", [
+    ("1.2.82", "1.2.83"), ("1.2.82", "1.2.84"), ("1.2.83", "1.2.84"),
+])
+def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path, previous, current):
     from test_publication import Mock
     from yeone_ocr.publication_progress import digest
 
@@ -215,15 +218,16 @@ def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path
     work = Work(args.pdf, str(tmp_path/"작업자료"))
     args.hwpx_layout_ai = "chatgpt"
     args.hwpx_layout_pages = "2"
-    with patch("yeone_ocr.publication_progress.__version__", "1.2.82"), \
+    with patch("yeone_ocr.publication_progress.__version__", previous), \
             patch("yeone_ocr.subscriptions.client", return_value=Mock()):
         assert export(work, records, args)
     path = work.dir/"publication-progress"/"pages.sqlite3"
     with sqlite3.connect(path) as conn:
         key, raw = conn.execute("SELECT book,payload FROM decision WHERE page=-1").fetchone()
-        # Original 1.2.82 saved no request fingerprint and one damaged page must be reanalysed.
-        raw = json.dumps({"design": json.loads(raw)["design"]}, ensure_ascii=False)
-        conn.execute("UPDATE decision SET payload=?,hash=? WHERE page=-1", (raw, digest([key, -1, raw])))
+        # 1.2.82 saved no request fingerprint. Both versions must reject a damaged page.
+        if previous == "1.2.82":
+            raw = json.dumps({"design": json.loads(raw)["design"]}, ensure_ascii=False)
+            conn.execute("UPDATE decision SET payload=?,hash=? WHERE page=-1", (raw, digest([key, -1, raw])))
         conn.execute("UPDATE decision SET payload='{}' WHERE page=1")
         before = conn.execute("SELECT * FROM decision WHERE book=? ORDER BY page", (key,)).fetchall()
     conn.close()
@@ -232,7 +236,7 @@ def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path
     args.hwpx_layout_pages = ""
     args.hwpx_resume = True
     original_size = args.hwpx_body_pt
-    with patch("yeone_ocr.publication_progress.__version__", "1.2.83"), \
+    with patch("yeone_ocr.publication_progress.__version__", current), \
             patch("yeone_ocr.subscriptions.client") as provider:
         args.hwpx_body_pt = 13
         assert export(work, records, args)

@@ -97,6 +97,8 @@ def preview_document(pdf, work_dir, output_options, preferred=(), *, analysis=No
             rule_path.write_text(json.dumps(analysis['rule'], ensure_ascii=False), encoding='utf-8')
             args.layout = 'flow'
             args.preset = str(rule_path)
+            # Preview the generated rule with its own template, as on final export.
+            args.hwpx_document_format = None
             args.template = analysis['rule']['template'] or None
         if not preferred and args.layout == "flow":
             profile = resolve_preset(preset_ref(args)).page_types

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "1.2.83"
+#define AppVersion "1.2.84"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\work\windows-release\dist\YeonE_OCR"
@@ -7,6 +7,8 @@
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
+; Use the bundled ICO instead of the shell's cached icon for the old executable.
+#define InstalledIcon "{app}\_internal\yeone_ocr\assets\YeonE_OCR.ico"
 
 [Setup]
 AppId={{CDCDCE06-51D4-4AB5-B44D-B48133508FD9}
@@ -26,7 +28,7 @@ MinVersion=10.0.17134
 OutputDir={#OutputDir}
 OutputBaseFilename=YeonE_OCR-{#AppVersion}-Setup-x64
 SetupIconFile=..\yeone_ocr\assets\YeonE_OCR.ico
-UninstallDisplayIcon={app}\YeonE_OCR.exe
+UninstallDisplayIcon={#InstalledIcon}
 UninstallDisplayName=연어OCR {#AppVersion}
 Compression=lzma2
 SolidCompression=yes
@@ -59,8 +61,8 @@ Source: "{#PPOCRv6Dir}\*"; DestDir: "{app}\tools\ppocrv6"; Flags: ignoreversion 
 #endif
 
 [Icons]
-Name: "{group}\연어OCR"; Filename: "{app}\YeonE_OCR.exe"; WorkingDir: "{userdocs}"; AppUserModelID: "YeonE.OCR.Desktop"
-Name: "{autodesktop}\연어OCR"; Filename: "{app}\YeonE_OCR.exe"; WorkingDir: "{userdocs}"; Tasks: desktopicon; AppUserModelID: "YeonE.OCR.Desktop"
+Name: "{group}\연어OCR"; Filename: "{app}\YeonE_OCR.exe"; IconFilename: "{#InstalledIcon}"; WorkingDir: "{userdocs}"; AppUserModelID: "YeonE.OCR.Desktop"
+Name: "{autodesktop}\연어OCR"; Filename: "{app}\YeonE_OCR.exe"; IconFilename: "{#InstalledIcon}"; WorkingDir: "{userdocs}"; Tasks: desktopicon; AppUserModelID: "YeonE.OCR.Desktop"
 
 [Run]
 ; 큰 엔진·가중치는 설치파일에 넣지 않는다. 고르면 앱의 [엔진 관리] 창이 열려 사용자가 직접 내려받는다.

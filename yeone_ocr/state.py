@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib, json, os, shutil, time, threading
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
+from . import document_format
 from .file_lock import exclusive_file_lock
 from .status_journal import CHECKPOINT, FILENAME, StatusJournal, read_status_snapshot, replay
 from .hwpx_output_rules import CONVERSION_LABELS, CONVERSION_RULES, RULES as HWPX_OUTPUT_RULES
@@ -21,7 +22,7 @@ BODY_POINTS = tuple(n / 2 for n in range(18, 31))
 LINE_PERCENT = tuple(range(140, 201))
 BOOK_OCR = ("local_profile", "local_columns", "local_line_verification")
 BOOK_DOCUMENT = ("join_pages", "page_breaks", "docx")
-BOOK_KEYS.update(hwpx_auto_layout=bool, hwpx_body_pt=BODY_POINTS, hwpx_line_percent=LINE_PERCENT,
+BOOK_KEYS.update(hwpx_document_format=dict, hwpx_auto_layout=bool, hwpx_body_pt=BODY_POINTS, hwpx_line_percent=LINE_PERCENT,
                  hwpx_publication_review_colors=bool,
                  local_profile=("default", "traditional", "simplified", "mixed"))
 BOOK_KEYS.update(dict.fromkeys((*BOOK_OCR[1:], *BOOK_DOCUMENT), ("default", "on", "off")))
@@ -244,7 +245,12 @@ def load_book_settings(work_dir, *, warn=None) -> dict:
 
 def clean_book_values(raw: dict) -> dict:
     """책별 값 가운데 아는 열쇠·맞는 꼴만(파일에서 읽은 것·창이 기억해 둔 것 모두)."""
-    return {k: v for k, v in raw.items() if k in BOOK_KEYS and _book_ok(BOOK_KEYS[k], v)} if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {k: v for k, v in raw.items() if k in BOOK_KEYS and _book_ok(BOOK_KEYS[k], v)}
+    if document_format.KEY in out:
+        out[document_format.KEY] = document_format.book(out)
+    return out
 
 
 def save_book_settings(work_dir, new: dict, loaded: dict | None = None, *, create: bool = False, warn=None) -> dict | None:
@@ -260,7 +266,23 @@ def save_book_settings(work_dir, new: dict, loaded: dict | None = None, *, creat
     disk = _read_book_file(path, warn)
     base = {k: v for k, v in disk.items() if k not in ("schema_version", "saved_by", "updated")}
     out = dict(base)
+    has_format = isinstance(new.get(document_format.KEY), dict)
+    if has_format:
+        # A reset removes the old flat copies too. Preserve independent edits made in another window.
+        prior, current = document_format.book(loaded), document_format.book(new)
+        merged = document_format.book(disk)
+        for name, value in current.items():
+            if name not in prior or value != prior[name] or document_format.KEY not in disk and name not in merged:
+                merged[name] = value
+        for name in prior.keys() - current.keys():
+            if merged.get(name) == prior[name]:
+                merged.pop(name, None)
+        for legacy in document_format.LEGACY.values():
+            out.pop(legacy, None)
+        out.update(document_format.book_settings(merged))
     for k, shape in BOOK_KEYS.items():
+        if has_format and (k == document_format.KEY or k in document_format.LEGACY.values()):
+            continue
         if k in new and _book_ok(shape, new[k]) and (k not in disk or not _book_ok(shape, disk[k]) or new[k] != loaded.get(k)):   # 꼴이 틀린 값은 읽을 때 빠지므로 창의 값이 쓰인 것
             out[k] = new[k]
     _keep_book_files(d, out)
@@ -268,7 +290,7 @@ def save_book_settings(work_dir, new: dict, loaded: dict | None = None, *, creat
         from . import __version__
         write_atomic(path, json.dumps({"schema_version": 1, "saved_by": __version__, "updated": time.strftime("%Y-%m-%d %H:%M:%S"), **out},
                                       ensure_ascii=False, indent=1))
-    return {k: out[k] for k, shape in BOOK_KEYS.items() if k in out and _book_ok(shape, out[k])}
+    return clean_book_values(out)
 
 
 def target_pages(pdf: str, pages: str = "") -> list[int]:

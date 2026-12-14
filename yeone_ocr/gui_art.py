@@ -312,20 +312,31 @@ def switch(w: int, h: int, on: bool, track_on: str, track_off: str, knob: str = 
 
 def brand_mark(size: int, start: str, end: str, glyph: str = "#ffffff") -> str:
     """명령 띠의 펼친 책. 네 모서리와 책을 가로지르는 스캔선은 밝은 강조색으로 표시한다."""
-    unit = 32 / max(1, size)
+    return png_b64(size, size, brand_pixels(size, start, end, glyph))
+
+
+def brand_pixels(size: int, start: str, end: str, glyph: str = "#ffffff", *,
+                 tile: str | None = None) -> list[list[RGBA]]:
+    """상단 로고와 앱 아이콘을 같은 도형으로 그린다. 밝은 바탕에서도 흰 책장이 보이도록 아이콘에만 배경을 둔다."""
+    pad = 4 if tile else 0
+    unit = (32 + 2 * pad) / max(1, size)
+    background = hex_rgb(tile) + (255,) if tile else None
     ink = hex_rgb(glyph) + (255,)
     mint = hex_rgb(end) + (255,)
     shade = hex_rgb(blend(start, end, 0.65)) + (255,)
     page = hex_rgb(blend(glyph, end, 0.32)) + (255,)
 
     def at(x: float, y: float):
-        u, y = abs(x * unit - 16), y * unit
+        x, y = x * unit, y * unit
+        if tile and not _in_rrect(x, y, 0, 0, 40, 40, 8):
+            return None
+        u, y = abs(x - pad - 16), y - pad
         # 좌우와 위아래를 접어 스캔 틀의 모서리 하나만 그린다.
         v = abs(y - 16)
         if (u >= 8 and v >= 6 and _in_rrect(u, v, 0, 0, 16, 15, 4)
                 and not _in_rrect(u, v, 0, 0, 13.75, 12.75, 1.75)):
             return mint
-        if abs(y - 15) <= 1:
+        if u <= 16 and abs(y - 15) <= 1:
             return mint
         if 1 <= u <= 11.5 and abs(y - 15) > 1.75:
             top = 6 + 3 * ((11.5 - u) / 10.5) ** 2
@@ -333,9 +344,9 @@ def brand_mark(size: int, start: str, end: str, glyph: str = "#ffffff") -> str:
                 return ink if y < 15 else page
             if top + 15.5 <= y <= top + 17.5:
                 return shade
-        return None
+        return background
 
-    return png_b64(size, size, _render(size, size, at))
+    return _render(size, size, at)
 
 
 def blend(start: str, end: str, t: float) -> str:

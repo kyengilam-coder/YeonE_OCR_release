@@ -9,6 +9,9 @@ import sqlite3
 
 from . import __version__
 
+# Newest first. Revisit when the stored page decisions change schema.
+_COMPATIBLE = {"1.2.83": ("1.2.82",), "1.2.84": ("1.2.83", "1.2.82")}
+
 
 def digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -73,8 +76,10 @@ class Progress:
         self.cache = Path(folder)
         # A change to either side of a page boundary can affect its neighbours.
         # Hash the entire selection, including corrected and normalized text.
+        # The new document format is local to composition. Reapply it even on a
+        # cache hit, without sending a page back to AI for a change of typeface.
         options = {k:v for k,v in vars(args).items() if k.startswith(("hwpx_", "no_"))
-                   and k not in ("hwpx_resume", "hwpx_repair_pages", "hwpx_repair_ai",
+                   and k not in ("hwpx_document_format", "hwpx_resume", "hwpx_repair_pages", "hwpx_repair_ai",
                                  "hwpx_layout_ai", "hwpx_layout_pages", "hwpx_design_instruction",
                                  "no_context_model")}
         from .publication_proof import load_proof
@@ -102,12 +107,17 @@ class Progress:
                 except sqlite3.Error:
                     # Optional accelerator. A busy file may keep its original journal.
                     pass
-            if (meta is None and __version__ == "1.2.83" and not self.request_id
+            if (meta is None and __version__ in _COMPATIBLE and not self.request_id
                     and self.db.execute("SELECT 1 FROM decision LIMIT 1").fetchone()
                     and not self.db.execute("SELECT 1 FROM decision WHERE book=? LIMIT 1", (self.key,)).fetchone()):
-                meta = self._import_compatible(digest(["1.2.82", *inputs]))
-                if self.db is None:
-                    return
+                for version in _COMPATIBLE[__version__]:
+                    previous_key = digest([version, *inputs])
+                    if self.db.execute("SELECT 1 FROM decision WHERE book=? LIMIT 1", (previous_key,)).fetchone():
+                        # Do not revive stale work if a newer matching book exists.
+                        meta = self._import_compatible(previous_key, version)
+                        if self.db is None:
+                            return
+                        break
             self.previous = bool(meta)
             self.continuing = self.previous and (not meta.get("done") or self.resume)
             if self.resume and not self.previous:
@@ -120,8 +130,8 @@ class Progress:
         self.notice = f"진행 기록을 사용할 수 없어 이번에는 이어하기 기록 없이 HWPX를 만듭니다. ({type(exc).__name__})"
         self.log(self.notice)
 
-    def _import_compatible(self, previous_key):
-        """The two releases share the same publication-v2 layout rules.
+    def _import_compatible(self, previous_key, version):
+        """Import only versions that share the publication-v2 layout rules.
 
         Require all source, OCR, style and paragraph hashes to match. Leave the
         old key intact so an existing installation can still resume its work.
@@ -135,7 +145,7 @@ class Progress:
                 if digest([previous_key, n, payload]) == signature:
                     self.db.execute("INSERT OR IGNORE INTO decision(book,page,payload,hash) VALUES(?,?,?,?)",
                                     (self.key, n, payload, digest([self.key, n, payload])))
-        self.log("편집 이어하기 · 같은 원본과 서식의 1.2.82 진행 기록을 복사했습니다.")
+        self.log(f"편집 이어하기 · 같은 원본과 서식의 {version} 진행 기록을 복사했습니다.")
         return meta
 
     def _read(self, n, key=None):

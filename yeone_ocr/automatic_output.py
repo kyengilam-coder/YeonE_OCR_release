@@ -419,7 +419,8 @@ def layout_report(name, report):
     labels.update(appendix="부록", references="참고문헌")
     summary = ""
     if spec := report.get("publication"):
-        summary = (f"<h2>편집 정교화</h2><p>본문 함초롬바탕 {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
+        faces = " / ".join(dict.fromkeys(spec.get("fonts",{}).values()))
+        summary = (f"<h2>편집 정교화</h2><p>본문 {escape(faces)} {spec['body']:g}pt · 줄 간격 {spec['line']}% · "
                    f"첫 줄 {spec['indent']}자 들여쓰기<br>장 제목 {spec['chapter']:g}pt · 항목명 {spec['item']:g}pt · "
                    f"책갈피 {report.get('bookmarks',0)}개 · 쪽 사이 문단 연결 {report.get('joined',0)}건</p>")
         repairs = report.get("repairs",{})

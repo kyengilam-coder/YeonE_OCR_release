@@ -1,11 +1,13 @@
 """Local HWPX layout controls and a deliberately single-run AI design request."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
 from pathlib import Path
 import re
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import document_format as fmt
 from .book_output import LAYOUT_LABELS
 from .gui_run_start import recorded_pages
 from .presets import DEFAULT_PRESET
@@ -25,22 +27,17 @@ class Publication:
     body: float = 11.5
     line: int = 165
     review: bool = False
+    extra: dict = field(default_factory=dict)
 
     @classmethod
-    def read(cls, app):
-        return vars(app).get("_book_publication") or cls.from_values(app.cfg)
+    def read(cls, app, draft=None):
+        book = fmt.book(draft) if draft is not None else vars(app).get("_book_format", {})
+        return cls.from_fields({**fmt.common(vars(app).get("cfg", {})), **book})
 
     @classmethod
-    def from_values(cls, cfg):
-        body = cfg.get("hwpx_body_pt")
-        line = cfg.get("hwpx_line_percent")
-        return cls(body if body in BODY_POINTS else cls.body,
-                   line if type(line) is int and line in LINE_PERCENT else cls.line,
-                   cfg.get("hwpx_publication_review_colors") is True)
-
-    def values(self):
-        return dict(hwpx_body_pt=self.body, hwpx_line_percent=self.line,
-                    hwpx_publication_review_colors=self.review)
+    def from_fields(cls, values):
+        return cls(values["body"], values["line"], values["review"],
+                   {k: v for k, v in values.items() if k not in fmt.LEGACY})
 
     def apply(self, options):
         if "--hwpx-publication" not in options:
@@ -48,6 +45,8 @@ class Publication:
                 options.append("--hwpx-auto-layout")
             options.extend(("--hwpx-publication", "--hwpx-body-pt", f"{self.body:g}",
                             "--hwpx-line-percent", str(self.line)))
+        if self.extra and "--hwpx-document-format" not in options:
+            options.extend(("--hwpx-document-format", json.dumps(self.extra, ensure_ascii=False, separators=(",", ":"))))
         if not self.review and "--no-highlight" not in options:
             options.append("--no-highlight")
 
@@ -62,14 +61,15 @@ class DesignRequest:
 
 
 class TypographyFields(ttk.Frame):
-    """Shared fields for the book settings and the main-screen shortcut."""
+    """The three quick controls only override fields changed in this book."""
 
-    def __init__(self, parent, current):
+    def __init__(self, parent, app):
         super().__init__(parent)
+        self.app = app
         self.body = tk.StringVar(self)
         self.line = tk.StringVar(self)
         self.review = tk.BooleanVar(self)
-        self.set(current)
+        self.set_overrides(vars(app).get("_book_format", {}))
         for label, var, choices, unit in (
                 ("본문 크기", self.body, tuple(f"{n:g}" for n in BODY_POINTS), "pt"),
                 ("줄 간격", self.line, tuple(map(str, LINE_PERCENT)), "%")):
@@ -79,64 +79,31 @@ class TypographyFields(ttk.Frame):
             ttk.Label(self, text=unit).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(self, text="검수 색 표시", variable=self.review).pack(side="left")
 
-    def set(self, value):
-        self.body.set(f"{value.body:g}")
-        self.line.set(str(value.line))
-        self.review.set(value.review)
+    def set_overrides(self, overrides):
+        self._overrides = dict(overrides)
+        self._base = fmt.common(vars(self.app).get("cfg", {}))
+        values = {**self._base, **overrides}
+        self.body.set(f"{values['body']:g}")
+        self.line.set(str(values["line"]))
+        self.review.set(values["review"])
+
+    def overrides(self):
+        result = dict(self._overrides)
+        for key, value in (("body", float(self.body.get())), ("line", int(self.line.get())),
+                           ("review", self.review.get())):
+            if value != self._base[key] or key in result:
+                result[key] = value
+        return result
 
     def get(self):
-        return Publication(float(self.body.get()), int(self.line.get()), self.review.get())
+        return Publication.from_fields({**self._base, **self.overrides()})
 
 
 def edit_publication(app):
-    """Edit the selected PDF, or the defaults when no PDF is open."""
-    from .gui import write_config
-    source = app.pdf() if pdf_selected(app) else None
-    win = tk.Toplevel(app)
-    win.title("편집 정교화 · 서식")
-    win.transient(app)
-    frame = ttk.Frame(win, padding=16)
-    frame.pack(fill="both", expand=True)
-    scope = f"이 책에만 적용  ·  {Path(source).name}" if source else "새 책과 서식이 저장되지 않은 PDF의 기본값"
-    ttk.Label(frame, text=scope, wraplength=app.px(440)).pack(anchor="w", pady=(0, 12))
-    fields = TypographyFields(frame, Publication.read(app))
-    fields.pack(anchor="w")
-    ttk.Label(frame, text="편집 정교화와 AI 편집 설계에 적용합니다. 검수 색을 끄면 검은 글씨로 출력합니다."
-              " 판독과 교정 기록은 그대로 남습니다.", wraplength=app.px(430), justify="left").pack(anchor="w", pady=10)
-    buttons = ttk.Frame(frame)
-    buttons.pack(fill="x", pady=(4, 0))
-
-    def save():
-        selected = fields.get()
-        if source:
-            if not pdf_selected(app) or source != app.pdf() or app.running:
-                messagebox.showerror(win.title(), "원래 PDF를 선택하고 작업이 끝난 뒤 저장하세요.", parent=win)
-                return
-            previous = vars(app).get("_book_publication")
-            app._book_publication = selected
-            if not app._save_book(create=True):
-                app._book_publication = previous
-                messagebox.showerror(win.title(), "책별 서식을 저장하지 못했습니다. 결과 폴더를 확인하세요.", parent=win)
-                return
-            dialog = vars(app).get("_rule_generation_dialog")
-            if dialog is not None and dialog.winfo_exists():
-                dialog.form.typography.set(selected)
-        else:
-            old = app.cfg.copy()
-            app.cfg.update(selected.values())
-            try:
-                write_config(app)
-            except OSError as exc:
-                app.cfg = old
-                messagebox.showerror(win.title(), f"기본 서식을 저장하지 못했습니다.\n{exc}", parent=win)
-                return
-        win.destroy()
-
-    ttk.Button(buttons, text="기본값", command=lambda: fields.set(Publication())).pack(side="left")
-    ttk.Button(buttons, text="저장", command=save).pack(side="right")
-    ttk.Button(buttons, text="취소", command=win.destroy).pack(side="right", padx=6)
-    win.bind("<Escape>", lambda event: win.destroy())
-    win.grab_set()
+    from .gui_document_format import open_book, open_common
+    if pdf_selected(app):
+        return open_book(app)
+    return open_common(app)
 
 
 def restriction(app, *, rules=None, mode=None, layout=None):
@@ -206,15 +173,15 @@ def add_controls(app, parent):
     app.b_layout_check.pack(side="left")
     app.buttons.append(app.b_layout_check)
     Tip(app.b_layout_check, "OCR 시작과 HWPX 출력에 함께 적용합니다. 이 PC에서 제목·본문·목차·단을 원본에 맞춰 "
-        "한글에서 편집할 수 있는 문단으로 정리합니다. [편집 도구] → [본문 서식]에서 본문 크기와 줄 간격, 검수 색을 정합니다. "
+        "한글에서 편집할 수 있는 문단으로 정리합니다. [편집 도구] → [문서 서식]에서 글꼴·문단·용지와 검수 색을 정합니다. "
         "원본 배치나 쪽별 대조에서 켜면 편집용 HWPX로 바뀝니다. 양식·책별 규칙과 원문 유지가 우선입니다.", app)
     app.b_layout_tools = disclosure(app, frame, "편집 도구", "layout")
     app.b_layout_tools.pack(side="right")
     extra = app._layout_extra = tk.Frame(parent, bg=app.colors["PANEL"])
     first = tk.Frame(extra, bg=app.colors["PANEL"])
     first.pack(fill="x", pady=(app.px(6), app.px(2)))
-    app.b_layout_format = app._btn(first, "본문 서식…", lambda: edit_publication(app), style="Link.TButton",
-                                   tip="PDF를 열면 이 책에만 저장합니다. 원본을 고르기 전에는 새 책의 기본 서식을 정합니다.")
+    app.b_layout_format = app._btn(first, "문서 서식…", lambda: edit_publication(app), style="Link.TButton",
+                                   tip="PDF를 열면 이 책에서 바꿀 항목을 정합니다. 공통값은 설정 → 문서 만들기 → 문서 서식에서 바꿀 수 있습니다.")
     app.b_layout_format.pack(side="left", expand=True)
     app.b_layout_ai = app._btn(first, "AI 편집 설계…", lambda: request_layout(app), style="Link.TButton",
                                 tip="이번 한 번만 직접 고른 PDF 쪽으로 AI에 배치를 요청합니다. 전송 전에 확인합니다.")

@@ -241,7 +241,7 @@ def merge_config(disk: dict, loaded: dict, new: dict) -> dict:
         got = dict(out.get(key)) if isinstance(out.get(key), dict) else {}
         mine = new.get(key) if isinstance(new.get(key), dict) else {}
         for p, v in mine.items():
-            if p not in got or v != had.get(p):
+            if p not in had or v != had[p] or (p not in got and key not in ("hwpx_document_format", "document_format_presets")):
                 got[p] = v
         for p in set(had) - set(mine):
             if p in got and got[p] == had[p]:
@@ -250,7 +250,7 @@ def merge_config(disk: dict, loaded: dict, new: dict) -> dict:
     return out
 
 
-NESTED_KEYS = ("provider_settings", "book_pending", "result_versions")
+NESTED_KEYS = ("provider_settings", "book_pending", "result_versions", "hwpx_document_format", "document_format_presets")
 
 
 def write_config(app) -> None:
@@ -2797,6 +2797,11 @@ class App(ResultNavigation, tk.Tk):
             Tip(cc, "문서 끝에 확인 목록을 넣을지. 기본은 넣지 않으며(문서에는 OCR 본문만), 전체 목록은 검수 화면에 있습니다.", self)
             return cc
         # 묶음: 만들 파일 → 표시(색·메모·확인 목록) → 쪽·문단
+        from .gui_document_format import open_common
+        subhead(b, "HWPX 편집 정교화")
+        R["document_format"] = row(b, "공통 문서 서식", "글꼴·문단·용지 기본값을 정합니다. 이 책 설정에서 항목별로 바꿀 수 있습니다.",
+                                   lambda parent: ttk.Button(parent, text="문서 서식…", command=lambda: open_common(self)))
+        self.b_common_format = R["document_format"]["ctrl"]
         subhead(b, "만들 파일", "HWPX는 늘 만듦")
         for k in ("docx", "tlpdf"):
             add_check(k)
@@ -3625,7 +3630,8 @@ class App(ResultNavigation, tk.Tk):
             from .gui_hwpx_layout import Publication, enabled
             if enabled(self):
                 form = Publication.read(self)
-                also.insert(0, f"편집 정교화 {form.body:g} pt · {form.line}%")
+                origin = "책별 서식" if vars(self).get("_book_format") else "공통 서식"
+                also.insert(0, f"편집 정교화 {form.body:g} pt · {form.line}% · {origin}")
         return summary + ("\n이 책 출력  " + " · ".join(also) if also else "")
 
     # ---- 다시 그리기 ----
@@ -6640,7 +6646,7 @@ class App(ResultNavigation, tk.Tk):
         o += cli_flags(rules)
         from .gui_hwpx_layout import Publication, enabled
         if enabled(self, rules=rules, mode=values.get("mode"), layout=layout, requested=values.get("hwpx_auto_layout")):
-            form = Publication.from_values(values) if draft is not None else Publication.read(self)
+            form = Publication.read(self, draft)
             form.apply(o)
         o += ["--check-list", self.check_list_mode(), "--memo", self.memo_mode()]
         return o
@@ -7302,9 +7308,10 @@ class App(ResultNavigation, tk.Tk):
         """책마다 기억하는 칸의 지금 값. 읽기 방향은 지금 입력 탭(일반·이미지)의 것 — 책갈피·설정 탭에서 저장해도 그 책의 방향이 남게."""
         options = {}
         if "v_hwpx_auto_layout" in vars(self):
-            from .gui_hwpx_layout import Publication, pdf_selected
+            from .gui_hwpx_layout import pdf_selected
+            from .document_format import book_settings
             if pdf_selected(self):
-                options = {**vars(self).get("_book_overrides", {}), **Publication.read(self).values(),
+                options = {**vars(self).get("_book_overrides", {}), **book_settings(vars(self).get("_book_format", {})),
                            "hwpx_auto_layout": bool(self.v_hwpx_auto_layout.get())}
         return {**options, "layout": self.layout_key(), "template": self.v_template.get().strip(), "preset": self.preset_ref(),
                 **({"reference_hwpx": self.v_reference_hwpx.get().strip()} if vars(self).get("v_reference_hwpx") is not None else {}),
@@ -7323,10 +7330,11 @@ class App(ResultNavigation, tk.Tk):
         새 책 기본값 위에 덮어쓰지 않게(write_config 는 읽어 둔 값과 다른 것만 이 창이 바꾼 것으로 본다). 그 뒤 사용자가 고친 것만 이 창의 변경이다."""
         from .hwpx_output_rules import CONVERSION_RULES, RULES
         if "v_hwpx_auto_layout" in vars(self):
-            from .gui_hwpx_layout import Publication, pdf_selected
+            from .gui_hwpx_layout import pdf_selected
+            from .document_format import book
             if pdf_selected(self):
                 self._book_overrides = {key: d[key] for key in (*BOOK_OCR, *BOOK_DOCUMENT) if key in d}
-                self._book_publication = Publication.from_values({**self.cfg, **d})
+                self._book_format = book(d)
                 self.v_hwpx_auto_layout.set(d.get("hwpx_auto_layout", self.cfg.get("hwpx_auto_layout", True)))
         rules = {key:d[key] for key in RULES if key in d}
         if rules:
@@ -7411,7 +7419,7 @@ class App(ResultNavigation, tk.Tk):
             self._book_source_review = None
             self._book_hwpx_bookmarks = None
             self._book_overrides = {}
-            self._book_publication = None
+            self._book_format = {}
             if "v_hwpx_auto_layout" in vars(self):
                 self.v_hwpx_auto_layout.set(self.cfg.get("hwpx_auto_layout", True))
         if clear_if_missing and not unread and 'preset' not in (data or pend) and d is not None:

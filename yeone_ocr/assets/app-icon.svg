@@ -1,8 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 96 96">
-  <title>연어OCR — 문서 판독</title>
-  <rect x="3" y="3" width="90" height="90" rx="21" fill="#B7382D"/>
-  <path d="M30 19H58L70 31V73Q70 77 66 77H30Q26 77 26 73V23Q26 19 30 19Z" fill="#FFFAEB"/>
-  <path d="M58 19V31H70Z" fill="#FFCF70"/>
-  <path d="M35 43.5H59M35 55.5H59M35 67.5H49" fill="none" stroke="#862B24" stroke-width="5" stroke-linecap="round"/>
-  <path d="M15 28V15H28M68 15H81V28M81 68V81H68M28 81H15V68" fill="none" stroke="#FFCF70" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 40 40">
+  <title>연어OCR — 펼친 책 스캔</title>
+  <rect width="40" height="40" rx="8" fill="#0D1930"/>
+  <g transform="translate(4 4)">
+    <path fill="#38efcc" d="M0 10V5A4 4 0 0 1 4 1H8V3.25H4A1.75 1.75 0 0 0 2.25 5V10Z
+      M32 10V5A4 4 0 0 0 28 1H24V3.25H28A1.75 1.75 0 0 1 29.75 5V10Z
+      M0 22V27A4 4 0 0 0 4 31H8V28.75H4A1.75 1.75 0 0 1 2.25 27V22Z
+      M32 22V27A4 4 0 0 1 28 31H24V28.75H28A1.75 1.75 0 0 0 29.75 27V22Z
+      M0 14H32V16H0Z"/>
+    <path fill="#ffffff" d="M4.5 6Q9.75 6 15 9V13.25H4.5Z M17 9Q22.25 6 27.5 6V13.25H17Z"/>
+    <path fill="#bffaef" d="M4.5 16.75H15V23Q9.75 20 4.5 20Z M17 16.75H27.5V20Q22.25 20 17 23Z"/>
+    <path fill="#24c5a8" d="M4.5 21.5Q9.75 21.5 15 24.5V26.5Q9.75 23.5 4.5 23.5Z
+      M17 24.5Q22.25 21.5 27.5 21.5V23.5Q22.25 23.5 17 26.5Z"/>
+  </g>
 </svg>

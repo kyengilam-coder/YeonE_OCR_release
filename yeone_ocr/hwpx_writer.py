@@ -574,7 +574,8 @@ class TemplateLook:
 
 def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, large_min_mm: float = 120,
                highlight: bool = True, memos: bool = True, simple: bool = False,
-               source_pdf=None, source_records=None, bookmark_policy='legacy', review_letters=False, page_trace=None) -> dict:
+               source_pdf=None, source_records=None, bookmark_policy='legacy', review_letters=False, page_trace=None,
+               document_format=None) -> dict:
     """blocks 를 look 의 모양으로 out_path 에 쓴다. highlight=False 면 등급 색·형광펜·밑줄 없이 글자만(〔〕 표기는 그대로).
     memos=False 면 고지를 메모 대신 회색 〔고지: …〕 로 글 속에. 돌려주는 값: 문단·제목·그림·표·의심 표시·등급·메모·책갈피 수와
     다시 열어 센 그림(images_in_file)·python-hwpx 검사(validate_issues·validate_messages), 그리고 look 의 통계(양식: styles·missing·template_dropped …)."""
@@ -586,6 +587,13 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     if review_letters:
         look.grade_style = {key: dict(style, highlight=None) for key, style in look.grade_style.items()}
     doc = look.open(highlight)
+    custom_paper = False
+    if document_format and isinstance(look, BasicLook) and look.preset.id == "basic":
+        from .publication_styles import apply_paper
+        for section in doc.sections:
+            if apply_paper(section.element, document_format):
+                section.mark_dirty()
+                custom_paper = True
     if bookmark_policy != 'legacy':
         for section in doc.sections:
             for name in ('bookmark', 'bookmarkBegin', 'bookmarkEnd'):
@@ -602,7 +610,8 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     source_nodes = {}
     index_rows = {}
     contents_rows = set()
-    contents_width = round(_body_size_mm(doc)[0] * HWPUNIT_PER_MM)
+    body_w, body_h = _body_size_mm(doc)
+    contents_width = round(body_w * HWPUNIT_PER_MM)
     contents_formats = {}
     sized_chars = {}
     source_wraps = {}
@@ -797,9 +806,11 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
             kw = look.picture(doc, b, min_mm, large_min_mm)
             if b.layout.get("publication_cover"):
                 # Whole pages need room for their containing paragraph too.
-                body_w, body_h = _body_size_mm(doc)
                 width = min(body_w * b.frac_w, body_h * .94 / b.ratio)
                 kw.update(width_mm=round(width, 1), height_mm=round(width * b.ratio, 1))
+            elif custom_paper:
+                width, height = figure_size(b, body_w, body_h * .94, min_mm, large_min_mm)
+                kw.update(width_mm=round(width, 1), height_mm=round(height, 1))
             try:
                 picture = doc.add_picture(data, fmt, align="CENTER", **kw)
             except Exception:

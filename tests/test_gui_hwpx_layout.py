@@ -237,19 +237,17 @@ def _publication_dialog(app):
     def open_format():
         app.b_layout_format.invoke()
         dialog = app.grab_current()
-        body, line = (w for w in _children(dialog) if isinstance(w, ttk.Combobox))
-        review = next(w for w in _children(dialog) if isinstance(w, ttk.Checkbutton))
-        buttons = {w.cget("text"): w for w in _children(dialog) if isinstance(w, ttk.Button)}
-        return body, line, review, buttons
+        body, line, review = (dialog.fields._fields[key][-1] for key in ("body", "line", "review"))
+        return body, line, review, dialog
 
-    body, line, review, buttons = open_format()
-    assert (body.get(), line.get(), review.instate(["selected"])) == ("11.5", "165", False)
+    body, line, review, dialog = open_format()
+    assert (body.get(), line.get(), review.get()) == ("11.5", "165", "숨기기")
     assert tuple(body["values"])[::12] == ("9", "15")
     assert tuple(line["values"])[::60] == ("140", "200")
     body.set("12.5")
     line.set("171")
-    review.invoke()
-    buttons["저장"].invoke()
+    review.set("표시하기")
+    dialog.save_button.invoke()
     cfg = gui.load_config()
     assert (cfg["hwpx_body_pt"], cfg["hwpx_line_percent"], cfg["hwpx_publication_review_colors"]) == (
         11.5, 165, False)
@@ -257,11 +255,11 @@ def _publication_dialog(app):
     assert (book["hwpx_body_pt"], book["hwpx_line_percent"], book["hwpx_publication_review_colors"]) == (
         12.5, 171, True)
     assert cfg["highlight"] and app.v_hl.get()
-    body, line, review, buttons = open_format()
-    assert (body.get(), line.get(), review.instate(["selected"])) == ("12.5", "171", True)
-    buttons["기본값"].invoke()
-    assert (body.get(), line.get(), review.instate(["selected"])) == ("11.5", "165", False)
-    buttons["취소"].invoke()
+    body, line, review, dialog = open_format()
+    assert (body.get(), line.get(), review.get()) == ("12.5", "171", "표시하기")
+    dialog.reset_button.invoke()
+    assert (body.get(), line.get(), review.get()) == ("11.5", "165", "숨기기")
+    next(w for w in _children(dialog) if isinstance(w, ttk.Button) and w.cget("text") == "취소").invoke()
     assert layout.Publication.read(app) == layout.Publication(12.5, 171, True)
 
 
