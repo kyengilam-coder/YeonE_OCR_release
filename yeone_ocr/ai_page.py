@@ -21,11 +21,13 @@ import hashlib
 import io
 import json
 import math
+import re
 from pathlib import Path
 
-PROMPT_VERSION = "ai-page-v1"
+PROMPT_VERSION = "ai-page-v2"
 MODES = ("off", "witness", "prefer")
 STRIP = 900            # target strip size across the reading direction (pixels at the render DPI)
+SECOND_STRIP = 560     # the second, independent reading cuts elsewhere and shows each strip larger
 SEARCH = 140           # a cut moves up to this far to land in the emptiest gap
 MAX_STRIPS = 8
 OVERVIEW = 1400        # long edge of the reduced whole-page overview
@@ -52,19 +54,39 @@ def _prompt(direction, profile, strips):
         f"Transcribe the body text of this page ({script}). Image 1 is the whole page, reduced, for layout only. "
         f"Images 2 to {strips + 1} are the same page cut into {strips} strips at full resolution, in reading order "
         f"({order}). Read every character from the full-resolution strips; a cut falls between columns or lines, "
-        "so no character is split. Return one entry in `lines` per printed column or line, in reading order. "
-        "Exactly as printed: keep every Hanja and Hangul character as it appears, archaic spelling, spacing "
-        "within reason, and punctuation; do not modernize, correct, translate, or convert character forms. "
-        "Leave out the page number and running heads. Where the strokes alone do not settle a character, use "
-        "the meaning of the sentence and the vocabulary of the subject to choose it, and list that word in "
-        "`uncertain` (as it appears in your transcription). Never invent text that is not on the page.")
+        "so no character is split. Return one entry in `lines` per printed column or line, in reading order of the "
+        "whole page: where the page is set in two or more text columns, finish one text column before the next; "
+        "read a table row by row.\n"
+        "This is a diplomatic transcription: the printed glyph decides, not the sense. Books contain misprints, "
+        "rare characters and unusual variants; copy them as printed even when another character would read better "
+        "in the sentence, and settle look-alikes (未/末, 己/已/巳, 日/曰, 千/干/于) by their strokes. Only where the "
+        "print is broken or blurred may the sentence choose among the characters the visible strokes allow. Do not "
+        "modernize, correct, translate, or convert character forms; keep archaic spelling, the printed word "
+        "spacing and punctuation. Small print, half-width notes set in two lines, and captions belong to the text. "
+        "Transcribe every printed passage once: never skip, repeat or invent text. "
+        "Leave out the page number and running heads. In `uncertain` list each word (as it appears in your "
+        "transcription) with a character whose strokes are not clearly legible, or whose printed glyph is not "
+        "the one the sentence leads you to expect.")
 
 
-def _cuts(profile_values, size, target=STRIP, search=SEARCH):
+def _pieces(size, target):
+    """How many strips. Every target cuts a page into another number of strips, whatever its size: two
+    readings of the same pictures would be one reading (and one cache entry), not two."""
+    first = min(MAX_STRIPS, max(1, math.ceil(size / STRIP)))
+    if target == STRIP:
+        return first
+    second = max(first + 1, min(MAX_STRIPS, math.ceil(size / SECOND_STRIP)))
+    if target == SECOND_STRIP:
+        return second
+    return first + 1 if first + 1 < second else second + 1
+
+
+def _cuts(profile_values, size, target=STRIP, search=SEARCH, limit=MAX_STRIPS, pieces=None):
     """Positions that split [0, size) into pieces of about ``target``, each moved to the least inked
     position nearby (the gap between columns or lines)."""
-    pieces = max(1, math.ceil(size / target))
-    pieces = min(pieces, MAX_STRIPS)
+    if pieces is None:
+        pieces = min(max(1, math.ceil(size / target)), limit)
+    search = min(search, max(1, size // (3 * pieces)))         # a cut stays nearer its own place than its neighbour's
     cuts = [0]
     for k in range(1, pieces):
         ideal = round(k * size / pieces)
@@ -75,7 +97,7 @@ def _cuts(profile_values, size, target=STRIP, search=SEARCH):
     return cuts
 
 
-def strips(image, direction):
+def strips(image, direction, target=STRIP):
     """(overview PNG, [strip PNG ...]) in reading order, cropped to the inked area."""
     from PIL import Image
     gray = image.convert("L")
@@ -88,12 +110,12 @@ def strips(image, direction):
     if direction == "vertical":
         columns = area.resize((area.width, 1), Image.Resampling.BOX)       # mean ink per x
         values = list(columns.tobytes())
-        cuts = _cuts(values, area.width)
+        cuts = _cuts(values, area.width, target, pieces=_pieces(area.width, target))
         boxes = [(left + a, top, left + b, bottom) for a, b in zip(cuts, cuts[1:])][::-1]   # right to left
     else:
         rows = area.resize((1, area.height), Image.Resampling.BOX)
         values = list(rows.tobytes())
-        cuts = _cuts(values, area.height)
+        cuts = _cuts(values, area.height, target, pieces=_pieces(area.height, target))
         boxes = [(left, top + a, right, top + b) for a, b in zip(cuts, cuts[1:])]
     pictures = []
     for crop in boxes:
@@ -120,17 +142,18 @@ def cached_page_path(image, *, direction, profile, model, cache_dir):
 
 
 def read_page(image, *, direction, profile, client, model, cache_dir: Path | None = None, on_request=None,
-              retry_invalid=None):
+              retry_invalid=None, strip=STRIP, effort=None):
     """The AI's transcription of the page: {"text", "uncertain", "model", "strips", "cached"}."""
-    overview, pictures, boxes = strips(image, direction)
+    overview, pictures, boxes = strips(image, direction, strip)
     digest = hashlib.sha256(b"".join([overview, *pictures])).hexdigest()
-    key = hashlib.sha256(json.dumps([PROMPT_VERSION, model, direction, profile, digest]).encode()).hexdigest()[:32]
+    asked = [PROMPT_VERSION, model, direction, profile, digest] + ([effort] if effort else [])
+    key = hashlib.sha256(json.dumps(asked).encode()).hexdigest()[:32]
     path = cache_dir / f"{key}.json" if cache_dir else None
     if path and path.is_file():
         try:
             cached = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(cached, dict) and isinstance(cached.get("text"), str):
-                return {**cached, "cached": True}
+                return {**cached, "text": _middle_dot(cached["text"]), "cached": True}
         except (OSError, ValueError):
             pass                         # a damaged or foreign cache file is read again, not trusted
     usage = {}
@@ -139,7 +162,7 @@ def read_page(image, *, direction, profile, client, model, cache_dir: Path | Non
             on_request()
         text, complete, reason, tokens, actual = client.request(
             model_name=model, system=SYSTEM, prompt=_prompt(direction, profile, len(pictures)),
-            images=[overview, *pictures], schema=SCHEMA)
+            images=[overview, *pictures], schema=SCHEMA, **({"effort": effort} if effort else {}))
         for key, value in tokens.items():
             usage[key] = usage.get(key, 0) + value
         if complete:
@@ -153,7 +176,7 @@ def read_page(image, *, direction, profile, client, model, cache_dir: Path | Non
             reason = "invalid_json"
         if reason != "invalid_json" or attempt or retry_invalid is None or not retry_invalid():
             raise ValueError(f"AI 쪽 판독이 완료되지 않았습니다({reason}).")
-    result = {"text": "\n".join(data["lines"]), "uncertain": data["uncertain"],
+    result = {"text": _middle_dot("\n".join(data["lines"])), "uncertain": data["uncertain"],
               "model": actual, "strips": [list(b) for b in boxes], "usage": usage, "prompt_version": PROMPT_VERSION}
     if path:
         # The reading is already paid for: a cache that cannot be written (read-only folder, full
@@ -165,6 +188,12 @@ def read_page(image, *, direction, profile, client, model, cache_dir: Path | Non
         except OSError as exc:
             return {**result, "cached": False, "cache_warning": f"판독 저장본을 쓰지 못함: {exc}"}
     return {**result, "cached": False}
+
+
+def _middle_dot(text: str) -> str:
+    """ㆍ (the old vowel arae-a) looks like the middle dot between words, and readers mix them up. As a
+    vowel it follows a leading consonant jamo; standing by itself it is the dot."""
+    return re.sub("(?<![\u1100-\u115f\u3131-\u314e])[\u318d\u119e]", "·", text)
 
 
 def _punctuation(text: str) -> bool:

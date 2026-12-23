@@ -10,7 +10,8 @@ import sqlite3
 from . import __version__
 
 # Newest first. Revisit when the stored page decisions change schema.
-_COMPATIBLE = {"1.2.83": ("1.2.82",), "1.2.84": ("1.2.83", "1.2.82")}
+_COMPATIBLE = {"1.2.83": ("1.2.82",), "1.2.84": ("1.2.83", "1.2.82"),
+               "1.2.85": ("1.2.84", "1.2.83", "1.2.82")}
 
 
 def digest(data):

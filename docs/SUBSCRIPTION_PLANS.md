@@ -19,7 +19,7 @@ Codex CLI와 Gemini CLI는 Node.js(20 이상)가 필요하다. Antigravity CLI�
 
 - 설정 탭 「구독 계정 판독」: 체크(기본 켬)와 계정 선택 — 자동 / Antigravity / ChatGPT / Claude.
 - 명령줄: `--local-ai-plan auto|claude|chatgpt|gemini`, 환경 변수 `YEONE_OCR_AI_PLAN`.
-- **자동**은 로그인된 것 중 Antigravity(Google) → ChatGPT → Claude 순으로 고른다. Google 계정이 먼저다(2026-11 사용자 결정 — 구독 하나로 돌리면 Google 계정부터). 기본 설정(쪽 판독 prefer, 4구간씩 1024화소 조각, 확신한 제안 반영)은 Claude로 쟀고, 다른 구독의 정확도는 아직 재지 않았다.
+- **자동**이면 쪽을 읽을 때 로그인된 **Claude를 먼저** 쓴다(1.2.85부터, 시험한 책에서 가장 정확했음). Claude가 없거나 규칙 생성·미완료 검증 같은 다른 작업에서는 Antigravity(Google) → ChatGPT → Claude 순으로 고른다. 기본 설정(쪽 판독 prefer, 4구간씩 1024화소 조각, 확신한 제안 반영)은 Claude로 쟀고, 다른 구독의 정확도는 아직 재지 않았다.
 - 계정을 고르면 그 계정부터 쓰고, 쓸 수 없으면 나머지를 위 순서대로 쓴다.
 - 끄기: 체크 해제, 또는 `--local-ai-page off --local-ai-auth api`.
 

@@ -243,6 +243,24 @@ def _inspect_engine_uncached(engine: str, *, should_stop=None, engine_root=None)
         return {**info, "message": str(exc)}
 
 
+# Worker files that read a page alike: 1.2.84 and the same file with the later region request, each as
+# checked out with LF and with CRLF. A page read by one need not be read again after an update.
+_SAME_WORKERS = (
+    {"e078fbc141eaa3ef012d5a682afd31875d82b8353ff096101401e6eeb3f5f64b",
+     "cc3373f853b346b14c526683cf50d6a57fed896b835bf248e84ef9118bda89fb",
+     "e402d42def7450b904d64ef501858ad7efbd666af3faf60ef86c637d232baa5c",
+     "1b77cae362a920aa9928aab7aab403d1b39792f61204a5e043a7ee28c405fe62"},          # worker_sessions.py
+    {"66784416679a0afdfe1bbc1de921f7fd1d66a3c40555a9de071272cf04b892b6",
+     "164df6295dec45fc139b261756de36471a319a325e0c630183eed137ef257e91",
+     "9b49d5c3cf85bfab6334ee9f74bff17338afc09d0af03fd9ad5b14c1fe9c6a74",
+     "dc4a9bcd4ccb27ddae6fc210ef1de6b460d86c56887910f021fc39f241bccd6d"},          # rapidocr_worker.py
+)
+
+
+def _same_worker(recorded, current) -> bool:
+    return recorded == current or any(recorded in same and current in same for same in _SAME_WORKERS)
+
+
 def installed_run_unchanged(engine: str, engine_root, metadata: dict) -> bool:
     """Verify a new run's pinned deployment; old runs retain their legacy checks."""
     info = inspect_engine(engine, engine_root=engine_root)
@@ -251,7 +269,7 @@ def installed_run_unchanged(engine: str, engine_root, metadata: dict) -> bool:
     if "worker_protocol_sha256" in metadata:
         from .ocr import file_sha256
         helper = Path(info["worker"]).with_name("worker_sessions.py")
-        if not helper.is_file() or file_sha256(helper) != metadata["worker_protocol_sha256"]:
+        if not helper.is_file() or not _same_worker(metadata["worker_protocol_sha256"], file_sha256(helper)):
             return False
     if engine in ("paddle_server", "glmocr", "surya"):
         language = metadata.get("requested_languages")
@@ -265,7 +283,7 @@ def installed_run_unchanged(engine: str, engine_root, metadata: dict) -> bool:
                 or any(metadata.get(key) != info[key] for key in ("installation_sha256", "worker_sha256"))):
             return False
     for key in ("installation_sha256", "worker_sha256"):
-        if key in metadata and metadata[key] != info[key]:
+        if key in metadata and not (_same_worker(metadata[key], info[key]) if key == "worker_sha256" else metadata[key] == info[key]):
             return False
     for group in ("model_files", "runtime_files"):
         recorded = metadata.get(group, {})
@@ -613,11 +631,13 @@ class RecognitionSession:
             self._release_batch()
             raise
 
-    def recognize_file(self, path, *, page_number=1, dpi=300, psm=None):
+    def recognize_file(self, path, *, page_number=1, dpi=300, psm=None, regions=None):
         from dataclasses import replace
         from .ocr import OCRCancelled, OCRError, _cancelled, _render, stable_file_sha256, recognize_file
         if not self.active:
             raise OCRError("with RecognitionSession 문 안에서 인식하세요.")
+        if regions is not None and (self.engine != "rapidocr" or self.direction != "horizontal"):
+            raise OCRError("영역 일괄 인식은 가로쓰기 RapidOCR에서 지원합니다.")
         if self.cleanup_failures:
             raise OCRError("이전 OCR 세션 정리가 실패해 새 요청을 시작하지 않습니다. "
                            "완료 원시 결과는 보존되며 자동 재시도하지 않습니다.")
@@ -656,6 +676,8 @@ class RecognitionSession:
             width, height = _render(source, image, page_number, dpi, details=preprocessing)
             request = {"id": token, "input": image.name, "output": output.name,
                        "ack": ack.name, "languages": self.languages}
+            if regions is not None:
+                request["regions"] = regions
             response_error = None
             try:
                 status = self.worker.request(request)

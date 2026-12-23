@@ -110,8 +110,6 @@ def restriction(app, *, rules=None, mode=None, layout=None):
     """Return the active output constraint, without touching saved book choices."""
     if vars(app).get("_active_input") == 2 or Path(app.pdf()).suffix.lower() != ".pdf":
         return "PDF 전용"
-    if (mode or app.mode_key()) == "vertical":
-        return "세로쓰기"
     if rules is None:
         rules = vars(app).get("_hwpx_output_rules", {})
     if rules.get("hwpx_original_text"):
@@ -141,7 +139,7 @@ def sync_controls(app):
     app.v_layout_active.set(active)
     app.b_layout_check.configure(state="disabled" if locked or blocked else "normal")
     app.b_layout_format.configure(state="disabled" if app.running or vars(app).get("_planning") else "normal")
-    app.b_layout_ai.configure(state="disabled" if locked or blocked or layout not in ("flow", "auto") else "normal")
+    app.b_layout_ai.configure(state="disabled" if locked or blocked or app.mode_key() == "vertical" or layout not in ("flow", "auto") else "normal")
     if "b_edit_resume" in vars(app):
         app.b_edit_resume.configure(state="disabled" if locked or not active else "normal")
         app.b_edit_repair.configure(state=app.b_layout_ai.cget("state"))
@@ -267,7 +265,7 @@ def request_layout(app, *, repair=False):
     from .gui import AI_PLAN_LABELS
     from .gui_document_actions import export_records
 
-    if app.running or not app._need_pdf() or restriction(app) or app.layout_key() not in ("flow", "auto"):
+    if app.running or not app._need_pdf() or restriction(app) or app.mode_key() == "vertical" or app.layout_key() not in ("flow", "auto"):
         return
     from .publication_design import PROMPT
     source = app.pdf()
@@ -337,7 +335,7 @@ def request_layout(app, *, repair=False):
               wraplength=wrap, justify="left").pack(anchor="w", pady=10)
 
     def submit():
-        if app.running or source != app.pdf() or restriction(app) or app.layout_key() not in ("flow", "auto"):
+        if app.running or source != app.pdf() or restriction(app) or app.mode_key() == "vertical" or app.layout_key() not in ("flow", "auto"):
             win.destroy()
             return
         try:

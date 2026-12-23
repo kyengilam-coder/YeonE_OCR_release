@@ -132,6 +132,13 @@ def resting() -> list:
                 for plan, item in _current().items()]
 
 
+def rest_left(plan: str) -> float | None:
+    """Seconds until a resting plan is tried again; None when it is in use or out for the whole run."""
+    with _exhausted_lock:
+        item = _current().get(plan)
+        return item["until"] - _clock() if item and item["until"] is not None else None
+
+
 def release(plan: str) -> None:
     with _exhausted_lock:
         _exhausted.pop(plan, None)
@@ -280,8 +287,10 @@ class Session:
     subscription = True
 
     def __init__(self, plan, requested=None, *, api=None, log=print, factory=None, record_provider=None,
-                 should_stop=None, sleep=time.sleep, gemini_model=None):
+                 should_stop=None, sleep=time.sleep, gemini_model=None, alone=False):
         self.gemini_model = gemini_model
+        self._flukes = 0                 # alone: requests in a row that failed for no lasting reason
+        self.alone = alone               # never moves to another plan by itself: the caller decides what to do then
         self.first = self.plan = plan
         self.should_stop = should_stop or (lambda: False)
         self._stay = False
@@ -369,7 +378,7 @@ class Session:
         return "api" if self.plan is not None and self._api_left() else None
 
     # ---- requests ----
-    def request(self, *, model_name, system, prompt, images, schema):
+    def request(self, *, model_name, system, prompt, images, schema, effort=None):
         from .comparison_ai import _cancel
 
         with self._request_gate:
@@ -378,7 +387,8 @@ class Session:
             _cancel(self.should_stop)
             self._requests_active += 1
         try:
-            return self._request(model_name=model_name, system=system, prompt=prompt, images=images, schema=schema)
+            return self._request(model_name=model_name, system=system, prompt=prompt, images=images, schema=schema,
+                                 effort=effort)
         finally:
             with self._request_gate:
                 self._requests_active -= 1
@@ -400,7 +410,7 @@ class Session:
             while self._requests_active and not self.should_stop():
                 self._request_gate.wait(.1)
 
-    def _request(self, *, model_name, system, prompt, images, schema):
+    def _request(self, *, model_name, system, prompt, images, schema, effort=None):
         from .claude_subscription import RequestRejected, SubscriptionError
         attempts, rested = 0, []                 # this request: tries on the plan in use, plans it sent to rest
         timed_out, last_timeout = set(), None    # plans that did not answer this request in time
@@ -424,7 +434,7 @@ class Session:
                     if self.should_stop():
                         raise last_timeout
                     failed = exhausted()
-                    untried = next((other for other in order(self.requested) if other not in timed_out
+                    untried = None if self.alone else next((other for other in order(self.requested) if other not in timed_out
                                     and other not in failed and status(other)["usable"]), None)
                     if untried is not None:            # a plan this request has not tried yet comes first
                         self.switches.append({"from": plan, "to": untried, "reason": str(last_timeout), "by": "temporary"})
@@ -462,8 +472,11 @@ class Session:
             if plan == "gemini" and self.gemini_model:
                 name = self.gemini_model
             try:
-                return self._as_first(current.request(model_name=name, system=system, prompt=prompt,
-                                                      images=images, schema=schema), plan)
+                answer = self._as_first(current.request(model_name=name, system=system, prompt=prompt,
+                                                        images=images, schema=schema,
+                                                        **({"effort": effort} if effort and plan == "claude" else {})), plan)
+                self._flukes = 0
+                return answer
             except Exception as exc:
                 last_error = exc
                 wait = None
@@ -494,6 +507,9 @@ class Session:
                         else:
                             rested.append(plan)
                             attempts = 0
+                    if wait is None and self.alone and not self._flukes and _kind(exc) == "temporary":
+                        self._flukes = 1              # one page that fails must not send the pages after it elsewhere
+                        raise
                     if wait is None:
                         self._fail(plan, exc)
                 if wait is not None:
@@ -521,7 +537,7 @@ class Session:
             elif (prefer_chatgpt and self.first == "gemini" and self.plan == "claude"
                   and "chatgpt" not in failed and "chatgpt" not in avoid and status("chatgpt")["usable"]):
                 target = "chatgpt"
-            elif self.plan is None:
+            elif self.plan is None and not self.alone:
                 target = next((plan for plan in order(self.requested)
                                if plan not in failed and plan not in avoid and status(plan)["usable"]), None)
             if target is None or target == self.plan or target in avoid:
@@ -551,7 +567,7 @@ class Session:
         again = (f" {NAMES[plan]} 구독은 약 {_minutes(seconds)} 뒤 다시 씁니다." if seconds is not None
                  else f" {NAMES[plan]} 구독은 이번 실행에서 다시 쓰지 않습니다.")
         self._client = None
-        following, _ = pick(self.requested)
+        following = None if self.alone else pick(self.requested)[0]
         self.switches.append({"from": plan, "to": following or ("api" if self.api is not None else None),
                               "reason": str(exc), "by": kind})
         if following:
@@ -563,8 +579,12 @@ class Session:
                 self.log(f"  {NAMES[plan]} 구독을 더 쓸 수 없고({exc}) 쓸 수 있는 다른 구독 계정이 없어 "
                          f"API 키({self.api.provider} · 모델 {self.api.model})로 넘어갑니다. 이번 실행 API 호출 최대 {self.api.left}회.{again}")
             else:
-                self.reason = f"{NAMES[plan]} 구독을 더 쓸 수 없고 다른 구독 계정도 API 키도 없습니다: {exc}"
-                self.log(f"  {self.reason} — AI 판독·검증을 멈추고 검증 대상은 저장합니다.{again}")
+                if self.alone:
+                    self.reason = f"{NAMES[plan]} 구독을 지금 쓸 수 없습니다: {exc}"
+                    self.log(f"  {self.reason}.{again}")
+                else:
+                    self.reason = f"{NAMES[plan]} 구독을 더 쓸 수 없고 다른 구독 계정도 API 키도 없습니다: {exc}"
+                    self.log(f"  {self.reason} — AI 판독·검증을 멈추고 검증 대상은 저장합니다.{again}")
         _notify(self)
 
     # ---- the user's [다음 구독으로 넘기기] ----

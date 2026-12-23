@@ -412,8 +412,10 @@ def _write_sections(package, layouts, target, stop, *, korean_typeface=False):
                 out.writestr(name, value, compress_type=ZIP_STORED if name=="mimetype" else ZIP_DEFLATED)
 
 
-def write_source_hwpx(source, aligned, records, target, *, should_stop=None, step=None):
-    """Compose selected source pages atomically. Source and aligned PDF stay read-only."""
+def write_source_hwpx(source, aligned, records, target, *, should_stop=None, step=None, spell=None):
+    """Compose selected source pages atomically. Source and aligned PDF stay read-only.
+
+    ``spell`` turns the list of printed pieces into the document's spelling, one for one."""
     from ab_ocr.ocr import OCRCancelled
     from hwpx import HwpxDocument
     from .state import write_atomic_with
@@ -431,6 +433,12 @@ def write_source_hwpx(source, aligned, records, target, *, should_stop=None, ste
         layouts.append(layout)
         if step:
             step(index, len(records)+1)
+
+    # The whole document at once: whether the book prints traditional forms is judged on all of it.
+    fragments = [fragment for layout in layouts for _, row in layout.rows for fragment in row]
+    if spell and fragments:
+        for fragment, text in zip(fragments, spell([fragment.text for fragment in fragments]), strict=True):
+            fragment.text = text
 
     def build(path):
         with HwpxDocument.new() as package:

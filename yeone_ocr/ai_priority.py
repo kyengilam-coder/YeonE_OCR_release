@@ -46,7 +46,7 @@ def cached_priority(record,page,reference,inventory):
     from .comparison import ComparisonProject,ComparisonError
     from .schema import PageReading,paragraph_text
     first=record.get('local_first') or {};summary=first.get('ai_page') or {}
-    if (not summary.get('used') or summary.get('mode')!='prefer' or summary.get('ratio',0)<.7
+    if (not summary.get('used') or summary.get('policy') or summary.get('mode')!='prefer' or summary.get('ratio',0)<.7
             or page.get('corrected_text') is not None or page.get('edits') or page.get('decisions') or page.get('ai_decisions')
             or record.get('_output_catalog_recovery')):return record
     baseline=next((r for r in page['runs'] if r['id']==page.get('baseline_run_id')),None)

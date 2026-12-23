@@ -147,7 +147,7 @@ def _update(mutate, path=None):
 
 
 def _grade(edit: dict) -> str:
-    if edit.get("kind") == "manual":
+    if edit.get("kind") == "manual" and edit.get("actor") != "auto":    # auto: the checked AI page reading
         return "human"
     return "ai_confirmed" if edit.get("actor") == "human" else "ai_auto"
 

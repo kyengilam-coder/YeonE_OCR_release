@@ -147,6 +147,16 @@ def test_chatgpt_returns_to_page_distribution_before_local_wait_expires(monkeypa
         subscriptions.reset_exhausted()
 
 
+class _Module:
+    """A plan's module with a client of the test's own."""
+
+    def __init__(self, module, client):
+        self._module, self._client = module, client
+
+    def __getattr__(self, name):
+        return (lambda *a, **k: self._client) if name == "SubscriptionClient" else getattr(self._module, name)
+
+
 class LocalFirstTests(unittest.TestCase):
     def test_intermediate_saves_of_a_page_are_not_backed_up(self):
         self.confidence = 20                                  # review call: several saves of the same page
@@ -804,12 +814,12 @@ class LocalFirstTests(unittest.TestCase):
                 return json.dumps({"lines": ["天地玄黃宇宙洪荒"], "uncertain": []}), True, "end_turn", {"input_tokens": 100, "output_tokens": 50}, "opus"
         with patch.object(subscription, "status", return_value={"usable": True, "plan": "max", "reason": None}), \
                 patch.object(subscription, "SubscriptionClient", return_value=FakeCLI()):
-            self.assertEqual(command(self.args("--local-ai-page", "prefer", "--no-local-ai-review")), 0)
+            self.assertEqual(command(self.args("--local-ai-page", "prefer", "--no-local-ai-double", "--no-local-ai-review")), 0)
             initial = self.record()
             self.assertEqual(initial["usage"], {"calls": 1, "prompt_tokens": 100, "output_tokens": 50, "thinking_tokens": 0})
             self.assertFalse(initial["local_first"]["ai_page"]["cached"])
             self.assertEqual(cli.LOCAL_PAGE_CALLS, 1)
-            self.assertEqual(command(self.args("--local-ai-page", "prefer", "--no-local-ai-review", "--local-resume", "all")), 0)
+            self.assertEqual(command(self.args("--local-ai-page", "prefer", "--no-local-ai-double", "--no-local-ai-review", "--local-resume", "all")), 0)
             self.assertEqual(cli.LOCAL_PAGE_CALLS, 0)
         rec = self.record()
         self.assertEqual(rec["usage"], initial["usage"])   # cache reuse never adds another stored response
@@ -828,6 +838,321 @@ class LocalFirstTests(unittest.TestCase):
         self.assertEqual(project.text(1), "天地玄黄宇宙洪荒")                  # engine reading kept for the editor
         self.assertEqual(len(sent), 1)
         self.assertEqual(rec["local_first"]["options"], {"ai_page": "prefer"})
+
+    level = "precise"
+
+    def _double(self, readings, answers=(), *options):
+        """Run one page with two AI readings and the enlarged second look answered from `answers`."""
+        from yeone_ocr import claude_subscription as subscription
+        sent, looks = [], list(answers)
+        import threading
+        lock, queue = threading.Lock(), list(readings)
+
+        class FakeCLI:
+            subscription = True
+
+            def request(self, **kwargs):
+                with lock:
+                    sent.append(kwargs)
+                    if "lines" in kwargs["schema"]["properties"]:
+                        value = queue.pop(0)
+                        if isinstance(value, Exception):
+                            raise value
+                        body = {"lines": value.split("\n"), "uncertain": []}
+                    else:
+                        body = {"answers": looks.pop(0)}
+                return json.dumps(body), True, "end_turn", {"input_tokens": 100, "output_tokens": 50}, "opus"
+        with patch.object(subscription, "status", return_value={"usable": True, "plan": "max", "reason": None}), \
+                patch.object(subscription, "SubscriptionClient", return_value=FakeCLI()):
+            code = command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer",
+                                     "--local-ai-level", self.level, *options))
+        return code, sent
+
+    def test_a_page_finished_before_the_forms_switch_counted_is_not_read_again(self):
+        from yeone_ocr import local_first
+        text = self.recognized_text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        self.level = "precise"
+        old = ("--no-local-ai-review", "--no-korean-forms")
+        with patch.object(local_first, "_korean_forms", lambda _args: True):         # as 1.2.84 wrote the key
+            self.assertEqual(len(self._double([text], (), "--no-local-ai-double", *old)[1]), 1)
+        self.level = "economy"
+        self.assertEqual(self._double([text], (), *old)[1], [])
+
+    def test_economy_reads_a_page_once_and_marks_what_the_engine_saw_differently(self):
+        self.level = "economy"
+        self.recognized_text = "天地玄黃字宙洪荒日月盈昃辰宿列張"
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        code, sent = self._double([text])
+        self.assertEqual((code, len(sent)), (0, 1))
+        self.assertIn(sent[0]["model_name"], ("sonnet", "opus"))
+        self.assertTrue(sent[0]["effort"])
+        record = self.record()
+        self.assertEqual(self._body(record), text)
+        self.assertEqual([(g["start"], g["end"], g["grade"]) for g in record["local_grades"]], [(4, 5, "red")])
+        self.assertEqual(record["local_first"]["ai_page"]["economy"], "ai-economy-v1")
+        self.assertEqual(self._double([])[1], [])                     # finished: not asked again
+        self.level = "precise"
+        code, sent = self._double([text])                             # another way of reading: only its other reading is new
+        self.assertEqual([(s["model_name"], s["effort"]) for s in sent if "lines" in s["schema"]["properties"]], [("sonnet", "low")])
+
+    def test_economy_does_not_read_a_page_again_that_was_read_twice(self):
+        text = "그렇다면 어째서 一小一多하다는 말인가"
+        self._double([text, text])
+        self.level = "economy"
+        self.assertEqual(self._double([])[1], [])
+        self.assertEqual(self._body(self.record()), text)
+
+    def test_economy_prefers_the_measured_plan_and_keeps_a_named_one(self):
+        from types import SimpleNamespace
+        from yeone_ocr import subscriptions
+        from yeone_ocr.local_first import _prefer_measured_plan
+        fake = SimpleNamespace(log=lambda _text: None)
+        with patch.object(subscriptions, "status", return_value={"usable": True}):
+            args = self.args("--local-ai-auth", "subscription")
+            _prefer_measured_plan(args, fake)
+            self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False))
+            args = self.args("--local-ai-auth", "subscription", "--local-ai-level", "precise")
+            _prefer_measured_plan(args, fake)
+            self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False))
+            args = self.args("--local-ai-auth", "subscription", "--local-ai-plan", "gemini")
+            _prefer_measured_plan(args, fake)
+            self.assertTrue(args.local_ai_split)
+
+    CLAUDE = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+
+    def _claude_limit(self, *options, claude, seconds=1.0, others=("gemini", "chatgpt"), between=None, level="economy"):
+        """A run whose Claude plan answers from ``claude`` (an exception: its limit). -> (code, who was asked, log)"""
+        from yeone_ocr import cli, gemini_quota, local_first, subscriptions
+        from yeone_ocr.claude_subscription import SubscriptionError
+        asked, said, answers = [], [], list(claude)
+        texts = {"gemini": self.CLAUDE.replace("宙", "宇"), "chatgpt": self.CLAUDE.replace("荒", "流")}
+
+        class Fake:
+            subscription = True
+
+            def __init__(self, plan):
+                self.plan = plan
+
+            def request(self, **kwargs):
+                asked.append(self.plan)
+                text = answers.pop(0) if self.plan == "claude" else texts[self.plan]
+                if isinstance(text, Exception):
+                    raise text
+                if text is None:
+                    error = SubscriptionError("usage limit reached")
+                    error.kind, error.retry_after = "limit", seconds
+                    raise error
+                return json.dumps({"lines": [text], "uncertain": []}), True, "end_turn", {"input_tokens": 1}, {"claude": "claude-x"}.get(self.plan, self.plan)
+        wait = local_first._wait_for_limit
+
+        def waiting(pages, program):
+            if between is not None:
+                between()
+            return wait(pages, program)
+        real = subscriptions.module
+        with patch.object(subscriptions, "status", side_effect=lambda plan, *a, **k: {"usable": plan == "claude" or plan in others}), \
+                patch.object(subscriptions, "module", side_effect=lambda plan: _Module(real(plan), Fake(plan))), \
+                patch.object(gemini_quota, "inventory", return_value={"models": []}), \
+                patch.object(local_first, "_wait_for_limit", side_effect=waiting), \
+                patch.object(cli, "log", side_effect=lambda text, *a, **k: said.append(str(text))):
+            code = command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer", "--local-ai-level", level, *options))
+        return code, asked, "\n".join(said)
+
+    def test_a_page_read_provisionally_at_the_limit_is_read_again_in_the_same_run(self):
+        self.recognized_text = self.CLAUDE
+        first = []
+        code, asked, said = self._claude_limit(claude=[None, self.CLAUDE], between=lambda: first.append(self.record()))
+        self.assertEqual((code, asked), (0, ["claude", "gemini", "chatgpt", "claude"]))
+        self.assertEqual(self._body(first[0]), self.CLAUDE.replace("宙", "宇"))       # a document meanwhile
+        self.assertEqual(first[0]["local_first"]["review"]["status"], "pending")
+        self.assertEqual(first[0]["local_first"]["ai_page"]["provisional"], ["Antigravity", "ChatGPT"])
+        red = {i for g in first[0]["local_grades"] for i in range(g["start"], g["end"])}
+        self.assertTrue({5, 7} <= red)                                    # where the two plans read otherwise
+        record = self.record()
+        self.assertEqual((self._body(record), record["local_first"]["review"]["status"]), (self.CLAUDE, "reviewed"))
+        self.assertNotIn("provisional", record["local_first"]["ai_page"])
+        self.assertIn("임시 판독", said)
+
+    def test_a_weekly_limit_ends_the_run_and_the_next_one_reads_only_with_the_measured_plan(self):
+        self.recognized_text = self.CLAUDE
+        code, asked, said = self._claude_limit(claude=[None], seconds=3 * 86400)
+        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt"]))
+        self.assertIn("다시 실행하면", said)
+        code, asked, _said = self._claude_limit(claude=[None], seconds=3 * 86400)
+        self.assertEqual((code, asked), (4, ["claude"]))                  # still closed: the stored readings are used
+        code, asked, _said = self._claude_limit(claude=[self.CLAUDE])
+        self.assertEqual((code, asked, self._body(self.record())), (0, ["claude"], self.CLAUDE))
+
+    def test_waiting_asks_no_other_plan_and_finishing_elsewhere_does_not_wait(self):
+        self.recognized_text = self.CLAUDE
+        code, asked, _said = self._claude_limit("--local-ai-limit", "wait", claude=[None, self.CLAUDE])
+        self.assertEqual((code, asked, self._body(self.record())), (0, ["claude", "claude"], self.CLAUDE))
+
+    def test_finishing_with_another_plan_does_not_come_back(self):
+        self.recognized_text = self.CLAUDE
+        _code, asked, _said = self._claude_limit("--local-ai-limit", "other", claude=[None], seconds=9999)
+        self.assertEqual(asked.count("claude"), 1)
+        self.assertIn("gemini", asked)
+
+    def test_a_page_corrected_while_waiting_is_left_to_the_person(self):
+        self.recognized_text = self.CLAUDE
+
+        def correct():
+            project = ComparisonProject.load(self.record()["local_first"]["project_path"])
+            text = project.text(1)
+            project.set_text(1, text.replace("天", "夫"))
+            project.save()
+        code, asked, _said = self._claude_limit(claude=[None, self.CLAUDE], between=correct)
+        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt"]))        # not asked again, not called finished
+        self.assertIn("夫", ComparisonProject.load(self.record()["local_first"]["project_path"]).text(1))
+        first = self.record()["local_first"]
+        self.assertEqual(first["review"]["status"], "needs-local-review")
+        self.assertTrue(first["ai_page"]["provisional"])
+        self.assertEqual(self._claude_limit(claude=[self.CLAUDE])[1], [])
+
+    def _two_pages(self):
+        import pymupdf
+        self.source = self.root / "two.pdf"
+        with pymupdf.open() as doc:
+            for n in range(2):
+                doc.new_page(width=96, height=48).draw_rect((5 + n * 30, 5, 25 + n * 30, 20), fill=(0, 0, 0))
+            doc.save(self.source)
+        self.recognized_text = self.CLAUDE
+
+    def test_checking_unfinished_reviews_does_not_finish_a_provisional_page(self):
+        self.recognized_text = self.CLAUDE
+        self._claude_limit(claude=[None], seconds=3 * 86400)
+        self.assertEqual(self._claude_limit("--local-review-only", claude=[])[:2], (4, []))
+        self.assertEqual(self.record()["local_first"]["review"]["status"], "pending")
+        self.assertEqual(self._claude_limit(claude=[self.CLAUDE])[:2], (0, ["claude"]))
+        self.assertEqual(self._body(self.record()), self.CLAUDE)
+
+    def test_one_page_that_times_out_does_not_send_the_next_pages_to_other_plans(self):
+        self._two_pages()
+        code, asked, _said = self._claude_limit("--local-ai-pages", "1", claude=[TimeoutError("t"), self.CLAUDE, TimeoutError("t")])
+        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt", "claude", "claude"]))   # once more, then left for the next run
+        self.assertEqual([self.record(n)["local_first"]["review"]["status"] for n in (1, 2)], ["pending", "reviewed"])
+
+    def test_the_limit_is_kept_to_with_the_span_review_switched_off(self):
+        self.recognized_text = self.CLAUDE
+        code, asked, _said = self._claude_limit("--no-local-ai-review", claude=[None, self.CLAUDE])
+        self.assertEqual(asked, ["claude", "gemini", "chatgpt", "claude"])
+        self.assertEqual((code, self._body(self.record())), (0, self.CLAUDE))
+
+    def test_after_the_wait_only_the_pages_the_limit_left_are_read(self):
+        self._two_pages()
+        self._claude_limit("--pages", "1", claude=[None], seconds=3 * 86400)
+        code, asked, _said = self._claude_limit("--local-resume", "continue", claude=[None, self.CLAUDE])
+        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt", "claude"]))
+        self.assertEqual([self.record(n)["local_first"]["review"]["status"] for n in (1, 2)], ["pending", "reviewed"])
+
+    def test_the_last_round_is_not_followed_by_a_wait(self):
+        from yeone_ocr import local_first
+        self.recognized_text = self.CLAUDE
+        waits = []
+        with patch.object(local_first, "MAX_LIMIT_ROUNDS", 1):
+            self._claude_limit(claude=[None], between=lambda: waits.append(1))
+        self.assertEqual(waits, [])
+
+    def test_a_limit_noted_by_the_last_run_does_not_switch_ai_reading_off(self):
+        from yeone_ocr import subscriptions
+        self.recognized_text = self.CLAUDE
+        subscriptions.mark_exhausted("claude", "usage limit", 9999, kind="limit")
+        code, asked, _said = self._claude_limit("--local-ai-page", "auto", claude=[self.CLAUDE], others=())
+        self.assertEqual((code, asked), (0, ["claude"]))
+
+    def test_without_another_plan_the_page_waits_with_its_engine_text(self):
+        self.recognized_text = self.CLAUDE
+        code, asked, _said = self._claude_limit(claude=[None, self.CLAUDE], others=())
+        self.assertEqual((code, asked, self._body(self.record())), (0, ["claude", "claude"], self.CLAUDE))
+
+    def _body(self, record):
+        from yeone_ocr.schema import PageReading, paragraph_text
+        return "\n".join(paragraph_text(p) for r in PageReading.model_validate(record["merged"]).regions
+                         for p in r.paragraphs)
+
+    def test_two_agreeing_ai_readings_are_the_page_even_when_the_engine_could_not_read_it(self):
+        self.recognized_text = "夫三口卜丨一乙日曰"                     # nothing in common with the page
+        self.confidence = 20                                          # the span review would have had plenty to ask
+        text = "그렇다면 어째서 一小一多하다는 말인가"
+        code, sent = self._double([text, text])
+        self.assertEqual((code, len(sent)), (0, 2))                   # no span review after two equal readings
+        record = self.record()
+        self.assertEqual(self._body(record), text)
+        self.assertTrue(record["local_first"]["ai_page"]["policy"].startswith("ai-check-"))
+        self.assertEqual(record["local_first"]["review"]["status"], "reviewed")
+        self.assertEqual((record["local_grades"], record["usage"]["calls"]), ([], 2))
+        self.assertEqual(self._double([], [])[1], [])                 # the finished page is not asked again
+
+    def test_a_failed_second_reading_falls_back_to_the_single_reading(self):
+        self.recognized_text = "天地玄黄宇宙洪荒"
+        code, sent = self._double(["天地玄黃宇宙洪荒", RuntimeError("끊김")], (), "--no-local-ai-review")
+        self.assertEqual(code, 0)
+        self.assertIn(self._body(self.record()), ("天地玄黃宇宙洪荒", "天地玄黄宇宙洪荒"))
+        self.assertNotIn("policy", self.record()["local_first"].get("ai_page") or {})
+
+    def _output(self, record):
+        from yeone_ocr.local_reading import corrected_output_records
+        return corrected_output_records([record], self.source)[0]
+
+    def test_a_person_goes_on_correcting_the_ai_text_not_the_engine_text(self):
+        self.recognized_text = "夫三口卜丨一乙日曰"
+        text = "그렇다면 어째서 一小一多하다는 말인가"
+        self.assertEqual(self._double([text, text])[0], 0)
+        record = self.record()
+        path = record["local_first"]["project_path"]
+        project = ComparisonProject.load(path)
+        self.assertEqual(project.text(1), text)                        # what the editor shows
+        self.assertEqual(self._body(self._output(record)), text)
+        project.set_text(1, text.replace("말인가", "말이다"))
+        project.save()
+        self.assertEqual(self._body(self._output(record)), text.replace("말인가", "말이다"))
+        self.assertEqual(self._double([], [])[1], [])                  # a person's page is not read again
+        project = ComparisonProject.load(path)
+        self.assertEqual(project.text(1), text.replace("말인가", "말이다"))
+        project.undo_edit(1)
+        project.save()
+        self.assertEqual(self._body(self._output(record)), text)
+        project.undo_edit(1)                                           # the AI text itself: back to the engine
+        project.save()
+        self.assertEqual(project.text(1), self.recognized_text)
+        from yeone_ocr.local_first import _human_edited
+        self.assertTrue(_human_edited(project.page(1)))
+
+    def test_a_recheck_that_could_not_finish_is_taken_up_again(self):
+        from yeone_ocr import ai_check
+        self.recognized_text = "天地咸黃宇宙洪荒"
+        wrong = "天地威黃宇宙洪荒"
+        with patch.object(ai_check, "_ask", side_effect=RuntimeError("사용 한도")):
+            code, sent = self._double([wrong, wrong])
+        self.assertEqual((code, len(sent)), (4, 2))                    # 4: the check is still to be done
+        record = self.record()
+        self.assertEqual(record["local_first"]["review"]["status"], "pending")
+        self.assertTrue(record["local_grades"])
+        looks = [{"id": 1, "seen": "地咸黃", "printed": "咸", "clear": True}]
+        code, sent = self._double([], [looks, looks])
+        self.assertEqual((code, len(sent)), (0, 2))                    # the readings are not paid for again
+        self.assertEqual(self._body(self.record()), self.recognized_text)
+        self.assertEqual(self.record()["local_first"]["review"]["status"], "reviewed")
+
+    def test_the_failed_one_of_two_readings_is_tried_again(self):
+        self.recognized_text = "天地玄黃宇宙洪荒"
+        self.assertEqual(self._double([self.recognized_text, RuntimeError("끊김")])[0], 0)
+        self.assertTrue(self.record()["local_first"]["ai_page"]["single_reading"])
+        code, sent = self._double([self.recognized_text])
+        self.assertEqual((code, len(sent)), (0, 1))
+        self.assertIn("policy", self.record()["local_first"]["ai_page"])
+
+    def test_human_edits_win_over_the_checked_ai_reading(self):
+        from yeone_ocr import local_first
+        project = ComparisonProject.open(self.source)
+        self.recognize(project, 1, on_result=lambda _: None)
+        page_ai = {"text": "天地玄黃宇宙洪荒", "verified": True, "mode": "prefer", "uncertain": [], "open": []}
+        self.assertTrue(local_first._checked_page(project, 1, page_ai))
+        self.assertFalse(local_first._checked_page(project, 1, {**page_ai, "mode": "witness"}))
+        self.assertFalse(local_first._checked_page(project, 1, {**page_ai, "verified": False}))
+        project.set_text(1, "사람이 고친 글")
+        self.assertFalse(local_first._checked_page(project, 1, page_ai))
 
     def test_page_usage_adds_to_review_even_when_merge_does_not_use_response(self):
         from yeone_ocr import local_first
@@ -1019,7 +1344,7 @@ class LocalFirstTests(unittest.TestCase):
         self_ = self
         with patch.object(claude_subscription, "SubscriptionClient", side_effect=lambda **_k: FakeCLI()), \
                 patch.object(claude_subscription, "status", return_value={"usable": True, "plan": "max", "reason": None}):
-            self.assertEqual(command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer")), 0)
+            self.assertEqual(command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer", "--no-local-ai-double")), 0)
         self.assertEqual(both, [True, True])
         record = self.record()["local_first"]
         self.assertEqual(record["review"]["status"], "reviewed")

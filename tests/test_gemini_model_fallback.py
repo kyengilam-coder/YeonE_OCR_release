@@ -175,3 +175,10 @@ def test_non_quota_errors_never_switch_gemini_models(monkeypatch, error):
     client._request_once = Mock(side_effect=error)
     with pytest.raises(type(error)): request(client)
     catalog.assert_not_called()
+
+
+def test_pages_are_read_by_carbon_and_a_limit_leaves_hydrogen_for_late():
+    rows = [row(name, 'Gemini') for name in ('gemini-4-hydrogen-high', 'gemini-4-carbon-high', 'gemini-4-carbon-low')]
+    assert gemini_quota.page_model(rows) == 'gemini-4-carbon-low'
+    assert gemini_quota.page_model([dict(r, blocked=True) for r in rows]) is None
+    assert gemini_quota.page_model(rows[:1]) is None

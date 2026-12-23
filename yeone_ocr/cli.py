@@ -1826,18 +1826,42 @@ def _normalization_resolver(work: Work, args):
     return resolve, meta
 
 
+def _book_decisions(work, records):
+    """Takes the marks off that the user compared with the print. By the text as read: before any other change."""
+    from copy import deepcopy
+    from . import quick_review
+    if not (work.dir / quick_review.FILE).is_file():
+        return records
+    records = deepcopy(records)
+    kept = quick_review.drop_kept(records, work.dir)
+    if kept:
+        log(f"  원본과 대조를 마친 표시 {kept}곳 해제")
+    return records
+
+
+def _book_forms(work, records):
+    """The printed forms the user chose for this book; ``records`` are the caller's own copies."""
+    from . import glyph_rules
+    change, _mixed = glyph_rules.load(work.dir)
+    changed = sum(glyph_rules.apply_record(record, change) for record in records) if change else 0
+    if changed:
+        log(f"  이 책의 자형 적용: {changed}자")
+    return records
+
+
 def _output_records(work, records, source, **review):
     from copy import deepcopy
     from .local_reading import corrected_output_records
 
-    records = corrected_output_records(records, source, **review)
+    records = _book_decisions(work, corrected_output_records(records, source, **review))
     repair_path = work.dir / 'output_repairs.json'
     if repair_path.is_file():
         from .output_recovery import apply_repairs
         from ab_ocr.ocr import file_sha256
         manifest = json.loads(repair_path.read_text(encoding='utf-8-sig'))
-        return apply_repairs(records, manifest, file_sha256(source))
-    return deepcopy(records)
+        # Repairs are tied to the text as it was: the printed forms come after them.
+        return _book_forms(work, apply_repairs(records, manifest, file_sha256(source)))
+    return _book_forms(work, deepcopy(records))
 
 
 def _chem_output_records(doc, records, args):
@@ -1849,11 +1873,46 @@ def _chem_output_records(doc, records, args):
         return structure_output_records(records, doc, log=log)
 
 
+def _structured_records(work, doc, records, args):
+    """Paragraphs, headings, contents and index entries of the AI-read pages, from the printed lines' places."""
+    from .page_structure import eligible, structure_records
+    if not any(map(eligible, records)):
+        return True
+    log("쪽 짜임 분석 · 인쇄된 줄의 위치로 목차·색인·제목·문단을 구분합니다.")
+    try:
+        kinds = structure_records(records, lambda n: _load_page_image(work, doc, n, args.dpi)[0],
+                                  cache=work.dir / "page-structure", title=Path(args.pdf).stem, stop=CANCEL.is_set)
+    except InterruptedError:
+        return False
+    from collections import Counter
+    counts = Counter(kinds.values())
+    log("쪽 짜임 · " + (" · ".join(f"{kind} {count}쪽" for kind, count in counts.items()) or "판단한 쪽 없음")
+        + f" · 기존 방식으로 정리할 쪽 {sum(map(eligible, records)) - len(kinds)}")
+    return True
+
+
 def _refine_output_records(work, doc, records, args, protected_pages, *, reread):
     from .mixed_line_recheck import refine_records
 
     return refine_records(records, doc, work, engine_root=getattr(args, "local_engine_root", None),
                           should_stop=CANCEL.is_set, protected_pages=protected_pages, log=log, reread=reread)
+
+
+def _source_spelling(args):
+    """The document's hanja forms and punctuation for the pieces of the page-true layout (None: keep as printed)."""
+    from .blocks import Block
+    from .normalization import normalize_blocks
+    options = normalization_options(args)
+    if not options.enabled:
+        return None
+
+    def spell(texts):
+        blocks, _report = normalize_blocks([Block(type="para", text=text) for text in texts], resolver=None, options=options)
+        out = [block.text for block in blocks]
+        if len(out) != len(texts):
+            return texts
+        return [re.sub(r"(?<=[,;?!])[^\S\r\n]{2,}(?=\S)", " ", text) for text in out] if options.punctuation else out
+    return spell
 
 
 def _build_source_output(work, doc, records, args, stem, companion, already_reviewed):
@@ -1893,7 +1952,7 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
                 return False
             progress("build", 0, len(pages)+1)
             with open_pdf(layer) as aligned:
-                count = write_source_hwpx(doc, aligned, records, target, should_stop=CANCEL.is_set,
+                count = write_source_hwpx(doc, aligned, records, target, should_stop=CANCEL.is_set, spell=_source_spelling(args),
                                           step=lambda done, total: progress("build", done, total))
             if companion is not None:
                 write_atomic_with(companion, lambda temporary: shutil.copyfile(layer, temporary))
@@ -2059,6 +2118,16 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     if template and (error := _template_error(template)):
         log(error)
         return False
+    if not interim and getattr(args, "mode", None) == "vertical" and getattr(args, "hwpx_auto_layout", False):
+        from .page_structure import eligible
+        if not any(map(eligible, records)):                    # columns read by an engine alone keep their own output
+            args.hwpx_auto_layout = args.hwpx_publication = False
+            log("세로쓰기 · AI가 읽은 쪽이 없어 편집 정교화 없이 만듭니다.")
+    if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
+            and getattr(args, 'hwpx_auto_layout', False)):
+        from .automatic_output import applicable
+        if applicable(args) and not _structured_records(work, doc, records, args):
+            return False
     if edit_document and output_rules.source_typography:
         for record in records:
             if record.get('_output_repairs') or record.get('source_row_layout') == 'measured':
@@ -2123,7 +2192,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                 effective_fields = saved_ocr_fields(records)
                 if effective_fields:
                     log('이 PDF의 판독에서 반복된 문단 표지: ' + ', '.join(effective_fields))
-        records,entry_names=prepare_records(records,common_layout=not getattr(args,'no_common_layout',False),
+        measured_view = [r for r in records if r.get('_page_structure')]     # already paragraphs and list entries, in reading order
+        records,entry_names=prepare_records([r for r in records if not r.get('_page_structure')],common_layout=not getattr(args,'no_common_layout',False),
                                           citation=preset.citation if preset else None, headings=preset.headings if preset else None,
                                           template_headings=template_titles, source_pdf=doc, page_types=page_types,
                                           infer_entries=bool(preset and preset.entry), output_rules=output_rules,
@@ -2131,6 +2201,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                                           adaptive=auto_layout or bool(preset and preset.source_sha256),
                                           auto_layout=auto_layout,
                                           source_lines=getattr(args, '_source_layout_lines', None))
+        if measured_view:
+            records = sorted([*records, *measured_view], key=lambda r: r['pdf_page'])
     steps = len(records) + 1                                    # 쪽마다 도판 자르기 + 문서 조립 한 번
     if not interim:
         progress("build", 0, steps)
@@ -2167,6 +2239,11 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     review_counts = dict(marks=0, findings=0, pending_proposals=0, missing_styles=0)
     missing_styles = set()
     norm_options = normalization_options(args) if not interim else None
+    if norm_options is not None and not getattr(args, "hwpx_original_text", False):
+        from dataclasses import replace
+        from .glyph_rules import load as load_glyph_rules
+        change, mixed = load_glyph_rules(work.dir)
+        norm_options = replace(norm_options, glyph_rules=change or None, glyph_keep=frozenset().union(*mixed))
     normalize = norm_options is not None and norm_options.enabled
     resolver = resolver_meta = None
     if normalize:
@@ -2238,6 +2315,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             norm_report["enabled"] = True
             norm_report["reader"] = dict(resolver_meta)
             norm_report["output"] = out_h.name
+            if norm_report["options"].get("printed_traditional"):
+                log("  한자: 이미 번체로 인쇄된 문서 — 간체→번체 변환과 문맥 치환을 하지 않고 인쇄된 글자를 유지(간체에만 있는 글자는 번체로)")
             if resolver_meta.get("error") or resolver_meta.get("cancelled"):
                 norm_report["complete"] = False
             if not resolver_meta.get("disabled"):                          # 모델을 일부러 끈 것은 미완료로 알리지 않는다(보고서에는 남음)
@@ -3446,7 +3525,7 @@ def build_parser():
                         "환경 변수 YEONE_OCR_CLAUDE_AUTH 로도 지정")
     p.add_argument("--local-ai-plan", choices=("auto", "claude", "chatgpt", "gemini"), default=None,
                    help="구독 계정: claude=Claude Code(claude -p), chatgpt=OpenAI Codex CLI(codex exec, ChatGPT 로그인), "
-                        "gemini=Antigravity CLI(agy -p, Google 계정 · 없으면 Gemini CLI). auto(기본)=로그인된 것 중 Antigravity(Google) → ChatGPT → Claude 순. "
+                        "gemini=Antigravity CLI(agy -p, Google 계정 · 없으면 Gemini CLI). auto(기본)=쪽 판독은 로그인된 Claude 먼저, 없으면(또는 다른 작업은) Antigravity(Google) → ChatGPT → Claude 순. "
                         "계정을 고르면 그것부터 쓰고, 한도에 닿으면 나머지 순서대로. "
                         "환경 변수 YEONE_OCR_AI_PLAN 으로도 지정. 상태 확인: `yeone-ocr plans`")
     p.add_argument("--local-review-only", action="store_true",
@@ -3474,6 +3553,17 @@ def build_parser():
                         "auto(기본)=구독 계정에 로그인되어 있으면 prefer, 아니면 off. "
                         "prefer=짧게 다른 곳은 AI 글자를 문서에 넣음(초록), witness=엔진 글자를 두고 다른 곳만 파랑. 긴 차이는 빨강. "
                         "비교·교정 창의 엔진 판독은 그대로")
+    p.add_argument("--local-ai-double", action=argparse.BooleanOptionalAction, default=True,
+                   help="AI 쪽 판독(prefer)을 자르는 위치를 바꿔 따로 두 번 읽고, 서로 다르거나 엔진이 다르게 본 글자만 확대해 다시 확인(기본 켬). "
+                        "두 판독이 일치하면 엔진이 거의 못 읽은 쪽도 AI 판독이 문서 글이 되고 의심 구간 검증은 생략. "
+                        "끄면(--no-local-ai-double) 한 번만 읽어 구독 사용량이 줄지만 덜 정확함")
+    p.add_argument("--local-ai-level", choices=("economy", "precise"), default="economy",
+                   help="AI가 쪽을 읽는 방식. economy(절약, 기본): Claude 구독이면 가장 정확한 모델로 한 번만 읽고 의심 글자를 빨강으로 표시. "
+                        "precise(정밀): 두 모델이 따로 읽고 다른 글자를 확대해 재확인(쪽당 요청 보통 3회). 오류 수는 비슷하고 확인할 빨강 표시가 줄어듦. "
+                        "Claude 구독이 없으면 economy도 두 번 읽음")
+    p.add_argument("--local-ai-limit", choices=("provisional", "wait", "other"), default="provisional",
+                   help="Claude 구독으로 읽다가 한도가 차면. provisional(기본): 다른 구독으로 임시로 읽어 문서를 만들고, 한도가 6시간 안에 풀리면 기다렸다가 "
+                        "그 쪽만 Claude로 다시 읽음. wait: 임시로 읽지 않고 풀리면 이어 읽음. other: 다른 구독으로 끝냄(기다리지 않음)")
     p.add_argument("--local-korean-forms", action=argparse.BooleanOptionalAction, default=True,
                    help="한글·한자 혼용 문서(--local-profile mixed)의 한자를 한국 표준 모양(KS X 1001)으로 맞춤(기본 켬): "
                         "説→說, 真→眞, 絕→絶, 緒→緖 등 KS X 1001에 없는 모양만. 비교·교정 창의 엔진 판독은 그대로. 끄려면 --no-local-korean-forms")

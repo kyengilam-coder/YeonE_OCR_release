@@ -15,6 +15,7 @@ from .publication_design import Design, request
 from .publication_styles import Styles, STARTS, CHAPTERS, LEADERS
 
 _CONTINUE = {"본문", "인용", "소문", "약성 개요", "계속"}
+MARKED = CHAPTERS | {"책 제목","분류","항목","약재명","부록 소제목","왼 제목","소제목"}
 _LIST_TITLES = {"차례 제목","서목 제목","색인 제목"}
 _CITE = re.compile(r"^([㐀-鿿豈-﫿]{1,7}(?:曰|云|按)[:：])")
 _END = re.compile(r"[。.!?！？;；][』」”’）)]*$")
@@ -252,6 +253,7 @@ def _join(plans, n, selected, rows):
 def apply(staged, candidate, originals, trace, args, stop, log, client, report, art):
     import pymupdf
     from .hwpx_output_rules import HwpxOutputRules
+    from .publication_sections import ERRORS
     from .reading_marks import preserve_marks
 
     doc = Document(staged)
@@ -263,7 +265,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             indices[tag[0]].append(i)
     all_records = {r["pdf_page"]:r for r in originals}
     held, finished = report["held"],report["pages"]
-    selected, pages, plans = {}, {}, []
+    selected, pages, plans, parted = {}, {}, [], {}
     breaks = not getattr(args,"no_page_breaks",False)
     rules = HwpxOutputRules.from_args(args)
     review = not getattr(args,"no_highlight",False) and rules.review_colors
@@ -275,11 +277,16 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         if not indices.get(n):
             held[str(n)] = "빈 쪽·그림·표 또는 앞 쪽에 연결한 문단"
             continue
-        if record.get("mode")=="vertical" or record.get("_output_repairs") or record.get("source_row_layout")=="measured":
+        if (record.get("mode")=="vertical" and not record.get("_page_structure")) or record.get("_output_repairs") or record.get("source_row_layout")=="measured":
             held[str(n)] = "세로쓰기 또는 사용자가 지정한 배치 유지"
             continue
         try:
-            selected[n] = _select(doc,trace,indices[n])
+            if record.get("_page_tables"):
+                from .publication_structure import runs_of
+                parted[n] = [(_select(doc,trace,[p.id-1 for p in run]),part) for run,part in runs_of(doc,indices[n],record)]
+                selected[n] = parted[n][0][0]
+            else:
+                selected[n] = _select(doc,trace,indices[n])
         except ValueError as exc:
             held[str(n)] = str(exc)
             continue
@@ -310,6 +317,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         report["check"] = {}
         first_id = min((x[0] for x in indices.values()),default=0)
         collapsed = set()
+        absorbed = {}                                    # pages that only go on with a paragraph begun before
         prior_art = False
         info = {}
         for n,ids in indices.items():
@@ -325,7 +333,36 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 log(f"편집 정교화 · 새 쪽·문단 스타일 적용 {n}쪽")
             sel,record = selected[n],all_records[n]
             key = str(n)
-            from .publication_sections import decide, materialize, ERRORS
+            if record.get("_page_structure"):
+                from .publication_structure import groups_of, join_pages, rows_of
+                try:
+                    pieces = parted.get(n) or [(sel,record)]
+                    measured = groups_of(pieces[0][1],sel)
+                    kind = record["_page_structure"]["kind"]
+                    before = all_records.get(n-1,{}).get("_page_structure",{}).get("kind")
+                    plan = rows_of(styles,sel,measured,breaks=breaks,first=ids[0]==first_id,new_kind=prior_art or before!=kind and (before is not None or kind!="본문"))
+                    rest = [rows_of(styles,part,groups_of(piece,part),breaks=breaks,first=False,new_kind=False) for part,piece in pieces[1:]]
+                except ERRORS as exc:
+                    held[key] = str(exc)[:155] or type(exc).__name__
+                    continue
+                if review:
+                    preserve_marks(doc,sel,plan)
+                    for (part,_piece),p in zip(pieces[1:],rest):
+                        preserve_marks(doc,part,p)
+                elif not getattr(args,"no_join_pages",False) and join_pages(doc,plans,sel,plan["edits"][0]["rows"]):
+                    collapsed.add(n)
+                    if not plan["edits"][0]["rows"]:
+                        absorbed[n] = plans[-1][0]
+                        if not rest:
+                            continue
+                        absorbed.pop(n)
+                        plan = rest.pop(0)
+                info[n] = {"차례":"contents","색인":"index","서목":"bibliography"}.get(kind,"prose")
+                plans.append((n,plan))
+                plans.extend((n,p) for p in rest)
+                prior_art = False
+                continue
+            from .publication_sections import decide, materialize
             decision = progress.read(n)
             provider = getattr(args,"hwpx_repair_ai",None) if n in allowed else None
             fresh = not decision or (provider and not decision.get("repair","").startswith("AI 대조"))
@@ -333,7 +370,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             # resume keep the full volume as context at the first miss.
             if fresh and classified is None:
                 log("편집 정교화 · 책 전체의 표제지·목차·장·절·항목 위계 대조")
-                classified = _classify(pages,design,rules)
+                classified = _classify({k:v for k,v in pages.items() if not v[1].get("_page_structure")},design,rules)
             try:
                 if fresh:
                     decision = decide(pdf[n-1],sel,record,classified.get(n),rules,
@@ -403,15 +440,16 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     offsets = {}
     for (n,plan),change in zip(plans,changes):
         final = change.after
-        offsets[n] = len(final)-len(change.before)
-        finished[str(n)] = dict(kind=info[n],first=final[0].id-int(n in collapsed),last=final[-1].id,
+        offsets[n] = offsets.get(n,0)+len(final)-len(change.before)
+        earlier = finished.get(str(n)) if n in parted else None
+        finished[str(n)] = dict(kind=info[n],first=earlier["first"] if earlier else final[0].id-int(n in collapsed),last=final[-1].id,
                                 ai_sample=n if n in design.pages else None)
         for p,row in zip(final,plan["edits"][0]["rows"]):
             role = row.get("_role")
             if not role:
                 continue
             roles[role] += 1
-            if role not in CHAPTERS|{"책 제목","분류","항목","약재명","부록 소제목"} and not page_number:
+            if role not in MARKED and not page_number:
                 continue
             node = nodes[p.id-1]
             if node.tag!=HP+"p" or node.get("styleIDRef")!=doc.styles[row["style"]].get("id"):
@@ -419,7 +457,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             if page_number and role not in ("총서","책 제목","표제 저자","발행처","발행지","저자","판권 제목","판권","명단 제목","명단"):
                 _control(node,"pageNum",pos="BOTTOM_CENTER",formatType="DIGIT",sideChar="-")
                 page_number = False
-            if (role in CHAPTERS|{"책 제목","분류","항목","약재명","부록 소제목"} and getattr(args,"hwpx_bookmarks","legacy")!="none"
+            if (role in MARKED and getattr(args,"hwpx_bookmarks","legacy")!="none"
                     and len(p.text)<=60):
                 name = re.sub(r"[\s\t]+"," ",p.text).strip()
                 stem = name
@@ -429,6 +467,9 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                     name = f"{stem} ({idx})"
                 _control(node,"bookmark",name=name)
                 bookmarks.add(name)
+    for n,host in absorbed.items():
+        id_ = finished[str(host)]["last"]
+        finished[str(n)] = dict(kind="prose",first=id_,last=id_,ai_sample=None)
     for n in art:
         id_ = indices[n][0]+1+sum(v for k,v in offsets.items() if indices[k][0]<indices[n][0])
         finished[str(n)] = dict(kind="art",first=id_,last=id_,ai_sample=None)

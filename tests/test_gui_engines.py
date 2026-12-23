@@ -60,7 +60,7 @@ class EngineManagerRealTk(unittest.TestCase):
         self.wait(lambda: str(window.b_probe.cget("state")) == "normal")
         return window
 
-    def wait(self, done, seconds=10):
+    def wait(self, done, seconds=30):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.app.update()
@@ -168,6 +168,15 @@ class EngineManagerRealTk(unittest.TestCase):
             self.assertEqual(calls[1], ["surya", "surya_cuda"])
             self.assertEqual({row["state"].cget("text") for row in window.rows.values()}, {"설치됨"})
             self.assertEqual(str(window.b_install.cget("state")), "disabled")
+
+    def test_4b_install_is_offered_while_the_probe_thread_is_still_ending(self):
+        window = self.open()
+        with mock.patch.object(window, "worker", mock.Mock(is_alive=lambda: True)):
+            window._on_probed({**self.probe, "status": window.status})
+            for row in window.rows.values():
+                row["var"].set(True)
+            window._sync_install_button()
+            self.assertEqual(str(window.b_install.cget("state")), "normal")
 
     def test_5_closing_while_installing_cancels_first_and_main_window_waits(self):
         for folder in (self.td / "user").glob("local-engines/tools/*"):

@@ -150,6 +150,7 @@ class EngineManagerDialog(tk.Toplevel):
         self.bar.configure(value=int(1000 * (index + (0.9 if phase == "verify" else 0.05)) / max(1, total)))
 
     def _on_probed(self, payload):
+        self.worker = None          # 결과를 넘긴 스레드가 아직 끝나는 중이어도 작업은 끝났다([설치]가 꺼진 채 남지 않게)
         self.gpus, message, self.status = payload["gpus"], payload["message"], payload["status"]
         self.advice = em.recommend(self.gpus, self.status)
         self.v_gpu.set(message)
@@ -245,6 +246,7 @@ class EngineManagerDialog(tk.Toplevel):
         self.b_close.configure(text="취소" if on else "닫기", state="normal")
 
     def _on_finished(self, outcome):
+        self.worker = None
         self.last_log = outcome.get("log")
         self.b_log.configure(state="normal" if self.last_log else "disabled")
         self.status = outcome["status"]

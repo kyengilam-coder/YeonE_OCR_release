@@ -284,7 +284,21 @@ def cli_env() -> dict:
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(Path(config).expanduser())
     env.setdefault("PYTHONUTF8", "1")
+    # Every request carries other pictures, so nothing is ever read back from a prompt cache; writing one
+    # was a third of a page reading's cost (measured: 0.097 -> 0.062 a page, the same answers).
+    env.setdefault("DISABLE_PROMPT_CACHING", "1")
     return env
+
+
+def _limit_left(info) -> float | None:
+    """Seconds until a refused plan answers again, from the program's own rate-limit event."""
+    if not isinstance(info, dict) or info.get("status") != "rejected":
+        return None
+    try:
+        left = float(info.get("resetsAt")) - time.time()
+    except (TypeError, ValueError):
+        return None
+    return left + 60 if 0 < left < 8 * 86400 else None
 
 
 def _workdir() -> str:
@@ -408,7 +422,17 @@ class SubscriptionClient:
         self.timeout = timeout_seconds or timeout()
         self.effort = effort_level or effort()
 
-    def request(self, *, model_name, system, prompt, images, schema):
+    @staticmethod
+    def _dated(error, events):
+        """A limit error with the exact reset time when this very answer's events tell it."""
+        if error.kind == "limit":
+            left = next((left for event in reversed(events) if event.get("type") == "rate_limit_event"
+                         and (left := _limit_left(event.get("rate_limit_info"))) is not None), None)
+            if left is not None:
+                error.retry_after = left
+        return error
+
+    def request(self, *, model_name, system, prompt, images, schema, effort=None):
         """-> (text, complete, finish_reason, usage dict, actual model). Images are PNG bytes."""
         global _last_limits
         content = [{"type": "text", "text": prompt}]
@@ -419,7 +443,7 @@ class SubscriptionClient:
                 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--json-schema", json.dumps(schema, ensure_ascii=False, separators=(",", ":")),
                 "--system-prompt", system,
-                "--model", model_name, "--effort", self.effort,
+                "--model", model_name, "--effort", effort or self.effort,
                 "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
                 "--no-session-persistence", "--max-turns", str(MAX_TURNS)]
         try:
@@ -437,13 +461,15 @@ class SubscriptionClient:
         result = next((e for e in reversed(events) if e.get("type") == "result"), None)
         if result is None:
             full, detail = program_error(proc.stderr, proc.stdout)
-            raise failure("Claude Code", detail, _classify, f"Claude Code 실행 실패(코드 {proc.returncode}): {detail}", full=full)
+            raise self._dated(failure("Claude Code", detail, _classify,
+                                      f"Claude Code 실행 실패(코드 {proc.returncode}): {detail}", full=full), events)
         structured = result.get("structured_output")
         if result.get("is_error") or structured is None:
             text = str(result.get("result") or "")
             if result.get("stop_reason") == "refusal":
                 return text, False, "refusal", {}, model_name
-            raise failure("Claude Code", text, _classify, f"Claude Code 오류: {text[:300] or result.get('subtype')}")
+            raise self._dated(failure("Claude Code", text, _classify,
+                                      f"Claude Code 오류: {text[:300] or result.get('subtype')}"), events)
         usage = result.get("usage") or {}
         tokens = {name: int(usage.get(name) or 0) for name in ("input_tokens", "output_tokens")}
         actual = next(iter(result.get("modelUsage") or {}), model_name)

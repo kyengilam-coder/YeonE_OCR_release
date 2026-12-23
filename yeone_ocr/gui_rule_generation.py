@@ -28,7 +28,7 @@ class BookRuleDialog(tk.Toplevel):
         self.reference = getattr(app, 'v_reference_hwpx', None) or tk.StringVar(master=self)
         self.layout = getattr(app, 'v_layout', None) or tk.StringVar(master=self, value=LAYOUT_LABELS['flow'])
         from .gui import AI_PLAN_LABELS, App, work_area
-        self.plans = {**AI_PLAN_LABELS, '로컬만': '로컬만'}
+        self.plans = {**AI_PLAN_LABELS, 'auto': '자동 (Antigravity → ChatGPT → Claude)', '로컬만': '로컬만'}
         self.plan = tk.StringVar(master=self, value=self.plans.get(plan, self.plans['auto']))
         self.status = tk.StringVar(master=self)
         self.include_json = tk.BooleanVar(master=self)

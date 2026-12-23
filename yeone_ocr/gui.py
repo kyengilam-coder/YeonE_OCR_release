@@ -42,14 +42,16 @@ DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini",
             "local_gpu_engines": None,                              # None: YEONE_OCR_GPU_ENGINES 를 따름(기본 켬)
             "local_engine_parallel": 0,
             "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": False, "gemini_subscription_model": "", "local_resume": "unfinished",
-            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 2,
+            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 2, "local_ai_level": "economy", "local_ai_limit": "provisional",
             "simple_view": True}                                    # 간단히 보기(원본 → 인식 → 결과만) — 명령 띠의 '자세히'로 끈다
 OCR_STRATEGY_LABELS = {"local-first": "로컬 먼저 · 설정에 따라 AI 판독·검증",
                        "local-fast": "빠른 로컬 OCR · AI 사용 안 함",
                        "local-fast-review": "빠른 로컬 OCR · AI 선별 검증 병행",
                        "ai-full": "AI 전체 쪽 판독 (기존 방식)"}
-AI_PLAN_LABELS = {"auto": "자동 (Antigravity → ChatGPT → Claude)", "gemini": "Antigravity (Google 계정)",
+AI_PLAN_LABELS = {"auto": "자동 (Claude → Antigravity → ChatGPT)", "gemini": "Antigravity (Google 계정)",
                   "chatgpt": "ChatGPT (Codex CLI)", "claude": "Claude (Claude Code)"}
+AI_LEVEL_LABELS = {"economy": "절약 · 쪽마다 한 번", "precise": "정밀 · 두 번 읽고 확대 확인"}
+AI_LIMIT_LABELS = {"provisional": "임시로 읽고, 풀리면 다시 읽기", "wait": "풀릴 때까지 기다리기", "other": "다른 구독으로 끝내기"}
 RESUME_LABELS = {'unfinished': '남은 쪽 OCR + 보류 검증', 'continue': '기록 없는 쪽만 OCR',
                  'all': '기존 기록 전체 점검 후 OCR'}
 RESUME_CHOICES = tuple(RESUME_LABELS.values())
@@ -2227,6 +2229,8 @@ class App(ResultNavigation, tk.Tk):
         self.v_local_ai_parallel = tk.StringVar(value=str(self.cfg.get("local_ai_parallel", 3)))
         self.v_local_ai_split = tk.BooleanVar(value=bool(self.cfg.get("local_ai_split", True)))
         self.v_local_ai_pages = tk.StringVar(value=str(self.cfg.get("local_ai_pages", 2)))
+        self.v_local_ai_level = tk.StringVar(value=AI_LEVEL_LABELS.get(self.cfg.get("local_ai_level"), AI_LEVEL_LABELS["economy"]))
+        self.v_local_ai_limit = tk.StringVar(value=AI_LIMIT_LABELS.get(self.cfg.get("local_ai_limit"), AI_LIMIT_LABELS["provisional"]))
         self.v_local_ai_max_calls = tk.StringVar(value=str(self.cfg.get("local_ai_max_calls", 20)))
         self._active_reader = self.v_reader.get()
         self.v_provider = tk.StringVar(value=PROVIDER_LABELS[self._active_reader])
@@ -2428,20 +2432,42 @@ class App(ResultNavigation, tk.Tk):
             cb = ttk.Checkbutton(f, text="구독 계정으로 쪽 판독·검증", variable=self.v_local_ai_subscription)
             cb.pack(side="left")
             Tip(cb, "이 PC에서 공식 프로그램에 자기 계정으로 로그인되어 있으면, 엔진 판독 뒤에 AI가 쪽 전체를 원래 해상도 띠로 잘라 "
-                    "한 번 더 읽습니다. 짧은 차이는 출력문에 자동 반영하고, 의심 구간 검증을 켜면 안전 검사를 통과한 확실한 제안도 자동 반영합니다. 원시 판독은 보존합니다. "
-                    "구독 사용량을 쓰며, API 전환을 켜 두면 구독을 쓸 수 없을 때 유료 API를 사용할 수 있습니다. "
+                    "읽고 그 글을 문서에 넣습니다. 절약은 쪽마다 한 번, 정밀이거나 Claude 구독이 없으면 두 번 읽고 다르게 읽은 글자만 확대해 다시 확인합니다(쪽당 요청 보통 3회). 두 판독이 맞지 않으면 짧은 차이만 출력문에 자동 반영합니다. 의심 구간 검증을 켜면 안전 검사를 통과한 확실한 제안도 자동 반영합니다. 원시 판독은 보존합니다. "
+                    "구독 사용량을 쓰며, 구독을 쓸 수 없어도 유료 API로 자동 전환하지 않습니다. "
                     "Claude: Claude Code(claude auth login) · ChatGPT: Codex CLI(codex login → Sign in with ChatGPT) · "
                     "Google: Antigravity. 이 프로그램은 인증 토큰을 읽지 않고 공식 프로그램만 실행합니다. "
                     "개발용 세로쓰기 6쪽(Claude)에서 오류율 1.53% → 0.76%. 시간 측정에는 쪽 판독 저장본 재사용이 포함되어 새 책의 처리시간을 보장하지 않습니다.", self)
             plan = ttk.Combobox(f, textvariable=self.v_local_ai_plan, values=list(AI_PLAN_LABELS.values()), state="readonly",
                                 width=chars(300))
             plan.pack(side="left", padx=(P(8), 0))
-            Tip(plan, "다음 실행에 우선할 구독입니다. 자동은 로그인된 것 중 Antigravity(Google) → ChatGPT → Claude 순으로 고릅니다. "
+            Tip(plan, "다음 실행에 우선할 구독입니다. 자동은 시험에서 가장 정확했던 Claude를 먼저 쓰고, 로그인되어 있지 않으면 Antigravity(Google) → ChatGPT 순으로 고릅니다. "
                       "사용량 한도에 닿으면 로그인된 다음 구독으로, 남은 구독이 없으면 미완료로 보존합니다"
                       ". 유료 API 자동 전환은 하지 않습니다. 상태 확인: 명령 프롬프트에서 yeone-ocr plans", self)
             return f
         R["local_ai_subscription"] = row(b, "구독 계정 판독", "로그인 시 쪽 AI 판독·자동 반영(기본 켬) · 끄면 엔진과 API 키만", local_ai_subscription)
 
+
+        def ai_level(parent):
+            box = ttk.Combobox(parent, textvariable=self.v_local_ai_level, values=list(AI_LEVEL_LABELS.values()), state="readonly",
+                               width=chars(220))
+            Tip(box, "절약: 가장 정확한 모델로 쪽마다 한 번만 읽고, AI가 확신하지 못한 글자와 로컬 엔진이 비슷한 글자·용량·부정사를 "
+                     "다르게 읽은 곳을 빨강으로 표시합니다. 표시가 없는 오류도 있을 수 있습니다. Claude 구독이 있으면 Claude만 쓰며 쪽을 나눠 보내지 않습니다. "
+                     "정밀: 두 모델이 따로 읽고 다른 글자를 확대해 다시 확인합니다(쪽당 요청 보통 3회). 남는 오류 수는 절약과 비슷하고, 확인할 빨강 표시가 줄어듭니다(사용량은 약 2배). "
+                     "시험에서 쪽당 오류는 깨끗한 47쪽 0.3자, 일부러 흐리게 한 9쪽 1.4자였습니다. "
+                     "Claude 구독이 없으면 절약을 골라도 두 번 읽습니다.", self)
+            return box
+        R["ai_level"] = row(b, "읽기 방식", "절약은 구독 사용량이 적음 · 정밀은 확인할 표시가 적음", ai_level)
+
+        def ai_limit(parent):
+            box = ttk.Combobox(parent, textvariable=self.v_local_ai_limit, values=list(AI_LIMIT_LABELS.values()), state="readonly",
+                               width=chars(220))
+            Tip(box, "임시로 읽고, 풀리면 다시 읽기: Google·ChatGPT 구독으로 먼저 읽어 문서를 만들어 두고, 두 구독이 다르게 읽은 곳을 표시합니다. "
+                     "Claude 한도가 6시간 안에 풀리면 기다렸다가 그 쪽만 Claude로 다시 읽어 문서를 새로 만듭니다. 더 걸리면(주간 한도) 다음에 실행할 때 이어서 읽습니다. "
+                     "풀릴 때까지 기다리기: 다른 구독을 쓰지 않습니다. "
+                     "다른 구독으로 끝내기: 기다리지 않습니다. 시험에서 다른 구독은 오류가 여러 배 많았습니다. "
+                     "사람이 고친 쪽은 다시 읽지 않습니다.", self)
+            return box
+        R["ai_limit"] = row(b, "Claude 한도가 차면", "기다리는 동안에는 컴퓨터를 켜 두세요", ai_limit)
 
         def plans_status(parent):
             f = boxed(parent)
@@ -2455,14 +2481,15 @@ class App(ResultNavigation, tk.Tk):
             return f
         def split(parent):
             cb = ttk.Checkbutton(parent, text="로그인된 구독 여러 개에 쪽 나눠 보내기", variable=self.v_local_ai_split)
-            Tip(cb, "Claude·ChatGPT·Gemini 중 로그인된 구독이 둘 이상이면, 자동 선택은 Antigravity(Google) → ChatGPT → Claude 순으로 비중을 높게 둡니다. "
-                    "세 계정에 모두 여유가 있으면 3:2:1로 배정하고, 바쁘거나 사용할 수 없는 계정은 건너뜁니다. "
+            Tip(cb, "Claude·ChatGPT·Gemini 중 로그인된 구독이 둘 이상이면 쪽을 나눠 보냅니다. 구독 계정이 자동이고 Claude에 로그인되어 있으면 Claude만 쓰고 나누지 않습니다. "
+                    "Claude 없이 나눌 때는 Antigravity(Google) → ChatGPT 순으로 비중을 높게 둡니다. "
+                    "바쁘거나 사용할 수 없는 계정은 건너뜁니다. "
                     "계정을 직접 고르면 그 계정을 우선합니다. 엔진이 다음 쪽을 읽는 동안 계정마다 맡은 쪽의 AI 쪽 판독·검증을 "
                     "함께 진행합니다. 한 쪽은 한 계정이 끝까지 검증하고, 한도를 계정마다 나눠 써서 빨라집니다. 쪽마다 검증한 모델이 다를 수 "
                     "있으며 ChatGPT·Gemini의 검증 정확도는 아직 재지 않았습니다(기본 설정은 Claude로 잼). 실제로 답한 계정·모델은 "
                     "검증 기록에 남습니다. [다음 구독으로 넘기기]는 첫 계정의 연결과, 같은 계정을 쓰던 다른 연결을 옮깁니다.", self)
             return cb
-        R["ai_split"] = row(b, "쪽 나눠 보내기", "로그인된 구독이 둘 이상일 때 계정마다 쪽을 맡아 함께 진행(기본 켬) · 빠르지만 쪽마다 모델이 다를 수 있음", split)
+        R["ai_split"] = row(b, "쪽 나눠 보내기", "로그인된 구독이 둘 이상일 때 계정마다 쪽을 맡아 함께 진행(기본 켬) · Claude로 읽을 때는 쓰지 않음", split)
 
         def ai_pages(parent):
             f = boxed(parent)
@@ -3872,9 +3899,9 @@ class App(ResultNavigation, tk.Tk):
                   tip="판독기·모델·자동 교정·문서 옵션(모든 책 공통)과 이 책의 설정을 설정 탭에서 고칩니다.").pack(side="right")
         top = tk.Frame(b, bg=C["PANEL"]); top.grid(row=1, column=0, sticky="ew", pady=(P(6), 0))
         self.l_run_summary = L(top, "", "CAP", "MUTED", wrap=True); self.l_run_summary.pack(fill="x")
-        Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Antigravity(Google) → ChatGPT → Claude 순으로 "
-                                "쓰고(API 요금 없음), 구독을 쓸 수 없으면(한도·로그인 풀림) 설정 「AI 판독기」 ② 의 API 키와 모델로 넘어갑니다"
-                                "(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
+        Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Claude → Antigravity(Google) → ChatGPT 순으로 "
+                                "씁니다(API 요금 없음). 구독을 쓸 수 없어도(한도·로그인 풀림) 유료 API로 자동 전환하지 않습니다. "
+                                "구독 판독을 끄면 설정 「AI 판독기」 ② 의 API 키와 모델을 씁니다(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
         from . import gui_document_actions
         from .gui_document_actions import start_ocr, choose_export, export_menu
         self.b_run = self._btn(b, RUN_TEXT, lambda: start_ocr(self), style="Seal.TButton", tip=RUN_TIP)
@@ -3931,6 +3958,14 @@ class App(ResultNavigation, tk.Tk):
                                  self.b_open_work, self.b_open_review, self.b_comparison)):
             btn.configure(padding=(P(6), P(5)))
             btn.grid(row=3 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0))
+        from .gui_quick_review import open_glyph_forms, open_quick_review
+        self.b_quick_review = self._btn(opens, "빠른 교정", lambda: open_quick_review(self),
+            tip="의심 글자만 원본 그림과 함께 차례로 보여 줍니다. Enter는 그대로, 숫자는 후보로 고침, 직접 써넣을 수도 있습니다.")
+        self.b_glyph_forms = self._btn(opens, "이 책의 자형", lambda: open_glyph_forms(self),
+            tip="淸/清처럼 책마다 다르게 인쇄되는 글자의 모양을 이 책에 맞게 한 번 정하면 HWPX와 문자 PDF 전체에 적용합니다.")
+        for k, btn in enumerate((self.b_quick_review, self.b_glyph_forms)):
+            btn.configure(padding=(P(6), P(5)))
+            btn.grid(row=6, column=k, sticky="ew", padx=(0, P(3)) if k == 0 else (P(3), 0), pady=(P(6), 0))
         self._build_result_selector(opens)
         self._file_actions = (head, top, self.b_run, section, actions, opens)
         self._export_choices = exports
@@ -4651,7 +4686,7 @@ class App(ResultNavigation, tk.Tk):
         self._ai_link_tip = Tip(self.l_ai_link, "", self)
         self.b_ai_switch = self._btn(link, "다음 구독으로 넘기기", lambda: App.switch_subscription(self), lock=False,
                                      tip="지금 쓰는 구독 계정을 멈추고(답을 기다리던 요청은 다시 보냄) 옆에서 고른 계정에 연결합니다. "
-                                         "고르지 않으면(자동) 정해진 순서(Antigravity(Google) → ChatGPT → Claude, 남은 구독이 없으면 API 키)로 다음 계정에 연결합니다. "
+                                         "고르지 않으면(자동) 정해진 순서(Antigravity(Google) → ChatGPT → Claude)로 다음 계정에 연결합니다. "
                                          "넘긴 계정은 이번 실행에서 다시 쓰지 않습니다(직접 고르면 다시 씀).")
         self.b_ai_switch.pack(side="right")
         self.v_ai_next = tk.StringVar(value=AI_NEXT_AUTO)
@@ -6538,6 +6573,14 @@ class App(ResultNavigation, tk.Tk):
             parallel = 3
         if 1 <= parallel <= 4 and parallel != 3:
             options += ["--local-ai-parallel", str(parallel)]
+        variable = vars(self).get("v_local_ai_level")
+        level = _label_key(AI_LEVEL_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_level")
+        if level == "precise":
+            options += ["--local-ai-level", "precise"]
+        variable = vars(self).get("v_local_ai_limit")
+        limit = _label_key(AI_LIMIT_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_limit")
+        if limit in ("wait", "other"):
+            options += ["--local-ai-limit", limit]
         variable = vars(self).get("v_local_ai_split")
         if not (bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_split", True))):
             options.append("--no-local-ai-split")
@@ -6961,7 +7004,7 @@ class App(ResultNavigation, tk.Tk):
             pass
         self.log.see("end-2c"); self.log.configure(state="disabled")    # 끝의 빈 줄 대신 마지막 글줄이 보이게
         lines = s.strip().splitlines()
-        if lines:
+        if lines and lines[-1] != vars(self).get("_startup_line"):      # 시작 기록은 알릴 일이 아니다
             App._notice(self, lines[-1])                                # 설정 탭이 보이면 바닥 알림 줄에도
 
     def _set_running(self, on: bool, command: str = "", *, source_review=False):
@@ -7692,6 +7735,10 @@ class App(ResultNavigation, tk.Tk):
                 self.cfg["local_ai_plan"] = _label_key(AI_PLAN_LABELS, self.v_local_ai_plan.get()) or "auto"
             if vars(self).get("v_local_ai_api_fallback") is not None:
                 self.cfg["local_ai_api_fallback"] = False
+            if vars(self).get("v_local_ai_level") is not None:
+                self.cfg["local_ai_level"] = _label_key(AI_LEVEL_LABELS, self.v_local_ai_level.get()) or "economy"
+            if vars(self).get("v_local_ai_limit") is not None:
+                self.cfg["local_ai_limit"] = _label_key(AI_LIMIT_LABELS, self.v_local_ai_limit.get()) or "provisional"
             if vars(self).get("v_local_ai_split") is not None:
                 self.cfg["local_ai_split"] = bool(self.v_local_ai_split.get())
             if vars(self).get("v_local_ai_parallel") is not None:
@@ -7824,7 +7871,7 @@ class App(ResultNavigation, tk.Tk):
             notice = "로컬 엔진으로 먼저 인식합니다(로컬 단계는 API 호출 없음).\n"
             if subscription:
                 notice += ("구독 계정 판독이 켜져 있습니다. 사용 가능한 로그인과 실행 환경에 따라 쪽 전체를 AI로 읽고 짧은 차이를 출력문에 자동 반영합니다.\n"
-                           "원시 엔진 판독은 보존합니다. 구독을 쓸 수 없으면 API 전환 설정에 따라 유료 API를 사용할 수 있습니다.\n")
+                           "원시 엔진 판독은 보존합니다. 구독을 쓸 수 없어도 유료 API로 자동 전환하지 않습니다.\n")
             if review:
                 notice += ("불일치·낮은 신뢰도·누락 의심 구간을 AI로 검증합니다.\n"
                            + ("구독 자동 설정에서는 안전 검사를 통과한 확실한 제안도 자동 반영합니다.\n" if subscription
@@ -8419,6 +8466,7 @@ class App(ResultNavigation, tk.Tk):
         frozen = bool(getattr(sys, "frozen", False))
         here = Path(sys.executable).resolve() if frozen else Path(__file__).resolve().parent.parent
         hint = "Windows 실행 파일 · 패키지 포함" if frozen else "이 위치의 YeonE_OCR.pyw 를 실행하는지 확인하십시오"
+        self._startup_line = f"({hint})"
         self.q.put(("log", f"{APP_NAME} v{__version__} · 프로그램 위치: {here} · Python {sys.version.split()[0]}\n({hint})\n"))
         def t():
             self.q.put(("pkg", missing_packages()))

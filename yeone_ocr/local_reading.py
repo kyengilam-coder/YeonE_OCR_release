@@ -40,7 +40,9 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
         recovered=_cached_catalog_output(record,page,Path(reference)) if include_automatic else None
         if recovered is not None:
             output.append(recovered);continue
-        if page.get('corrected_text') is None:
+        # Proposals the run applied itself are already in the record, under the AI page reading that was
+        # merged after them. Only a person's edits are newer than the record.
+        if page.get('corrected_text') is None or _record_is_newer(record,page):
             if include_automatic:
                 record=cached_priority(narrow_saved_grades(record,page),page,Path(reference),ai_inventory)
                 record=annotate_cosmetic_commas(record,page)
@@ -48,10 +50,41 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
         baseline=next((r for r in page['runs'] if r['id']==page['baseline_run_id']),None)
         if baseline is None or project.source_sha256!=record['local_first'].get('source_sha256'):
             raise ComparisonError('교정 프로젝트와 판독 기록의 원본·기준 판독을 확인하세요.')
-        reading=reading_from_run(baseline['raw'],number,'horizontal' if record.get('mode')=='horizontal_zh' else 'vertical',text=page['corrected_text'])
-        current=copy.deepcopy(record);current['merged']['regions']=reading.model_dump()['regions']
+        reading=reading_from_run(baseline['raw'],number,'horizontal' if record.get('mode')=='horizontal_zh' else 'vertical',text=page['corrected_text'],
+                                 spread=any(e.get('reason')=='ai-page' for e in page.get('edits') or ()))
+        current=copy.deepcopy(record);_move_grades(current,page['corrected_text']);current['merged']['regions']=reading.model_dump()['regions']
         output.append(annotate_cosmetic_commas(current,page) if include_automatic else current)
     return output
+
+
+def _move_grades(record,text):
+    """Marks of the recorded text, moved to the text a person corrected; a mark on changed text is dropped."""
+    from .schema import PageReading,paragraph_text
+    grades=record.get('local_grades')
+    if not grades:return
+    try:
+        old=[(r.id,paragraph_text(p)) for r in PageReading.model_validate(record['merged']).regions for p in r.paragraphs[:1]]
+    except ValueError:
+        record['local_grades']=[];return
+    starts={};offset=0
+    for identifier,line in old:
+        starts[identifier]=offset;offset+=len(line)+1
+    blocks=difflib.SequenceMatcher(None,'\n'.join(line for _,line in old),text,autojunk=False).get_matching_blocks()
+    lines=_lines(text);moved=[]
+    for grade in grades:
+        if grade.get('region_id') not in starts:continue
+        a=starts[grade['region_id']]+grade['start'];b=starts[grade['region_id']]+grade['end']
+        block=next((m for m in blocks if m.a<=a and b<=m.a+m.size),None)
+        if block is None:continue
+        a+=block.b-block.a;b+=block.b-block.a
+        for index,(start,end,_value) in enumerate(lines,1):
+            if start<=a and b<=end:moved.append({**grade,'region_id':f'local-line-{index}','start':a-start,'end':b-start})
+    record['local_grades']=moved
+
+
+def _record_is_newer(record,page):
+    from .local_first import _human_edited
+    return bool((record['local_first'].get('ai_page') or {}).get('used')) and not _human_edited(page)
 
 
 def _cached_catalog_output(record,page,reference):
@@ -159,7 +192,63 @@ def _source_boxes(raw, lines, width, height):
     return result, complete
 
 
-def reading_from_run(raw, number, direction, text=None) -> PageReading:
+def _spread_lines(reading, raw, direction):
+    """Lines the engine did not have (it missed them, or could not read the page) take its nearest box; several
+    then lie on one place. Give them the free space between the lines whose place is known, or, where
+    hardly any is known, the whole page, so the printed ink decides (as for an engine without boxes)."""
+    regions = [r for r in reading.regions if any(c.text.strip() for p in r.paragraphs for c in p.columns)]
+    if len({tuple(r.bbox) for r in regions}) == len(regions):
+        return
+    ours, theirs = [], []
+    for index, region in enumerate(regions):
+        ours += [(c, index) for p in region.paragraphs for col in p.columns for c in col.text if not c.isspace()]
+    for index, (_start, _end, value) in enumerate(_lines(raw["text"])):
+        theirs += [(c, index) for c in value if not c.isspace()]
+    shared = {}
+    for a, b, size in difflib.SequenceMatcher(None, [c for c, _ in ours], [c for c, _ in theirs],
+                                              autojunk=False).get_matching_blocks():
+        if size >= 2:
+            for k in range(size):
+                shared.setdefault(ours[a + k][1], []).append(theirs[b + k][1])
+    sizes = [sum(1 for _c, i in ours if i == index) for index in range(len(regions))]
+    known = {i for i, hits in shared.items() if len(hits) >= max(2, sizes[i] * 0.3)}
+    if len(known) * 2 < len(regions):
+        for region in regions:
+            region.bbox = [0, 0, 1000, 1000]
+        return
+    near, far = (1, 3) if direction == "vertical" else (0, 2)     # bbox: [y0, x0, y1, x1]
+    sign = -1 if direction == "vertical" else 1                     # columns run right to left
+
+    def edges(box):                                                 # along the reading order, always growing
+        return (box[near], box[far]) if sign > 0 else (-box[far], -box[near])
+    depth = sorted(edges(regions[i].bbox)[1] - edges(regions[i].bbox)[0] for i in known)[len(known) // 2]
+    index = 0
+    while index < len(regions):
+        if index in known:
+            index += 1
+            continue
+        end = index
+        while end < len(regions) and end not in known:
+            end += 1
+        before = edges(regions[index - 1].bbox)[1] if index else None
+        after = edges(regions[end].bbox)[0] if end < len(regions) else None
+        count = end - index
+        if before is None:
+            before = max(after - count * depth * 1.5, 0 if sign > 0 else -1000)
+        if after is None:
+            after = min(before + count * depth * 1.5, 1000 if sign > 0 else 0)
+        if after - before >= count:                                 # not across a column break
+            pattern = regions[index - 1 if index else end].bbox
+            for k in range(count):
+                low, high = before + (after - before) * k / count, before + (after - before) * (k + 1) / count
+                box = list(pattern)
+                box[near], box[far] = (round(low), round(high)) if sign > 0 else (round(-high), round(-low))
+                box[far] = max(box[far], box[near] + 1)
+                regions[index + k].bbox = box
+        index = end
+
+
+def reading_from_run(raw, number, direction, text=None, spread=False) -> PageReading:
     """Preserve current text while assigning source line boxes in source order.
 
     ``raw`` is a verified local RecognitionResult dictionary, whose boxes use
@@ -231,6 +320,8 @@ def reading_from_run(raw, number, direction, text=None) -> PageReading:
         if reasons:
             reading.uncertain.append(Uncertain(region_id=region_id, col_from_right=1,
                 context=" · ".join(reasons)))
+    if spread and source != current:
+        _spread_lines(reading, raw, direction)
     return reading
 
 

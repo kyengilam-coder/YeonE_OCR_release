@@ -572,6 +572,19 @@ class TemplateLook:
             pass
 
 
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _writable(blocks):
+    """Characters no XML file can hold become blanks of the same length, so one of them never stops the whole book."""
+    out = []
+    for b in blocks:
+        if _NOT_XML.search(b.text or "") or any(_NOT_XML.search(c or "") for row in b.rows or () for c in row):
+            b = replace(b, text=_NOT_XML.sub(" ", b.text or ""), rows=[[_NOT_XML.sub(" ", c or "") for c in row] for row in b.rows or ()])
+        out.append(b)
+    return out
+
+
 def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, large_min_mm: float = 120,
                highlight: bool = True, memos: bool = True, simple: bool = False,
                source_pdf=None, source_records=None, bookmark_policy='legacy', review_letters=False, page_trace=None,
@@ -581,6 +594,7 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     다시 열어 센 그림(images_in_file)·python-hwpx 검사(validate_issues·validate_messages), 그리고 look 의 통계(양식: styles·missing·template_dropped …)."""
     from hwpx import HwpxDocument
     from .hwpx_memo import MemoWriter
+    blocks = _writable(blocks)
     from .contents_layout import shape_contents_blocks, paragraph_format, add_contents_run
     if simple:
         look.grade_style = SIMPLE_GRADE_STYLE                          # 밑줄·굵게 없이 형광 바탕 + 글자색
@@ -800,6 +814,7 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
                 p.element.set('paraPrIDRef',str(ref))
                 p.section.mark_dirty()
 
+    native = None
     for b in shape_contents_blocks(blocks):
         if b.type == "image":
             data = Path(b.path).read_bytes(); fmt = Path(b.path).suffix.lstrip(".").lower() or "png"
@@ -824,6 +839,25 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
                 if page_trace is not None:
                     source_nodes[p.element] = (b.page, "image", "표지", False, False)
             stats["images"] += 1
+        elif b.type == "table" and b.layout.get("table"):
+            if native is None:
+                from .table_hwpx import Tables
+                native = Tables(doc, look, (document_format or {}).get("body", 11.5), body_w, body_h)
+            body = doc.sections[-1].element
+            before = len(body)
+            try:
+                table = native.add(b)
+            except Exception:                            # a plain table with every cell's text
+                for node in list(body)[before:]:
+                    body.remove(node)
+                table = doc.add_table(len(b.rows), len(b.rows[0]))
+                for i, row in enumerate(b.rows):
+                    for j, cell in enumerate(row):
+                        table.cell(i, j).text = cell
+            label = " ".join(" ".join(b.rows[0]).split())
+            if len(b.rows) == 1 and len(label) <= 40 and bookmark_policy == "headings":      # a boxed title
+                bookmark(table.paragraph, label, look.base["char"] if isinstance(getattr(look, "base", None), dict) else 0)
+            stats["tables"] += 1
         elif b.type == "table":
             t = doc.add_table(len(b.rows), len(b.rows[0]))
             for i, row in enumerate(b.rows):
@@ -851,15 +885,18 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
                 stats["uncertain_items"] += len(b.items)
     look.finish(doc)
     evidence = None
+    # Pages measured on the picture are typeset later (publication_structure): leave their lines plain.
+    measured_pages = {r.get('pdf_page') for r in source_records or () if r.get('_page_structure')}
+    measured_rows = {p for p, tag in source_nodes.items() if tag and tag[0] in measured_pages} if measured_pages else set()
     if source_pdf:
         from .source_lists import pdf_lists, apply_source_lists
-        evidence = pdf_lists(source_pdf, source_records)
-        stats.update(apply_source_lists(doc, evidence, excluded=set(index_rows) | contents_rows))
+        evidence = pdf_lists(source_pdf, [r for r in source_records or () if r.get("pdf_page") not in measured_pages])
+        stats.update(apply_source_lists(doc, evidence, excluded=set(index_rows) | contents_rows | measured_rows))
     if index_rows:
         from .index_layout import apply_index_columns
         stats['source_index_pages'] = apply_index_columns(doc, index_rows)
     from .toc_tabs import align_toc_tabs
-    stats.update(align_toc_tabs(doc, source_evidence=evidence, index_rows=index_rows, excluded=contents_rows))
+    stats.update(align_toc_tabs(doc, source_evidence=evidence, index_rows=index_rows, excluded=contents_rows | measured_rows))
     stats['source_contents_rows'] = len(contents_rows)
     if page_trace is not None:
         # IDs in Document are ordinals of top-level paragraphs, never table

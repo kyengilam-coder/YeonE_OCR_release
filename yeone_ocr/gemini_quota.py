@@ -31,7 +31,7 @@ def model_quotas(slug, title, quotas):
     # five-hour limit. Only use windows explicitly reported for each pool.
     # Unknown families have no inferred balance.
     family = ('Gemini 4 Argon' if slug.startswith('gemini-4-argon-') or slug == 'gemini-pro-orchestrator-g1-pro'
-              else 'Gemini Models' if slug.startswith(('gemini-4-hydrogen-', 'gemini-3.8-flash-')) else None)
+              else 'Gemini Models' if slug.startswith(('gemini-4-hydrogen-', 'gemini-4-carbon-', 'gemini-4-neon-', 'gemini-3.8-flash-')) else None)
     return [q for q in quotas if q['group'] == family] if family else []
 
 
@@ -81,9 +81,17 @@ def reset_delay(row, now=None):
     return max((max(60, (reset - now).total_seconds()) for reset in limits), default=0)
 
 
+def page_model(models):
+    """The model to read whole pages with (more thinking used more of the limit and read no better); None: agy's choice."""
+    carbon = [row['id'] for row in models if row['id'].startswith('gemini-4-carbon-') and not row['blocked']]
+    return next((name for name in carbon if name.endswith('-low')), carbon[0] if carbon else None)
+
+
 def fallback_rank(row):
     slug = row['id']
-    family = (0 if slug.startswith('gemini-4-argon-') else 1 if slug.startswith('gemini-4-hydrogen-')
-              else 2 if 'flash' in slug else 3)
+    # Read on the same 20 book pages: Carbon had the fewest mistakes, Hydrogen left out whole passages.
+    family = (0 if slug.startswith('gemini-4-carbon-') else 1 if slug.startswith('gemini-4-argon-')
+              else 2 if slug.startswith('gemini-4-neon-') else 3 if slug.startswith('gemini-4-hydrogen-')
+              else 4 if 'flash' in slug else 5)
     effort = next((i for i, suffix in enumerate(('-high', '-xhigh', '-medium', '-low')) if slug.endswith(suffix)), 4)
     return family, effort, slug

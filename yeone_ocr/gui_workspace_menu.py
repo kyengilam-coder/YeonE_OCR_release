@@ -133,6 +133,10 @@ def make_menu(app):
         _item(review, "원본과 HWPX 나란히 대조·편집…", app.open_result_editor, can_run)
         _button(review, "검수 화면 열기", app.b_open_review, source)
         review.add_separator()
+        from .gui_quick_review import open_glyph_forms, open_quick_review
+        _item(review, "빠른 교정 — 의심 글자만 차례로…", lambda: open_quick_review(app), can_run)
+        _item(review, "이 책의 자형 고르기…", lambda: open_glyph_forms(app), can_run)
+        review.add_separator()
     _item(review, "OCR 모델 비교·교정…", app.open_local_comparison, ready)
     _item(review, "엔진 혼동 장부…", app.open_confusion_ledger, not updating)
 

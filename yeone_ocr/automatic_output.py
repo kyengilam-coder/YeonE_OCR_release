@@ -26,12 +26,11 @@ def applicable(args):
             and (getattr(args, "preset", None) or "basic") == "basic"
             and not any(getattr(args, key, None) for key in
                         ("template", "structure", "mixed_line_recheck", "no_document_editing", "hwpx_original_text"))
-            and getattr(args, "hwpx_source_typography", True)
-            and getattr(args, "mode", None) != "vertical")
+            and getattr(args, "hwpx_source_typography", True))
 
 
 def validate_request(args):
-    if not getattr(args, "hwpx_auto_layout", False) or not applicable(args):
+    if not getattr(args, "hwpx_auto_layout", False) or not applicable(args) or getattr(args, "mode", None) == "vertical":
         return "AI 설계는 편집용 기본 HWPX와 원본 글자 모양, 자동 정리를 함께 선택하세요."
     if not getattr(args, "hwpx_layout_ai", None) or not (getattr(args, "hwpx_layout_pages", "") or "").strip():
         return "AI 설계에 사용할 연결과 대표 쪽을 모두 지정하세요."

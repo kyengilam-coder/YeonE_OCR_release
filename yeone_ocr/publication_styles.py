@@ -8,21 +8,25 @@ from .document_format import DEFAULTS, SCRIPTS
 from .pdf_reflow import _add, _text_width, _bold_ref
 from .pdf_sheets import _tab, GAP
 
+# Roles measured on the page picture (page_structure), beside those read from the text.
+LEFT_HEADS = {"왼 제목", "소제목"}
+WIDE = {"차례 한 단", "차례 부류", "차례 하위", "색인 한 단", "서목 한 단"}
 CHAPTERS = {"부록 제목", "장제목", "권제목", "차례 제목", "서목 제목", "색인 제목", "명단 제목", "판권 제목"}
 STARTS = CHAPTERS | {"총서", "책 제목"}
-LEADERS = {"차례 한 단", "차례 항목", "차례 상위", "색인 항목"}
-SUBHEADS = {"부록 소제목", "약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "주석 표제"}
+LEADERS = WIDE | {"차례 상위", "차례 항목", "색인 항목", "서목 항목"}
+SUBHEADS = {"부록 소제목", "약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "차례 부류", "주석 표제", "차례 표제", "차례 분류", "색인 분류"} | LEFT_HEADS
 STRONG = CHAPTERS | SUBHEADS | {"책 제목"}
-CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "색인 표제"}
-COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "명단", "판권"}
+CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "차례 표제"}
+CENTER |= {"표 제목"}
+COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "차례 표제", "차례 분류", "색인 분류", "명단", "판권"}
 
 
 _GROUPS = {
     **dict.fromkeys(CHAPTERS, "chapter"),
     "책 제목": "title", "분류": "section", "부록 소제목": "section",
-    "약재명": "item", "항목": "item", "주석": "note", "소문": "note",
-    "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "인용": "quote",
-    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 한 단", "색인 한 단"), "toc"),
+    "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "주석": "note", "소문": "note",
+    "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "표 제목": "caption", "인용": "quote",
+    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 한 단", "색인 한 단", "서목 한 단"), "toc"),
 }
 _BODY = {"본문", "계속", "해설"}
 PAPER_MM = {"A4": (210, 297), "B5": (176, 250), "A5": (148, 210)}
@@ -130,7 +134,13 @@ class Appearance:
             "약재명": (item+100, 150, 900, 460),
             "중앙 개요": (b, 158, 0, 460),
             "약성 개요": (max(b-100,small), 155, 0, 390),
+            "왼 제목": (item+100, 150, 800, 200),
+            "소제목": (b+50, 150, 600, 120),
+            "출전": (small, 150, 0, 160),
+            "작은 본문": (max(small, b-150), self.leading, 0, 180),
+            "큰 본문": (b+150, self.leading, 0, 240),
             "소문": (small, 155, 0, 200),
+            "표 제목": (max(small, b-100), 145, 260, 120),
             "주석": (max(850,small-50), 145, 180, 100),
             "주석 표제": (small, 145, 400, 200),
             "인용": (max(b-60,small), 158, 180, 290),
@@ -240,17 +250,17 @@ class Styles(Appearance):
         prop.set("snapToGrid","0")
         intro = role in STRONG or role == "총서"
         for br in prop.iter(HH+"breakSetting"):
-            br.attrib.update({"keepWithNext": str(int(intro)),
+            br.attrib.update({"keepWithNext": str(int(intro or role == "표 제목")),
                               "keepLines": str(int(intro or role in COMPACT or role in ("서명","날짜"))),
                               "widowOrphan": str(int(not intro and role not in COMPACT)),
                               "pageBreakBefore": "0", "breakNonLatinWord": "BREAK_WORD", "breakLatinWord": "BREAK_WORD"})
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
-        indent = (round(self.indent*b) if role in ("본문","해설") else
+        indent = (round(self.indent*b) if role in ("본문","해설","작은 본문","큰 본문") else
                   -2*height if role=="참고문헌" else
-                  -height if role in ("주석","차례 항목","서목 항목","색인 항목") else 0)
-        self._paragraph(prop,spacing,intent=indent,left=inset,right=inset,prev=before,next=after)
+                  -height if role in ("주석","차례 항목","서목 항목","색인 항목") or role in WIDE else 0)
+        self._paragraph(prop,spacing,intent=indent,left=height*2 if role=="차례 하위" else inset,right=inset,prev=before,next=after)
         if role in LEADERS:
-            _tab(doc, prop, self.width if role=="차례 한 단" else (self.width-GAP)//2)
+            _tab(doc, prop, self.width if role in WIDE else (self.width-GAP)//2)
         doc.properties[prop.get("id")] = prop
         chars = doc.header.find(".//"+HH+"charProperties")
         char = _add(chars, next(c for c in chars if c.get("id")==base.get("charPrIDRef")))

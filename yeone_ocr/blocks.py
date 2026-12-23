@@ -420,7 +420,11 @@ def assemble_blocks(records: list[dict], join_pages: bool = True, whole_offset: 
                 if rows:
                     w = max(len(r) for r in rows)
                     rows = [r + [""] * (w - len(r)) for r in rows]
-                    blocks.append(Block(type="table", rows=rows, page=n))
+                    table = (rec.get("_page_tables") or {}).get(reg.id)
+                    marks = {}
+                    for i, j, start, end, grade in table["marks"] if table else ():
+                        marks.setdefault((i, j), []).append((start, end, grade))
+                    blocks.append(Block(type="table", rows=rows, page=n, cell_spans=marks, layout={"table": table} if table else {}))
             elif reg.kind == "기타":
                 for p in reg.paragraphs:
                     t = paragraph_text(p).strip()

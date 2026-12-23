@@ -209,6 +209,7 @@ def test_previous_ai_design_survives_failed_replacement(tmp_path, failure):
 
 @pytest.mark.parametrize("previous,current", [
     ("1.2.82", "1.2.83"), ("1.2.82", "1.2.84"), ("1.2.83", "1.2.84"),
+    ("1.2.82", "1.2.85"), ("1.2.83", "1.2.85"), ("1.2.84", "1.2.85"),
 ])
 def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path, previous, current):
     from test_publication import Mock

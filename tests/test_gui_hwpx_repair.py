@@ -93,7 +93,7 @@ def test_buttons_and_quality_report(app, monkeypatch, tmp_path):
     app.running = False
     app.mode_key = lambda: "vertical"
     layout.sync_controls(app)
-    assert [b.cget("state") for b in controls] == ["disabled", "disabled", "normal"]
+    assert [b.cget("state") for b in controls] == ["normal", "disabled", "normal"]      # vertical books are edited too; only the AI design is for level print
     monkeypatch.setattr(gui.ResultNavigation, "_result_file", lambda *_: tmp_path / "결과.hwpx")
     app.b_edit_quality.invoke()
     app.messages.showinfo.assert_called_once()

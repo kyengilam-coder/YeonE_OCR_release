@@ -228,6 +228,20 @@ class ContextNormalization(unittest.TestCase):
         self.assertEqual(len({i["id"] for b in batches for i in b}), 65)
         self.assertTrue(report["complete"])
 
+    def test_a_book_printed_in_traditional_keeps_its_characters(self):
+        body = "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏" * 6     # 146 characters, 7 of them convertible
+        text = body + "山峰 直冲 三个 厚朴 郁李 皇后 咸寒"
+        blocks, report = normalize_blocks([Block(type="para", text=text), Block(type="para", text="医書")])
+        self.assertEqual(blocks[0].text, text)
+        self.assertEqual(blocks[1].text, "醫書")                       # exists in Simplified only: still converted
+        self.assertTrue(report["options"]["printed_traditional"])
+        # A Simplified book is converted as before, and a few characters say nothing about a document.
+        simplified = "医药学论选国编书说话语门问题东西车马龙风云时间头长"
+        blocks, report = normalize_blocks([Block(type="para", text=simplified + "山峰")])
+        self.assertNotIn("printed_traditional", report["options"])
+        self.assertIn("學論選國編書說話語", blocks[0].text)
+        self.assertNotIn("printed_traditional", normalize_blocks([Block(type="para", text="皇后")])[1]["options"])
+
     def test_missing_opencc_is_explicit(self):
         with patch("yeone_ocr.collate.zh._cc", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "OpenCC"):
@@ -391,3 +405,13 @@ class KoreanStandardForms(unittest.TestCase):
         self.assertTrue(cli.normalization_options(args).korean_forms)
         args = cli.build_parser().parse_args(["build", "x.pdf", "--no-normalize"])
         self.assertFalse(cli.normalization_options(args).enabled)
+
+
+def test_simplified_only_letters_become_standard_in_a_simplified_book_without_a_reader():
+    from yeone_ocr.blocks import Block
+    from yeone_ocr.normalization import normalize_blocks
+    book = [Block(type="para", text="药气过阴阳脏饮热凉补泻经脉黄连发汗")] * 5
+    out, _ = normalize_blocks([*book, Block(type="para", text="酸胜甘, 百种, 昆虫, 漏芦")], resolver=None)
+    assert out[-1].text == "酸勝甘, 百種, 昆蟲, 漏蘆"
+    out, _ = normalize_blocks([Block(type="para", text="土旺則能胜溼")], resolver=None)
+    assert "胜" in out[0].text                            # no sign of a simplified book: left to the reader

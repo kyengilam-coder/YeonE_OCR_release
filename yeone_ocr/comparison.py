@@ -1343,6 +1343,12 @@ class ComparisonProject:
         with self._lock:
             return self._set_text(number, text, reason)
 
+    def set_page_reading(self, number, text):
+        """The checked AI reading becomes the page text a person goes on correcting. An automatic, reversible
+        edit: the engine readings stay as they are, and undoing it brings the engine's text back."""
+        with self._lock:
+            return text != self.text(number) and self._set_text(number, text, "ai-page", extra={"actor": "auto"})
+
     def undo_edit(self, number):
         with self._lock:
             page = self._page(number)

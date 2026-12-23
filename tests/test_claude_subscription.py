@@ -1,3 +1,4 @@
+import unittest
 """Claude subscription transport (`claude -p`) with a fake CLI: no network, no real sign-in."""
 import json
 import os
@@ -141,3 +142,20 @@ def test_comparison_review_uses_the_cli_for_the_subscription_marker():
     with pytest.raises(comparison_ai.AIReviewError) as caught:
         comparison_ai._request(Broken(), settings, "prompt", [])
     assert comparison_ai._fatal_request_error(caught.value)          # stop the run instead of retrying every span
+
+
+class LimitReset(unittest.TestCase):
+    def test_a_refused_plan_says_when_it_answers_again(self):
+        import time
+        from yeone_ocr import claude_subscription as cs
+        now = time.time()
+        event = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": now + 3600}}
+        def left(kind, *events):
+            error = cs.SubscriptionError("limit"); error.kind = kind; error.retry_after = 5
+            return cs.SubscriptionClient._dated(error, list(events)).retry_after
+        self.assertAlmostEqual(left("limit", event), 3660, delta=5)
+        self.assertEqual(left("account", event), 5)
+        self.assertEqual(left("limit"), 5)
+        for info in ({"status": "allowed", "resetsAt": now + 3600}, {"status": "rejected"},
+                     {"status": "rejected", "resetsAt": now - 10}, {"status": "rejected", "resetsAt": "?"}):
+            self.assertEqual(left("limit", {"type": "rate_limit_event", "rate_limit_info": info}), 5)

@@ -253,6 +253,8 @@ def collect(doc, result, rows):
             for tab in result[i].iter(HP+"tab"):
                 tab.set("type","2")
                 tab.set("leader","3")
+        if "_flow" in row:
+            vars(doc).setdefault("_flow",[]).append((result[i],row["_flow"],bool(row.get("_leader") or row.get("_list"))))
         block = row.get("_three_columns") or row.get("_columns")
         if block:
             for offset in block[:-1]:
@@ -263,6 +265,8 @@ def collect(doc, result, rows):
 
 def apply_columns(doc):
     """Restore the original column control at the next surviving paragraph."""
+    from .publication_structure import apply_flow
+    apply_flow(doc)
     blocks = getattr(doc, "_spreads", ())
     firsts = {a for a,b,_,_ in blocks}
     prior = None

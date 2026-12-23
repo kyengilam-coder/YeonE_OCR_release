@@ -5,6 +5,7 @@ import contextlib
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -345,6 +346,17 @@ class SettingsTabRealTk(unittest.TestCase):
         app.select_tab(0); self.assertEqual(app.v_notice.get(), gui.SETTINGS_NOTE)               # 탭을 옮기면 평소 글
         app._append("작업 탭의 기록\n"); self.assertEqual(app.v_notice.get(), gui.SETTINGS_NOTE)
         app.v_status.set("준비됨")
+
+    def test_7b_startup_log_line_is_not_news(self):
+        app = self.app; app.select_tab(3); self.settle()
+        with mock.patch.object(self.gui.threading, "Thread"):
+            app.check_packages()
+        deadline = time.monotonic() + 5
+        while not app.q.empty() and time.monotonic() < deadline:
+            app.update(); time.sleep(0.01)
+        self.settle()
+        self.assertIn(app._startup_line, app.log.get("1.0", "end"))
+        self.assertEqual(app.v_notice.get(), self.gui.SETTINGS_NOTE)
 
     def test_8_layout_greys_out_rows_it_does_not_use(self):
         app = self.app; gui = self.gui; R = app._set_rows

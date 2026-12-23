@@ -7,7 +7,7 @@ MSR은 실행하지 않고 정적 문자열/플래그만 추출한다. 모든 �
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 import hashlib
@@ -152,6 +152,9 @@ class NormalizationOptions:
     yu_policy: str = 'classical'  # post1900/vernacular preserve 于 for this book.
     editorial_simplified: bool = False  # document editing: choose OpenCC's contextual form for simplified-only characters
     mark_pending: bool = True  # output only: unresolved conversion targets are red in the document
+    glyph_rules: dict | None = None  # this book's printed forms, decided by the user: the last word
+    glyph_keep: frozenset = frozenset()  # characters this book prints both ways: left as read
+    printed_traditional: bool = False  # set per document by normalize_blocks: only simplified-only characters are converted
 
     @property
     def enabled(self) -> bool:
@@ -167,6 +170,39 @@ class NormalizationOptions:
             from .hanja_rules import validate_hanja_rules
             characters = [r for r in validate_hanja_rules(self.hanja_rules) if r['mode'] == 'review']
         return (characters if self.traditional else []) + (punctuation if self.punctuation else [])
+
+
+TRADITIONAL_MIN_HANJA = 20          # different ones; fewer say nothing about the document
+TRADITIONAL_MAX_CHANGED = 0.05    # measured on seven books: 0-1.8% in Traditional print, 27% in Simplified
+
+
+def printed_in_traditional(texts, converter) -> bool:
+    """The document is already in Traditional characters: hardly any of its Hanja has another Traditional form."""
+    hanja = changed = 0
+    kinds = set()
+    for text in texts:
+        converted = converter(text)
+        if len(converted) != len(text):
+            continue
+        for old, new in zip(text, converted):
+            if "\u3400" <= old <= "\u9fff":
+                hanja += 1
+                kinds.add(old)
+                changed += old != new
+    return len(kinds) >= TRADITIONAL_MIN_HANJA and changed <= hanja * TRADITIONAL_MAX_CHANGED
+
+
+def _used_in_traditional(char) -> bool:
+    """A character with its own use in Traditional print (峰 冲 郁 后 余 朴 咸), not a simplified-only one (医 发)."""
+    if char in "冲个疴葱况决":           # printed in Traditional books too, though outside both character sets
+        return True
+    for codec in ("euc_kr", "big5"):
+        try:
+            char.encode(codec)
+            return True
+        except UnicodeEncodeError:
+            pass
+    return False
 
 
 def _opencc_converter() -> Callable[[str], str]:
@@ -380,7 +416,7 @@ def _normal_plain(text: str, start: int, converter: Callable[[str], str], rules:
     from .collate.zh import ambiguous_map
     ambiguous = ambiguous_map() if options.traditional else {}
     result = TextResult(text, list(range(start, start + len(text))))
-    converted = converter(text) if options.traditional else text
+    converted = converter(text) if options.traditional or options.printed_traditional else text
     if options.hanja_rules is not None:
         from .hanja_rules import validate_hanja_rules
         active_hanja = validate_hanja_rules(options.hanja_rules)
@@ -392,6 +428,8 @@ def _normal_plain(text: str, start: int, converter: Callable[[str], str], rules:
                    and (active_hanja is None or any(r['mode']==mode for r in active_hanja))]
 
     def preserve(old, new, position):
+        if options.printed_traditional and _used_in_traditional(old):
+            return True
         if old=='于' and options.yu_policy in ('post1900','vernacular'):
             return True
         if old in "云雲":
@@ -510,6 +548,22 @@ def _normal_plain(text: str, start: int, converter: Callable[[str], str], rules:
     _semantic_proposals(result, text, start, converted, rules, ambiguous, custom_hanja=active_hanja is not None,
                         preserved_origins=preserved_origins)
     result.proposals.sort(key=lambda p: p["begin"])
+    if options.glyph_rules:
+        decided = {*options.glyph_rules, *options.glyph_rules.values()}
+        result.proposals = [p for p in result.proposals if p["source"] not in decided]
+        matches = [(i, i + 1, options.glyph_rules[c], {}) for i, c in enumerate(result.text) if c in options.glyph_rules]
+        if matches:
+            _replace_spans(result, matches, "book_glyph")
+    if options.glyph_keep:
+        from .korean_forms import KOREAN_FORMS
+        result.proposals = [p for p in result.proposals if p["source"] not in options.glyph_keep]
+        matches = []
+        for i, c in enumerate(result.text):
+            read = text[result.origins[i] - start]
+            if read != c and read in options.glyph_keep and KOREAN_FORMS.get(read, read) == KOREAN_FORMS.get(c, c):
+                matches.append((i, i + 1, read, {}))
+        if matches:
+            _replace_spans(result, matches, "book_glyph")
     return result
 
 
@@ -539,7 +593,12 @@ def _prepare_text(text: str, converter: Callable[[str], str], rules: list[dict] 
     return result
 
 
-def _resolve(results: list[TextResult], resolver: Callable | None, report: dict) -> None:
+# Neither character set of traditional print has these, and in simplified print they are always the same word:
+# kept only where a reader could still say otherwise.
+SIMPLIFIED_ONLY = {"胜": "勝", "种": "種", "虫": "蟲"}
+
+
+def _resolve(results: list[TextResult], resolver: Callable | None, report: dict, simplified: bool = False) -> None:
     """문맥 후보를 묶어(기본 32건, resolver.batch_size 가 있으면 그만큼) 보내고, 요청한 ID와 정확히 같은 후보 문자열만 반영한다.
     resolver.progress(끝난 수, 전체 수)가 있으면 시작과 묶음마다 알린다(수천 건이면 오래 걸리므로)."""
     entries, requests = [], []
@@ -583,7 +642,11 @@ def _resolve(results: list[TextResult], resolver: Callable | None, report: dict)
     for result, proposal, request_id in entries:
         begin, end = proposal["begin"], proposal["end"]
         choice = decisions.get(request_id)
-        if choice is None:
+        plain = SIMPLIFIED_ONLY.get(proposal["source"]) if simplified and resolver is None else None
+        if plain in proposal["candidates"]:
+            replacements.setdefault(id(result), []).append((begin, end, plain,
+                {"rule_ids": proposal["rule_ids"], "reason": "간체로 인쇄된 책: 간체에서만 쓰는 글자"}))
+        elif choice is None:
             stage = "yun_ambiguous" if proposal["stage"] == "yun_context" else "context_unresolved"
             result.review.append(_change(result.text, result.origins, begin, end, proposal["source"], stage,
                 candidates=proposal["candidates"], rule_ids=proposal["rule_ids"],
@@ -597,7 +660,7 @@ def _resolve(results: list[TextResult], resolver: Callable | None, report: dict)
             original_context=result.source_text[max(0, result.origins[begin] - 40):result.origins[end - 1] + 41]))
     for result in results:
         if id(result) in replacements:
-            _replace_spans(result, sorted(replacements[id(result)]), "model_context")
+            _replace_spans(result, sorted(replacements[id(result)]), "model_context" if resolver is not None else "standard_forms")
 
 
 def normalize_text(text: str, *, converter: Callable[[str], str] | None = None,
@@ -620,13 +683,20 @@ def normalize_blocks(blocks: list[Block], *, converter: Callable[[str], str] | N
     options = options or NormalizationOptions()
     converter = (converter or _opencc_converter()) if options.traditional else str
     output = deepcopy(blocks)
+    if options.traditional and options.hanja_rules is None and printed_in_traditional(
+            [b.text for b in blocks if b.type in ("para", "heading")]
+            + [cell for b in blocks if b.type == "table" for row in b.rows for cell in row], converter):
+        # Converting such a book "to Traditional" replaces characters that are printed there on purpose
+        # (郁李 → 鬱李, 厚朴 → 厚樸, 山峰 → 山峯). Keep the print; only stray simplified-only characters change.
+        options = replace(options, traditional=False, printed_traditional=True)
     data = rule_data()
     rules = options.rules()
     report = {"schema_version": 1, "rule_version": RULE_VERSION,
               "msr_source": data["source_name"], "msr_sha256": data["sha256"],
               "rule_count": len(rules), "changes": [], "review": [], "blocks": [], "decisions": [],
               "options": {"traditional": options.traditional, "yun": options.yun, "punctuation": options.punctuation, "yu_policy": options.yu_policy,
-                          "korean_forms": options.korean_forms, "editorial_simplified": options.editorial_simplified},
+                          "korean_forms": options.korean_forms, "editorial_simplified": options.editorial_simplified,
+                          **({"printed_traditional": True} if options.printed_traditional else {})},
               "punctuation_rules": [dict(r) for r in rules if _punctuation_rule(r)],
               "custom_punctuation": options.punctuation_rules is not None}
     report['custom_hanja'] = options.hanja_rules is not None
@@ -643,7 +713,12 @@ def normalize_blocks(blocks: list[Block], *, converter: Callable[[str], str] | N
                     prepared.append((block, (ri, ci), _prepare_text(cell, converter, rules, options), cell, dict(**where, row=ri, column=ci)))
     for _, _, result, _, location in prepared:
         result.location = location
-    _resolve([item[2] for item in prepared], resolver, report)
+    results = [item[2] for item in prepared]
+    converted = sum(change["end"] - change["start"] for result in results for change in result.changes
+                    if change["stage"].startswith("opencc_s2t"))
+    hanja = sum(len(re.findall(r"[\u3400-\u9fff]", result.source_text)) for result in results)
+    _resolve(results, resolver, report,
+             simplified=options.traditional and options.korean_forms and converted >= 30 and converted > 0.05 * hanja)
 
     def record(result: TextResult, original: str, location: dict):
         report["changes"].extend(dict(**location, **entry) for entry in result.changes)
@@ -663,7 +738,11 @@ def normalize_blocks(blocks: list[Block], *, converter: Callable[[str], str] | N
             record(result, old, where)
         else:
             block.rows[cell[0]][cell[1]] = result.text
-            if pending:block.cell_spans[cell]=pending
+            for start, end, kind in block.cell_spans.get(cell, ()):
+                indices = [i for i, source in enumerate(result.origins) if start <= source < end]
+                if indices:
+                    pending.append((min(indices), max(indices) + 1, kind))
+            if pending or cell in block.cell_spans:block.cell_spans[cell]=pending
             record(result, old, where)
     report["summary"] = {
         "changed_blocks": sum(b["before"] != b["after"] for b in report["blocks"]),

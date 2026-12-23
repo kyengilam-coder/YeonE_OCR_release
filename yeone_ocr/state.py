@@ -27,6 +27,7 @@ BOOK_KEYS.update(hwpx_document_format=dict, hwpx_auto_layout=bool, hwpx_body_pt=
                  local_profile=("default", "traditional", "simplified", "mixed"))
 BOOK_KEYS.update(dict.fromkeys((*BOOK_OCR[1:], *BOOK_DOCUMENT), ("default", "on", "off")))
 BOOK_KEYS.update(dict.fromkeys(HWPX_OUTPUT_RULES, bool))
+BOOK_KEYS["glyph_rules"] = str          # this book's printed forms (glyph_rules.py)
 BOOK_KEYS.update(dict.fromkeys(CONVERSION_RULES, tuple(CONVERSION_LABELS)))
 LAST_COST = "last_cost.json"                   # 결과 폴더의 마지막 실행 전 비용 어림(창의 장부 — 실행을 고른 뒤에만 쓴다). 결과물이 아니라 원본이 바뀌어 보관할 때도 그대로 둔다
 

@@ -290,9 +290,128 @@ def _resume_key(args, run_id, text, options):
               "review": bool(getattr(args, "local_ai_review", True)), "ai_page": getattr(args, "local_ai_page", "off") or "off",
               "accept": bool(getattr(args, "local_ai_accept", False)), "tile": getattr(args, "local_ai_detail_tile", 0) or 0,
               "batch": getattr(args, "local_ai_batch", 1) or 1, "columns": bool(getattr(args, "local_columns", True)),
-              "forms": bool(getattr(args, "local_korean_forms", True)), "offset": getattr(args, "print_offset", None),
+              "forms": _korean_forms(args), "offset": getattr(args, "print_offset", None),
               "enhance": getattr(args, "local_enhance", "none"), "options": options or None}
+    if fields["ai_page"] == "prefer" and getattr(args, "local_ai_double", False):
+        fields["double"] = True                  # a page read once, by an earlier version, is read again when it is run again
+        if _economy(args):
+            from .ai_economy import ECONOMY_VERSION
+            fields["level"] = ECONOMY_VERSION
     return _digest(fields)
+
+
+def _finished_keys(args, run_id, text, options):
+    """Keys that say a page is finished. Economy reading takes over a page read twice, or by an earlier version:
+    reading it once more would cost a request and could only replace a text at least as good."""
+    from copy import copy
+    keys = [_resume_key(args, run_id, text, options)]
+    if _economy(args):
+        for level, double in (("precise", True), ("precise", False)):
+            other = copy(args)
+            other.local_ai_level, other.local_ai_double = level, double
+            keys.append(_resume_key(other, run_id, text, options))
+    if getattr(args, "no_korean_forms", False) and getattr(args, "local_korean_forms", True):
+        other = copy(args)                       # up to 1.2.84 the key did not follow the window's switch
+        other.no_korean_forms = False
+        keys += _finished_keys(other, run_id, text, options)
+    return keys
+
+
+def _economy(args) -> bool:
+    """One reading a page by a model chosen for the page (ai_economy), instead of two readings and a check."""
+    return (getattr(args, "local_ai_level", None) == "economy" and bool(getattr(args, "local_ai_double", False))
+            and (getattr(args, "local_ai_page", "off") or "off") in ("auto", "prefer"))
+
+
+def _prefer_measured_plan(args, cli):
+    """Page reading was measured best with one plan: use that plan when it is signed in, and do not hand pages
+    to the others (they made ten times the mistakes on these books). A plan the user named stays the first choice."""
+    from . import subscriptions
+    from .claude_subscription import auth_mode
+    if (getattr(args, "local_ai_level", None) not in ("economy", "precise") or not getattr(args, "local_ai_double", False)
+            or (getattr(args, "local_ai_page", "off") or "off") not in ("auto", "prefer")
+            or getattr(args, "local_review_only", False)
+            or auth_mode(getattr(args, "local_ai_auth", None)) == "api"
+            or subscriptions.plan_choice(getattr(args, "local_ai_plan", None)) not in ("auto", "claude")
+            or not subscriptions.status("claude")["usable"]):
+        return
+    args.local_ai_plan = "claude"
+    if getattr(args, "local_ai_split", False):
+        args.local_ai_split = False
+        cli.log("  AI 쪽 판독: 시험한 책에서 가장 정확했던 Claude 구독으로 읽습니다(다른 구독에 쪽을 나눠 보내지 않음). "
+                "바꾸려면 구독 선택에서 다른 구독을 직접 고르세요.")
+
+
+LIMIT_CHOICES = ("provisional", "wait", "other")
+MAX_LIMIT_WAIT = 6 * 3600.0          # a five-hour limit is waited for in the same run; a weekly one is not
+MAX_LIMIT_ROUNDS = 12
+
+
+def _limit_policy(args) -> str:
+    """What to do with pages while the Claude plan is at its limit: read them provisionally with the other plans,
+    leave them until it opens, or (as before) let another plan finish them."""
+    value = getattr(args, "local_ai_limit", None) or "other"
+    from . import subscriptions
+    double = bool(getattr(args, "local_ai_double", False)) and (getattr(args, "local_ai_page", "off") or "off") in ("auto", "prefer")
+    named = subscriptions.plan_choice(getattr(args, "local_ai_plan", None))
+    return value if value in LIMIT_CHOICES and double and named == "claude" \
+        and not getattr(args, "local_review_only", False) and not getattr(args, "defer_recheck_hwpx", False) else "other"
+
+
+class _Provisional:
+    """The other signed-in plans, connected only when the first page needs them."""
+
+    def __init__(self, args, cli):
+        import threading
+        self.args, self.cli, self._lock, self._sessions = args, cli, threading.Lock(), None
+
+    def clients(self):
+        from . import subscriptions
+        with self._lock:
+            if self._sessions is None:
+                self._sessions = []
+                for plan in subscriptions.order("auto"):
+                    if plan == "claude" or not subscriptions.status(plan)["usable"]:
+                        continue
+                    chosen = getattr(self.args, "local_gemini_model", None) if plan == "gemini" else None
+                    if plan == "gemini" and not chosen:
+                        from .gemini_quota import inventory, page_model
+                        chosen = page_model(inventory()["models"])
+                    session = subscriptions.Session(plan, plan, alone=True, gemini_model=chosen, log=self.cli.log,
+                                                    should_stop=self.cli.CANCEL.is_set)
+                    self._sessions.append((subscriptions.NAMES[plan], session, chosen or subscriptions.model(plan, None)))
+        return [item for item in self._sessions if item[1].available]
+
+
+def _wait_for_limit(pages, cli, *, clock=time.time) -> bool:
+    """Wait until the Claude plan opens again; False when that is too far away, unknown, or the run is stopped."""
+    from . import subscriptions
+    left = subscriptions.rest_left("claude")
+    if left is None:                                      # already open again, or out for a reason waiting does not cure
+        if "claude" not in subscriptions.exhausted():
+            return not cli.CANCEL.is_set()
+        cli.log(f"Claude 구독을 쓸 수 없어 {pages}쪽이 남았습니다. 설정에서 로그인 상태를 확인한 뒤 다시 실행하면 그 쪽만 읽습니다.")
+        return False
+    end = clock() + left
+    at = time.strftime("%m월 %d일 %H:%M", time.localtime(end))
+    if left > MAX_LIMIT_WAIT:
+        cli.log(f"Claude 구독은 {at}쯤 다시 열립니다. 그 뒤 다시 실행하면 남은 {pages}쪽만 Claude로 읽습니다.")
+        return False
+    cli.log(f"⏳ 문서는 만들어 두었습니다. Claude 구독이 {at}쯤 다시 열리면 {pages}쪽을 자동으로 읽어 문서를 새로 만듭니다. "
+            "지금 문서를 고치거나 끝내려면 [중지]를 누르세요(남은 쪽은 다음 실행에서 이어 읽음).")
+    told = clock()
+    while (now := clock()) < end:
+        if cli.CANCEL.wait(min(5.0, max(0.01, end - now))):
+            return False
+        if clock() - told >= 1800:
+            told = clock()
+            cli.log(f"  Claude 구독을 기다리는 중 — {at}쯤 이어서 읽습니다.")
+    return not cli.CANCEL.is_set()
+
+
+def provisional_page(record) -> bool:
+    """Another plan read this page only until the Claude plan opens again."""
+    return bool((((record or {}).get("local_first") or {}).get("ai_page") or {}).get("provisional"))
 
 
 def _resume_done(old, args, key, review_enabled):
@@ -308,6 +427,10 @@ def _resume_done(old, args, key, review_enabled):
         status == "pending" and (first.get("review") or {}).get("reason") == REVIEW_OFF_REASON))
     if status not in RESUME_DONE and not review_off:
         return False                                    # pending, failed, cancelled, or stopped before the review
+    if provisional_page(old) and status != "needs-local-review":
+        return False                                    # read by another plan at the limit: the measured one reads it again
+    if (first.get("ai_page") or {}).get("single_reading"):
+        return False                                    # one of its two readings failed: try that one again
     mode = getattr(args, "local_ai_page", "off") or "off"
     return mode == "off" or ("ai_page" in first and not (first.get("ai_page") or {}).get("empty"))
 
@@ -328,6 +451,32 @@ def _response_usage(tokens):
     return result
 
 
+def _korean_forms(args) -> bool:
+    """The window has one switch (한국 표준 한자체, --no-korean-forms); switched off, the page record keeps the print too."""
+    return bool(getattr(args, "local_korean_forms", True)) and not getattr(args, "no_korean_forms", False)
+
+
+def _human_edited(page) -> bool:
+    """The page text holds a person's decision: an edit of theirs still in force, or one of the run's own
+    edits (actor "auto") they undid."""
+    active, undone = [], False
+    for edit in page.get("edits") or ():
+        if edit.get("kind") != "undo":
+            active.append(edit)
+            undone = False
+        elif active:
+            undone = active.pop().get("actor") == "auto"
+    return undone or any(edit.get("actor") != "auto" for edit in active) or (
+        page.get("corrected_text") is not None and not page.get("edits"))
+
+
+def _checked_page(project, number, page_ai) -> bool:
+    if not page_ai or not page_ai.get("verified") or page_ai.get("mode", "prefer") != "prefer":
+        return False
+    with project.peek(number) as page:
+        return not _human_edited(page)
+
+
 def _record(project, number, args, work, started, review, extras=None):
     from .local_reading import reading_from_run
     extras = extras or {}
@@ -340,11 +489,20 @@ def _record(project, number, args, work, started, review, extras=None):
     current = project.text(number)
     marks, ai_page_summary = [], None
     page_ai = extras.get("ai_page")
-    if page_ai and page_ai.get("text"):
+    checked = _checked_page(project, number, page_ai)
+    if checked:
+        # Two independent AI readings agree and their doubtful glyphs were compared with the print: this
+        # is the document text, also on a page the local engine could hardly read.
+        from .ai_check import compose
+        current, red, ai_page_summary = compose(raw["text"], page_ai)
+        ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached", "checks", "check_failure",
+                                                        "economy", "quality", "provisional")
+                                if k in page_ai})
+    elif page_ai and page_ai.get("text"):
         from .ai_page import merge
         text, red, blue, ai_page_summary = merge(current, page_ai["text"], page_ai.get("mode", "prefer"),
                                                  uncertain=page_ai.get("uncertain") or ())
-        ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached") if k in page_ai})
+        ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached", "single_reading") if k in page_ai})
         if ai_page_summary["used"]:
             current = text
             marks = [(a, b, "red") for a, b in red] + [(a, b, "blue") for a, b in blue]
@@ -357,20 +515,37 @@ def _record(project, number, args, work, started, review, extras=None):
                     current,red,evidence=recovery
                     marks=[(a,b,'red') for a,b in red]
                     ai_page_summary.update(used=True,catalog_recovery=evidence)
-    merged = reading_from_run(raw, number, direction, text=current)
+    merged = reading_from_run(raw, number, direction, text=current, spread=checked)
     from .local_options import mark_folios
     mark_folios(merged)                                     # a printed page number is not body text
-    if getattr(args, "local_profile", None) == "mixed" and getattr(args, "local_korean_forms", True):
+    if getattr(args, "local_profile", None) == "mixed" and _korean_forms(args):
         from .korean_forms import apply_to_reading
         apply_to_reading(merged)                            # 説→說, 真→眞 … (KS X 1001); document only, same offsets
-    if extras.get("columns") and direction == "horizontal":
+    if extras.get("columns") and direction == "horizontal" and not checked:
         from .local_options import column_order
         merged.regions = column_order(merged.regions)       # document order only; the project text keeps engine order
     offset = getattr(args, "print_offset", None)
     if offset is not None:
         merged.print_page = first.print_page = str(number + offset)
     proposals, reviews = _review_summary(project, number)
-    if review.get("targets") or review.get("unlocalized_targets"):
+    if checked and ai_page_summary["engine_only"]:
+        from .schema import Uncertain
+        merged.uncertain.append(Uncertain(context="로컬 엔진에만 있는 글이 있습니다. 빠진 글인지 원본과 대조하세요: "
+                                          + " / ".join(t[:60] for t in ai_page_summary["engine_only"][:5])))
+    if checked and red:
+        from .schema import Uncertain
+        merged.uncertain.append(Uncertain(context=(
+            f"AI가 확신하지 못한 곳과 로컬 엔진이 비슷한 글자·용량·부정사를 다르게 읽은 곳 {len(red)}곳을 빨강으로 표시했습니다." if page_ai.get("economy") else
+            f"AI 판독끼리 다르거나 인쇄가 흐려 확인이 필요한 곳 {len(red)}곳을 빨강으로 표시했습니다.")))
+    if checked and page_ai.get("provisional"):
+        from .schema import Uncertain
+        merged.uncertain.append(Uncertain(context="Claude 구독 한도 때문에 다른 구독으로 임시로 읽은 쪽입니다. 오류가 더 많으니 "
+                                          "다시 실행해 Claude로 읽은 뒤 교정하세요."))
+    if checked and page_ai.get("engine_unused"):
+        from .schema import Uncertain
+        merged.uncertain.append(Uncertain(context="로컬 엔진이 이 쪽을 크게 다르게 읽어 모양이 비슷한 글자의 대조를 하지 못했습니다. "
+                                          "표시가 적어도 원본과 한 번 대조하세요."))
+    if not checked and (review.get("targets") or review.get("unlocalized_targets")):
         from .schema import Uncertain
         merged.uncertain.append(Uncertain(context="로컬 인식 의심 구간의 AI 검증·수정 제안을 비교·교정 창에서 확인하세요."))
     # Usage belongs to the stored responses, not to this execution's bill. Rebuild
@@ -383,7 +558,7 @@ def _record(project, number, args, work, started, review, extras=None):
     if page_ai is not None:
         # A completed response still consumed a call when empty or rejected by
         # the merge's similarity guard. Cache hits are identified separately.
-        page_usage = _response_usage(page_ai.get("usage", {}))
+        page_usage = {**_response_usage(page_ai.get("usage", {})), "calls": page_ai.get("calls", 1)}
         if ai_page_summary is None:
             # Accounting for an empty response must not change the old resume
             # decision: an empty page transcription was not considered done.
@@ -394,10 +569,14 @@ def _record(project, number, args, work, started, review, extras=None):
             usage[key] += value
     merged_data = merged.model_dump()
     try:
-        local_grades = _local_grades(project, number, run, current, witness=extras.get("witness"), marks=marks)
+        if checked:
+            from .ai_check import grades
+            local_grades = grades(current, red)
+        else:
+            local_grades = _local_grades(project, number, run, current, witness=extras.get("witness"), marks=marks)
     except Exception:
         local_grades = []                                    # grades are display only; never lose the reading for them
-    if page_ai and ai_page_summary and ai_page_summary.get('used') and page_ai.get('mode','prefer')=='prefer':
+    if not checked and page_ai and ai_page_summary and ai_page_summary.get('used') and page_ai.get('mode','prefer')=='prefer':
         page=project.page(number)
         if page.get('corrected_text') is None and not any(page.get(k) for k in ('edits','decisions','ai_decisions')):
             from .ai_priority import confirmed_positions,supported_grades
@@ -613,16 +792,19 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
     if mode == "off":
         return None
     from . import subscriptions
-    from .claude_subscription import SubscriptionError
+    from .claude_subscription import RequestRejected, SubscriptionError
     if session is None:
         plan, reason = subscriptions.pick(getattr(args, "local_ai_plan", None))
         if not plan:
             cli.log("  AI 쪽 판독을 하지 않습니다: " + (reason or "구독 계정 연결을 확인하세요."))
             return None
         session = subscriptions.Session(plan, getattr(args, "local_ai_plan", None), api=api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
-                                        should_stop=cli.CANCEL.is_set)
+                                        should_stop=cli.CANCEL.is_set, alone=plan == "claude" and _limit_policy(args) != "other")
         subscriptions.activate(session)
+    double = mode == "prefer" and bool(getattr(args, "local_ai_double", False))
     plan = session.plan
+    others = _Provisional(args, cli) if session.alone and _limit_policy(args) == "provisional" else None
+    economy = double and _economy(args) and plan == "claude"
     client = session                     # moves to the next plan, then the API key, when a plan runs out
     model = subscriptions.model(plan, None)
     if plan == "gemini" and session.gemini_model:
@@ -631,18 +813,20 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
     import os
     # Readings are keyed by page image, model and prompt; a shared folder (measurement sets) reuses them.
     cache = Path(os.environ.get("YEONE_OCR_AI_PAGE_CACHE") or work.dir / "ai-page")
-    cli.log(f"  AI 쪽 판독({mode}): {subscriptions.NAMES[plan]} 구독 · 모델 {model} · 같은 조건의 저장 판독 우선 사용 · 없을 때 새 요청")
+    cli.log(f"  AI 쪽 판독({mode}): {subscriptions.NAMES[plan]} 구독 · "
+            + ("절약 읽기(쪽마다 한 번)" if economy else f"모델 {model}")
+            + " · 같은 조건의 저장 판독 우선 사용 · 없을 때 새 요청")
 
     def read(number):
         from ab_ocr.ocr import render_page
         from .ai_page import read_page
         from .comparison_ai import AIReviewCancelled
-        if not session.available:
+        if not session.available and others is None:
             return None
         def count_request():
             with cli.LOG_LOCK:
                 cli.LOCAL_PAGE_CALLS += 1
-            cli.log(f'  {number}쪽: 저장 판독 없음 — AI 쪽 판독 새 요청({session.short()})')
+            cli.log(f'  {number}쪽: 저장 판독 없음 — AI 쪽 판독 새 요청({session.short() if session.plan else "임시 판독"})')
         def retry_invalid():
             if session.plan is None or cli.CANCEL.is_set():
                 return False
@@ -650,17 +834,65 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
             return True
         try:
             with render_page(project.source_path, number, args.dpi, should_stop=cli.CANCEL.is_set) as image:
-                result = read_page(image, direction=direction, profile=args.local_profile, client=client,
-                                   model=model, cache_dir=cache, on_request=count_request, retry_invalid=retry_invalid)
+                asked = dict(direction=direction, profile=args.local_profile, client=client, model=model,
+                             cache_dir=cache, on_request=count_request, retry_invalid=retry_invalid)
+                raw = (_selected(project, number) or {}).get("raw")
+                result = None
+                say = lambda text: cli.log(f"  {number}쪽: {text}")
+
+                def provisional():
+                    from .ai_economy import read_provisional
+                    clients = others.clients() if others is not None else []
+                    return read_provisional(image, raw=raw, clients=clients, log=say,
+                                            **{k: v for k, v in asked.items() if k not in ("model", "client")}) if clients else None
+
+                def measured():
+                    found = None
+                    if economy and session.plan == "claude":     # it may have moved to another plan meanwhile
+                        from .ai_economy import read_economy
+                        found = read_economy(image, raw=raw, log=say, **{k: v for k, v in asked.items() if k != "model"})
+                    if found is not None:
+                        return found
+                    if double:
+                        from .ai_check import read_checked
+                        from .ai_economy import READER, SECOND
+                        ours = session.plan == "claude" and model == READER[0]     # the economy level's reading is reused
+                        return read_checked(image, raw=raw, should_stop=cli.CANCEL.is_set, log=say,
+                                            **(dict(effort=READER[1], second=SECOND) if ours else {}), **asked)
+                    return read_page(image, **asked)
+                if others is None or session.plan is not None:
+                    try:
+                        result = measured()
+                    except (SubscriptionError, TimeoutError) as exc:
+                        if others is None or isinstance(exc, RequestRejected) or cli.CANCEL.is_set():
+                            raise
+                        say(f"Claude 구독이 답하지 못해 다른 구독으로 임시로 읽습니다 — {str(exc)[:160]}")
+                if result is None:
+                    result = provisional()
+                    if result is None:
+                        return None
         except AIReviewCancelled:
             return None
         except (SubscriptionError, TimeoutError, ValueError, OSError) as exc:
             cli.log(f"  {number}쪽: AI 쪽 판독 실패 — {exc} (엔진 판독만 씀)")
             return None
         cli.log(f"  {number}쪽: AI 쪽 판독 {len(result['text'])}자"
-                + (" (저장된 판독)" if result.get("cached") else f"({session.short()})")
+                + (" (저장된 판독)" if result.get("cached") else f"({session.short() if session.plan else '임시 판독'})")
                 + (f" · {result['cache_warning']}" if result.get("cache_warning") else ""))
+        if result.get("provisional"):
+            cli.log(f"  {number}쪽: 임시 판독({' · '.join(result['provisional'])}) · 확인 필요 {len(result['open'])}곳 — Claude 구독이 다시 열리면 새로 읽습니다")
+        elif result.get("economy"):
+            cli.log(f"  {number}쪽: 절약 읽기 · " + ("흐린 쪽 — 표시를 꼼꼼히 확인하세요" if result["quality"]["hard"] else "깨끗한 쪽")
+                    + f" · 모델 {result['model']} · 요청 {result['calls']}회 · 확인 필요 {len(result['open'])}곳")
+        elif double:
+            checks = result.get("checks", ())
+            cli.log(f"  {number}쪽: " + (
+                f"따로 읽은 두 판독 일치 {result['agreement'] * 100:.1f}% · 확대 재확인 {len(checks)}곳 · "
+                f"고침 {sum(1 for c in checks if c['applied'])} · 확인 필요 {len(result.get('open', ()))}곳"
+                if result.get("verified") else "한 번만 읽혀 엔진 판독과 구간 검증으로 진행(다시 실행하면 두 번째 판독을 이어 함)"
+                if result.get("single_reading") else "두 판독이 쪽 전체로는 맞지 않아 엔진 판독과 구간 검증으로 진행"))
         return {**result, "mode": mode}
+    read.double, read.session = double, session
     return read
 
 
@@ -1023,6 +1255,23 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
 
 
 def command(args, *, work=None, doc=None):
+    """Run once; while pages are left only because the Claude plan reached its limit, wait and read those."""
+    from . import cli
+    before, waiting = copy.copy(args), None
+    for round_ in range(MAX_LIMIT_ROUNDS):
+        rc = _run_command(args, work=work, doc=doc)
+        left = getattr(args, "_limited_pages", None) or set()
+        if not left or rc not in (0, 3, 4) or cli.CANCEL.is_set() or left == waiting or round_ + 1 == MAX_LIMIT_ROUNDS \
+                or not _wait_for_limit(len(left), cli):
+            return rc
+        waiting = left
+        cli.log("▶ Claude 구독이 다시 열려 남은 쪽을 이어서 읽습니다.")
+        args = copy.copy(before)
+        args.force, args.local_resume, args._only_pages = False, "unfinished", left     # the other pages stay as recorded
+    return rc
+
+
+def _run_command(args, *, work=None, doc=None):
     from ab_ocr.ocr import render_cache
     from . import cli
     from .engine_pool import EnginePool
@@ -1057,6 +1306,11 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
     if bad:
         cli.log(bad)
         return 2
+    from . import subscriptions
+    # Plan limits may have reset since the last run. Before the defaults are chosen: a plan still noted as out
+    # of use would switch AI page reading off for this whole run.
+    subscriptions.reset_exhausted()
+    _prefer_measured_plan(args, cli)
     resolved = _resolve_ai_defaults(args, cli)
     cap = getattr(args, "local_ai_max_calls", 20)
     if type(cap) is not int or not 1 <= cap <= 100:
@@ -1120,7 +1374,6 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
         if learned is not None:
             cli.log(f"  엔진 혼동 장부: 이 엔진들이 자주 틀린 글자 {sum(r.risky for r in learned.rows)}개를 신뢰도와 상관없이 검증에 보탭니다")
         from . import subscriptions
-        subscriptions.reset_exhausted()     # plan limits may have reset since the last run
         api = _api_fallback(args, api_cap, environment_key, split_keys)
         keys = split_keys(args.reader, environment_key(args.reader)) if review_enabled else []
         key = keys[0] if keys else ""
@@ -1138,7 +1391,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                     args.model = args.local_gemini_model
                 key = subscriptions.KEYS[plan]
                 session = subscriptions.Session(plan, getattr(args, "local_ai_plan", None), api=api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
-                                                should_stop=cli.CANCEL.is_set)
+                                                should_stop=cli.CANCEL.is_set, alone=plan == "claude" and _limit_policy(args) != "other")
                 subscriptions.activate(session)     # the window's [다음 구독으로 넘기기] switches this connection
             elif auth_mode(requested) == "subscription":
                 if api is not None:         # no usable plan: straight to the API key, within the paid cap
@@ -1149,6 +1402,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             if note:
                 cli.log("  " + note + (f" · 모델 {args.model}" if plan else ""))
         failed, incomplete = [], []
+        limited = args._limited_pages = set()
+        only = getattr(args, "_only_pages", None)       # a later round of command(): the pages the limit left
         import threading
         tally, tally_lock = {"calls": 0, "reserved": 0}, threading.Lock()  # Shared by the AI workers.
         cli.LOCAL_API_CALLS = 0
@@ -1201,7 +1456,32 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             # The page reading and the review do not depend on each other (they meet in the record): both go out now.
             reading = _Side(stage_reader, number) if stage_reader is not None else None
             try:
-                stopped = review_stage(number, started, review, extras, stage_session)
+                stopped = None
+                if reading is not None and getattr(stage_reader, "double", False):
+                    # Read twice first: on a page where the two readings agree, every doubtful glyph has been
+                    # looked at already and the span review (often dozens of calls) has nothing to add.
+                    extras["ai_page"] = reading.result()
+                    if _checked_page(project, number, extras["ai_page"]):
+                        from .ai_check import compose
+                        stopped = False
+                        raw = (_selected(project, number) or {}).get("raw") or {}
+                        if project.set_page_reading(number, compose(raw.get("text") or "", extras["ai_page"])[0]):
+                            project.save()               # the editor starts from the text the document gets
+                        failed = extras["ai_page"].get("check_failure")
+                        if extras["ai_page"].get("provisional"):
+                            review.update(status="pending", reason="Claude 구독이 답하지 못해(한도·로그인·일시 오류) 다른 구독으로 임시로 읽음 — 다시 실행하면 이 쪽만 Claude로 읽음")
+                            incomplete.append(number)
+                        elif failed:
+                            review.update(status="pending", reason=f"두 판독은 일치하지만 글자 재확인을 마치지 못함 — {failed}")
+                            incomplete.append(number)
+                            cli.log(f"  {number}쪽: 글자 재확인 보류 — 다시 실행하면 저장된 두 판독으로 재확인만 이어 합니다")
+                        else:
+                            review.update(status="reviewed", reason=(
+                                "절약 읽기: AI가 한 번 읽음. 확신하지 못한 글자와 로컬 엔진이 비슷한 글자·용량·부정사를 다르게 읽은 곳을 표시함"
+                                if extras["ai_page"].get("economy") else
+                                "AI가 따로 두 번 읽은 판독이 일치하고 다른 글자를 확대해 재확인함"))
+                if stopped is None:
+                    stopped = review_stage(number, started, review, extras, stage_session)
             except BaseException:
                 if reading is not None:
                     try:
@@ -1217,6 +1497,11 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 raise ComparisonError("처리 중 원본이 변경되어 출력 기록을 갱신하지 않았습니다.")
             _save_record(project, number, args, work, started, review, render=False, extras=extras)
             summaries[str(number)] = review
+            reader_session = getattr(stage_reader, "session", None)
+            if (reader_session is not None and reader_session.alone
+                    and (review.get("status") not in RESUME_DONE or not extras.get("ai_page"))
+                    and ((extras.get("ai_page") or {}).get("provisional") or subscriptions.rest_left("claude") is not None)):
+                limited.add(number)                     # left for the measured plan, whose limit opens again
             from .state import review_page_mark
             cli.page_event(number, review_page_mark(review))
             cli.log(f"  {number}쪽: {REVIEW_STATUS_LABELS.get(review['status'], review['status'])} · "
@@ -1372,6 +1657,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             if collect_layout:
                 with cli.DOC_LOCK:
                     layout_lines[number] = source_line_blocks(doc[number - 1])
+            page_resume = resume if only is None or number in only else "continue"
             started = time.perf_counter()
             extras = {"columns": bool(getattr(args, "local_columns", True)), "options": options or None,
                       "witness": witness_text(number) if options.get("textlayer_witness") else None}
@@ -1383,13 +1669,15 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 # auto-accept; even derived AI-merged output remains untouched.
                 first = (old or {}).get('local_first') or {}
                 done = first.get('review') or {}
-                if not first or _human_review_only(done) or (done.get('status') in {'reviewed', 'no-api-needed', 'blank-page'}
+                if provisional_page(old) and not _human_review_only(done):
+                    cli.log(f'  {number}쪽: 임시 판독 — 일반 실행에서 Claude로 다시 읽을 쪽이라 검증하지 않음')
+                if not first or _human_review_only(done) or provisional_page(old) or (done.get('status') in {'reviewed', 'no-api-needed', 'blank-page'}
                                  and not done.get('unlocalized_targets')):
                     if _human_review_only(done):
                         incomplete.append(number)
                         cli.page_event(number, 'review_pending')
                         cli.log(f'  {number}쪽: 사람 검수 대기 — 자동 검증 재실행 안 함 · 기존 기록 보존')
-                    if not first:
+                    elif not first or provisional_page(old):
                         incomplete.append(number)
                     summaries[str(number)] = done
                     page_finished()
@@ -1411,7 +1699,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 cli.page_event(number, "record")
                 page_finished()
                 continue
-            if (resume == "continue" and old and old.get("pipeline") == POLICY and old.get("local_first")
+            if (page_resume == "continue" and old and old.get("pipeline") == POLICY and old.get("local_first")
                     and not getattr(args, "force", False)):
                 # 바로 이어가기: an earlier page is left as recorded, unchecked (its pending review too).
                 done = old["local_first"].get("review") or {}
@@ -1424,6 +1712,21 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                         f"{REVIEW_STATUS_LABELS.get(done.get('status'), done.get('status') or '')}")
                 page_finished()
                 continue
+            if provisional_page(old) and not getattr(args, "force", False):
+                with project.peek(number) as page:
+                    corrected = _human_edited(page)
+                if corrected:
+                    # Reading it again could not be told from the person's text: theirs stays, and so do the marks.
+                    done = old["local_first"].setdefault("review", {})
+                    if done.get("status") != "needs-local-review":
+                        done.update(status="needs-local-review", reason="임시 판독을 사람이 고쳐서 Claude로 다시 읽지 않음 — 표시된 곳을 확인하세요")
+                        work.save_record(number, old)
+                    summaries[str(number)] = done
+                    incomplete.append(number)
+                    cli.page_event(number, "review_pending")
+                    cli.log(f"  {number}쪽: 임시 판독을 사람이 고친 쪽 — 다시 읽지 않고 그대로 둡니다(새로 읽으려면 「기록 있는 쪽도 다시 판독」)")
+                    page_finished()
+                    continue
             cli.page_event(number, "checking" if old else "ocr")
             cli.log(f"  {number}쪽: " + ("저장 기록·처리 조건 확인" if old else "새 쪽 OCR 시작"))
             review = {"status": "local-complete", "targets": 0, "calls": 0}
@@ -1465,8 +1768,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 # nothing to crop, plan, read or write again.
                 if (resume == "unfinished" and old and not getattr(args, "force", False) and not outcome.get("completed")
                         and not review.get("engine_errors")      # a failure this time is judged again, not copied
-                        and _resume_done(old, args, _resume_key(args, selected["id"], project.text(number), options),
-                                         review_enabled)):
+                        and any(_resume_done(old, args, key, review_enabled)
+                                for key in _finished_keys(args, selected["id"], project.text(number), options))):
                     done = old["local_first"]["review"]
                     summaries[str(number)] = done
                     if review_enabled and (done.get("status") == "needs-local-review" or done.get("unlocalized_targets")):

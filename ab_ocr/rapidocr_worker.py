@@ -239,6 +239,33 @@ class Worker:
         self.engines[route] = (engine, metadata)
         return engine, metadata
 
+    def recognize_regions(self, image_path: Path, languages: str, regions) -> dict:
+        """Recognize measured pixel rectangles in order using a single CTC batch."""
+        import numpy as np
+        from PIL import Image
+        from rapidocr.ch_ppocr_rec.typings import TextRecInput
+
+        if not isinstance(regions, list) or not 1 <= len(regions) <= 192:
+            raise ValueError("Invalid number of OCR rectangles")
+        started = time.perf_counter()
+        with Image.open(image_path) as image:
+            width, height = image.size
+            crops = []
+            for box in regions:
+                if (not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box)
+                        or not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height)):
+                    raise ValueError("OCR rectangle is outside the page image")
+                crops.append(np.array(image.crop(box).convert("RGB"))[:, :, ::-1].copy())
+        engine, metadata = self.engine(languages)
+        answer = engine.text_rec(TextRecInput(img=crops, return_word_box=False))
+        if answer.txts is None or len(answer.txts) != len(crops):
+            raise ValueError("Incomplete OCR region response")
+        results = [{"text": value, "score": float(score)} for value, score in zip(answer.txts, answer.scores)]
+        return {"text": "", "words": [], "image_width": width, "image_height": height,
+                "engine_version": importlib.metadata.version("rapidocr"),
+                "engine_metadata": {**metadata, "region_results": results},
+                "duration_seconds": time.perf_counter() - started}
+
     def recognize(self, image_path: Path, languages: str, direction: str = "horizontal") -> dict:
         if direction not in ("horizontal", "vertical"):
             raise ValueError("Unsupported reading direction")

@@ -43,7 +43,10 @@ def serve_requests(worker, root, languages, write_result, *, failure_evidence=No
             "request_id": token, "request_ordinal": ordinal, "worker_pid": os.getpid(),
             "context_policy": "independent image request; no prior-page conversation", "hidden_inference_retries": 0}
         try:
-            result = worker.recognize(source, languages)
+            if "regions" in request:
+                result = worker.recognize_regions(source, languages, request["regions"])
+            else:
+                result = worker.recognize(source, languages)
             process = getattr(worker, "process", None)
             result["engine_metadata"]["worker_session"] = dict(worker._session_request,
                 server_pid=getattr(process, "pid", None))

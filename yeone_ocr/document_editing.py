@@ -593,6 +593,11 @@ def format_paragraph_punctuation(b):
             return None
         return ', '
     _replace(b,r',[^\S\r\n]*',comma,protect=True)
+    # The mark rules add a space to one that is already printed: one space is the standard.
+    _replace(b,r'(?<=[;?!])[^\S\r\n]{2,}(?=\S)',lambda m,t:' ',protect=True)
+    _replace(b,rf'(?<=[{HAN}가-힣)）]\.)[^\S\r\n]{{2,}}(?=\S)',lambda m,t:' ',protect=True)
+    # A sentence printed right against the next one.
+    _replace(b,rf'(?<=[{HAN})）])\.(?=[{HAN}『《「])',lambda m,t:'. ',protect=True)
     # Citation labels: 元素 曰 : 原文 → 元素曰: 原文.
     # Restrict this to Chinese labels; times, drive paths and URLs
     # retain their own colon conventions.

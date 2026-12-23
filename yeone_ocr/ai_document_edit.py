@@ -318,7 +318,7 @@ class Document:
             allowed = {p.id: p for p in paragraphs}
             used = set()
             result = [self.render_row(row, allowed, used) for row in edit["rows"]]
-            if any("_columns" in row or "_leader" in row for row in edit["rows"]):
+            if any("_columns" in row or "_leader" in row or "_flow" in row for row in edit["rows"]):
                 from .pdf_sheets import collect
                 collect(self, result, edit["rows"])
             assert all(p.section == part for p in paragraphs)
@@ -343,7 +343,7 @@ class Document:
 
     def finish(self, changes, parts, path):
         if changes:
-            if getattr(self, "_spreads", None):
+            if getattr(self, "_spreads", None) or getattr(self, "_flow", None):
                 from .pdf_sheets import apply_columns
                 apply_columns(self)
             self.archive.roots[self.header_name] = self.header

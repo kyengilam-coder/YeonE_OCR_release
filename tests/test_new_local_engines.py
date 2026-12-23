@@ -55,6 +55,27 @@ class NewLocalEngines(unittest.TestCase):
         self.assertFalse(local_engines.installed_run_unchanged("glmocr", self.root, metadata))
         self.assertEqual(model.read_bytes(), b"synthetic weights")
 
+    def test_pages_read_by_1_2_84_are_not_read_again_after_the_update(self):
+        from unittest.mock import patch
+        import ab_ocr
+        root = Path(ab_ocr.__file__).parent
+        files = {name: (root / name).read_bytes().replace(b"\r\n", b"\n") for name in ("worker_sessions.py", "rapidocr_worker.py")}
+        import hashlib
+        now = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        old = {"worker_sessions.py": "e078fbc141eaa3ef012d5a682afd31875d82b8353ff096101401e6eeb3f5f64b",
+               "rapidocr_worker.py": "66784416679a0afdfe1bbc1de921f7fd1d66a3c40555a9de071272cf04b892b6"}
+        for name in files:                       # after changing a worker: is the reading still the same? then add its hash
+            self.assertTrue(local_engines._same_worker(old[name], now[name]), name)
+        self.assertFalse(local_engines._same_worker(old["worker_sessions.py"], now["rapidocr_worker.py"]))
+        info = {"available": True, "worker": str(root / "rapidocr_worker.py"), "models": {}, "runtime_files": {},
+                "installation_sha256": "i", "worker_sha256": now["rapidocr_worker.py"]}
+        metadata = {"worker_protocol_sha256": old["worker_sessions.py"], "worker_sha256": old["rapidocr_worker.py"],
+                    "installation_sha256": "i"}
+        with patch.object(local_engines, "inspect_engine", return_value=info):
+            self.assertTrue(local_engines.installed_run_unchanged("rapidocr", self.root, metadata))
+            for key in metadata:
+                self.assertFalse(local_engines.installed_run_unchanged("rapidocr", self.root, {**metadata, key: "0" * 64}))
+
     def test_manifest_paths_reject_traversal_drives_alternate_streams_and_empty_segments(self):
         for name in ("../weights", "a/../weights", "/weights", "C:/weights", "C:weights",
                      "a\\weights", "a//weights", "a/./weights", "weights:stream", "", "a/"):

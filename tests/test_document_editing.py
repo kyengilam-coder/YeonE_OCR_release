@@ -1,6 +1,7 @@
 import copy
 import tempfile
 from pathlib import Path
+import pytest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
@@ -310,3 +311,11 @@ def test_editorial_traditional_and_hwpx_has_real_blank_no_hard_returns():
             assert paras[-3:]==[blocks[0].text,'',blocks[2].text]
             assert not root.findall('.//hp:lineBreak',ns)
             assert b'Source Han Serif K Medium' in z.read('Contents/header.xml')
+
+
+@pytest.mark.parametrize("before,after", [("甘;  寒", "甘; 寒"), ("也.  又曰", "也. 又曰"), ("方也.本方", "方也. 本方"), ("3.14 1.5", "3.14 1.5")])
+def test_one_space_after_a_mark(before, after):
+    from yeone_ocr.document_editing import format_paragraph_punctuation
+    block = Block(type="para", text=before)
+    format_paragraph_punctuation(block)
+    assert block.text == after
