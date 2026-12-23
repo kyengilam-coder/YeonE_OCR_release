@@ -71,7 +71,10 @@ class Tokens(unittest.TestCase):
 
     def test_out_path_and_half_width_advance(self):
         from yeone_ocr.output_names import next_document_path
-        self.assertEqual(TL.out_path("w", "책.ocr.pdf"), next_document_path(Path('w')/'out','책.ocr.pdf','.pdf'))
+        from datetime import datetime
+        with mock.patch("yeone_ocr.output_names.datetime") as clock:      # the name carries the second it was made
+            clock.now.return_value = datetime(2026, 12, 23, 17, 25, 5)
+            self.assertEqual(TL.out_path("w", "책.ocr.pdf"), next_document_path(Path('w')/'out','책.ocr.pdf','.pdf'))
         self.assertEqual((TL.adv("天"), TL.adv("，"), TL.adv("3"), TL.adv("a")), (1.0, 1.0, 0.5, 0.5))
 
 
@@ -453,7 +456,11 @@ class Command(unittest.TestCase):
 @unittest.skipUnless(__import__("importlib").util.find_spec("tkinter"), "tkinter 없음")
 class Window(unittest.TestCase):
     def test_tool_button_and_document_option_build_commands(self):
+        from datetime import datetime
         from yeone_ocr import gui
+        clock = mock.patch("yeone_ocr.output_names.datetime").start()     # the name carries the second it was made
+        self.addCleanup(mock.patch.stopall)
+        clock.now.return_value = datetime(2026, 12, 23, 17, 25, 5)
         from yeone_ocr.cli import build_parser
         app = SimpleNamespace(_need_records=lambda what: True, nb=SimpleNamespace(select=lambda i: None),
                               work=lambda: Path("C:/책_YeonE_OCR"), pdf=lambda: "C:/책.ocr.pdf", _pages=lambda: ["--pages", "1-3"], start=mock.Mock())

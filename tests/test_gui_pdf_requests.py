@@ -32,6 +32,11 @@ class RequestGui(unittest.TestCase):
         def plan(kind, go):
             plans.append(kind); go(["--no-adjudicate"])
         app._with_plan = plan
+        # The name carries the second it was made: a clock tick between the two calls is not an error.
+        from datetime import datetime
+        from yeone_ocr import output_names
+        clock = self.stack.enter_context(mock.patch.object(output_names, "datetime"))
+        clock.now.return_value = datetime(2026, 12, 23, 17, 25, 5)
         self.gui.App.do_run_pdf(app)
         argv = app.start.call_args.args[0]
         self.assertEqual(plans, ["run-pdf"])
