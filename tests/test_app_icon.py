@@ -6,6 +6,7 @@ import sys
 import types
 from unittest import mock
 
+import pytest
 from PIL import Image, ImageChops
 
 from yeone_ocr import app_icon, gui_art
@@ -77,3 +78,41 @@ def test_windows_registers_only_one_default_icon_for_all_windows(monkeypatch):
     app_icon.apply_window_icon(window)
     window.iconphoto.assert_not_called()
     window.iconbitmap.assert_called_once_with(default=str(ICO))
+
+
+def test_only_our_own_shortcut_icons_are_replaced():
+    program = r"C:\Apps\YeonE_OCR-Windows-x64.exe"
+    for ours in ("", program, program.upper(), r"C:\Apps\_internal\yeone_ocr\assets\YeonE_OCR.ico",
+                 r"C:\Users\me\.yeone_ocr\icons\YeonE_OCR-0123456789ab.ico"):
+        assert app_icon._own_icon(ours, program), ours
+    for chosen in (r"C:\Icons\star.ico", r"%SystemRoot%\System32\shell32.dll"):
+        assert not app_icon._own_icon(chosen, program), chosen
+
+
+def test_shortcuts_are_left_alone_when_the_app_runs_from_source(monkeypatch):
+    monkeypatch.setattr(app_icon, "_ShellLinks", mock.Mock(side_effect=AssertionError("touched a shortcut")))
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert app_icon.refresh_shortcut_icons() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 바로가기")
+def test_a_pinned_shortcut_gets_the_current_icon_and_keeps_its_target(tmp_path):
+    pins, store = tmp_path / "작업 표시줄", tmp_path / "icons"
+    pins.mkdir()
+    program, other = tmp_path / "바탕 화면" / "YeonE_OCR-Windows-x64.exe", tmp_path / "YeonE_OCR-old.exe"
+    program.parent.mkdir()
+    program.write_bytes(b"MZ")
+    other.write_bytes(b"MZ")
+    mine, theirs = pins / "연어OCR · 한자·한글 문헌 OCR.lnk", pins / "다른 앱.lnk"
+    with app_icon._ShellLinks() as shell:
+        shell.create(mine, program)
+        shell.create(theirs, other)
+    before = theirs.read_bytes()
+    run = lambda: app_icon.refresh_shortcut_icons(program, [(pins, "*.lnk")], store)
+    assert run() == [mine]
+    with app_icon._ShellLinks() as shell:
+        target, icon, index = shell.read(mine)
+    assert target.lower().endswith("yeone_ocr-windows-x64.exe") and index == 0
+    assert app_icon.Path(icon).read_bytes() == ICO.read_bytes() and app_icon.Path(icon).name != "YeonE_OCR.ico"
+    assert theirs.read_bytes() == before
+    assert run() == []                               # nothing left to change on the next start

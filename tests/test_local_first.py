@@ -917,6 +917,25 @@ class LocalFirstTests(unittest.TestCase):
             args = self.args("--local-ai-auth", "subscription", "--local-ai-plan", "gemini")
             _prefer_measured_plan(args, fake)
             self.assertTrue(args.local_ai_split)
+            # Without page reading the plans only check spans: the same first choice, the same named plan.
+            for options in (("--local-ai-page", "off"), ("--local-review-only",)):
+                for sign_in in (("--local-ai-auth", "subscription"), ("--local-ai-auth", "auto")):        # the window names it, a command need not
+                    args = self.args(*sign_in, *options)
+                    _prefer_measured_plan(args, fake)
+                    self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False), options)
+                args = self.args("--local-ai-auth", "subscription", *options)
+                _prefer_measured_plan(args, fake)
+                self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False), options)
+                args = self.args("--local-ai-auth", "subscription", "--local-ai-plan", "chatgpt", *options)
+                _prefer_measured_plan(args, fake)
+                self.assertEqual((args.local_ai_plan, args.local_ai_split), ("chatgpt", True), options)
+            args = self.args("--local-ai-auth", "subscription", "--local-ai-page", "off", "--no-local-ai-review")
+            _prefer_measured_plan(args, fake)
+            self.assertTrue(args.local_ai_split)
+        with patch.object(subscriptions, "status", return_value={"usable": False}):
+            args = self.args("--local-ai-auth", "subscription", "--local-ai-page", "off")
+            _prefer_measured_plan(args, fake)
+            self.assertEqual((args.local_ai_plan, args.local_ai_split), (None, True))
 
     CLAUDE = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
 
@@ -1293,7 +1312,25 @@ class LocalFirstTests(unittest.TestCase):
             self.assertEqual(command(self.args("--local-ai-auth", "api")), 0)
         self.assertEqual(seen, [3, 1])
 
+    def test_the_fast_strategy_checks_spans_with_claude_alone(self):
+        """1.2.85 handed most of these pages to the other plans although Claude was free."""
+        from yeone_ocr import local_options
+        with patch.object(local_options, "is_blank", return_value=False):        # the drawn test page has almost no ink
+            answered, logs = self._split_run("--ocr-strategy", "local-fast-review", plans=("gemini", "chatgpt", "claude"))
+        self.assertEqual({name for name, _ in answered}, {"claude"})
+        self.assertFalse(any("쪽 나눠 보내기: " in line or "AI 담당 계정" in line for line in logs))
+        self.assertTrue(any("Claude 구독이 먼저 맡습니다" in line for line in logs))
+
     def test_split_hands_pages_to_the_signed_in_plans(self):
+        from yeone_ocr import local_first
+        with patch.object(local_first, "_prefer_measured_plan"):         # as when Claude is not the first choice
+            answered, logs = self._split_run("--local-ai-page", "off", "--local-ai-split")
+        self.assertTrue(any("쪽 나눠 보내기: Claude · ChatGPT 구독 · 빈자리 있는 계정끼리 우선순위 비중 2:1" in line for line in logs))
+        self.assertTrue(any("1쪽: AI 담당 계정 · Claude 구독" in line for line in logs))
+        self.assertEqual(answered, [("claude", "opus")])                               # one page: the first free plan
+        self.assertEqual(self.record()["local_first"]["review"]["status"], "reviewed")
+
+    def _split_run(self, *options, plans=("claude", "chatgpt", "gemini")):
         from yeone_ocr import chatgpt_subscription, claude_subscription
         self.confidence = 20
         answered, logs = [], []
@@ -1310,17 +1347,15 @@ class LocalFirstTests(unittest.TestCase):
             return FakeCLI()
         signed_in = {"usable": True, "plan": "p", "reason": None, "installed": True}
         from yeone_ocr import subscriptions
-        with patch.object(subscriptions, "PLANS", ("claude", "chatgpt", "gemini")), \
+        with patch.object(subscriptions, "PLANS", plans), \
                 patch.object(claude_subscription, "SubscriptionClient", side_effect=lambda **_k: fake("claude")), \
                 patch.object(chatgpt_subscription, "SubscriptionClient", side_effect=lambda **_k: fake("chatgpt")), \
                 patch.object(claude_subscription, "status", return_value=signed_in), \
                 patch.object(chatgpt_subscription, "status", return_value=signed_in), \
                 patch.object(cli, "log", side_effect=lambda message, *a, **k: logs.append(str(message))):
-            self.assertEqual(command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "off", "--local-ai-split")), 0)
-        self.assertTrue(any("쪽 나눠 보내기: Claude · ChatGPT 구독 · 빈자리 있는 계정끼리 우선순위 비중 2:1" in line for line in logs))
-        self.assertTrue(any("1쪽: AI 담당 계정 · Claude 구독" in line for line in logs))
-        self.assertEqual(answered, [("claude", "opus")])                               # one page: the first free plan
-        self.assertEqual(self.record()["local_first"]["review"]["status"], "reviewed")
+            run = cli.cmd_run if "--ocr-strategy" in options else command
+            self.assertEqual(run(self.args("--local-ai-auth", "subscription", *options)), 0)
+        return answered, logs
 
     def test_page_reading_and_review_go_out_together(self):
         import threading

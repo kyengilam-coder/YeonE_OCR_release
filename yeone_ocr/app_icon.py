@@ -33,3 +33,158 @@ def apply_window_icon(window):
                 window.iconbitmap(default=str(ASSETS / "YeonE_OCR.ico"))
             except (tk.TclError, OSError):
                 pass  # 아이콘이 누락된 배포에서도 본래 OCR 창은 열 수 있게 한다.
+
+
+def refresh_shortcut_icons(target=None, folders=None, store=None):
+    """Point this program's own shortcuts (taskbar pin, Start menu, desktop) at the current artwork.
+
+    Windows keeps the icon of a pinned program by the program's path, so replacing the program in place leaves
+    the old artwork on the taskbar. An icon file named after its content is never in that cache. A shortcut to
+    another program, or with an icon the user chose, is left alone. Returns the shortcuts that were changed."""
+    if sys.platform != "win32" or (target is None and not getattr(sys, "frozen", False)):
+        return []
+    import hashlib
+    import os
+    target = Path(target or sys.executable)
+    changed = []
+    try:
+        data = (ASSETS / "YeonE_OCR.ico").read_bytes()
+        store = Path(store or Path.home() / ".yeone_ocr" / "icons")
+        icon = store / f"YeonE_OCR-{hashlib.sha256(data).hexdigest()[:12]}.ico"
+        links = [link for folder, pattern in (folders or _shortcut_folders()) for link in Path(folder).glob(pattern)]
+        if not links:
+            return []
+        if not icon.is_file() or icon.read_bytes() != data:
+            store.mkdir(parents=True, exist_ok=True)
+            part = icon.with_suffix(f".{os.getpid()}.tmp")
+            part.write_bytes(data)
+            os.replace(part, icon)
+        with _ShellLinks() as shell:
+            for link in links:
+                try:
+                    if shell.set_icon(link, target, icon):
+                        changed.append(link)
+                except OSError:
+                    continue                        # one unreadable or protected shortcut
+    except (OSError, AttributeError, ValueError):
+        pass                                        # 아이콘 때문에 앱이 멈추지 않게 한다.
+    return changed
+
+
+def refresh_shortcut_icons_later():
+    """At start-up, away from the window: a slow or redirected desktop folder must not hold it up."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        import threading
+        threading.Thread(target=refresh_shortcut_icons, daemon=True, name="shortcut-icons").start()
+
+
+def _shortcut_folders():
+    import ctypes
+    import os
+    folders = [(Path(os.environ["APPDATA"]) / "Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar", "*.lnk")] \
+        if os.environ.get("APPDATA") else []
+    # The Start menu's programs with their folders; the desktop itself only (it can hold a whole library).
+    for number, pattern in ((0x02, "**/*.lnk"), (0x10, "*.lnk")):       # CSIDL_PROGRAMS, CSIDL_DESKTOPDIRECTORY (follows OneDrive)
+        path = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, number, None, 0, path) == 0:
+            folders.append((Path(path.value), pattern))
+    return [(folder, pattern) for folder, pattern in folders if folder.is_dir()]
+
+
+def _own_icon(value, target):
+    """Whether a shortcut's icon is ours to replace: none set, the program's own, or one this program placed."""
+    import ntpath
+    if not value:
+        return True
+    name = ntpath.basename(value).lower()
+    return ntpath.normcase(value) == ntpath.normcase(str(target)) or (name.startswith("yeone_ocr") and name.endswith((".ico", ".exe")))
+
+
+class _ShellLinks:
+    """IShellLinkW through ctypes: load a shortcut, change only its icon, save. Everything else in it stays."""
+
+    def __enter__(self):
+        import ctypes
+        self.ole = ctypes.OleDLL("ole32")
+        self.started = ctypes.windll.ole32.CoInitializeEx(None, 2) in (0, 1)
+        return self
+
+    def __exit__(self, *_):
+        if self.started:
+            import ctypes
+            ctypes.windll.ole32.CoUninitialize()     # returns nothing: not through OleDLL, which reads a result code
+
+    @staticmethod
+    def _call(pointer, index, *args, types=()):
+        import ctypes
+        table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(table[index])(pointer, *args)
+
+    @staticmethod
+    def _release(pointer):
+        import ctypes
+        table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(pointer)
+
+    def _open(self, path=None, writable=False):
+        import ctypes
+        import uuid
+        guid = lambda text: ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
+        link, file = ctypes.c_void_p(), ctypes.c_void_p()
+        self.ole.CoCreateInstance(guid("00021401-0000-0000-C000-000000000046"), None, 1,
+                                  guid("000214F9-0000-0000-C000-000000000046"), ctypes.byref(link))
+        try:
+            self._call(link, 0, guid("0000010B-0000-0000-C000-000000000046"), ctypes.byref(file),
+                       types=(ctypes.c_void_p, ctypes.c_void_p))
+            if path is not None:
+                self._call(file, 5, str(path), 2 if writable else 0, types=(ctypes.c_wchar_p, ctypes.c_ulong))
+        except OSError:
+            self._release(link)
+            if file:
+                self._release(file)
+            raise
+        return link, file
+
+    def read(self, path, opened=None):
+        """(target, icon file, icon index)"""
+        import ctypes
+        link, file = opened or self._open(path)
+        try:
+            text = ctypes.create_unicode_buffer(1024)
+            self._call(link, 3, text, 1024, None, 0, types=(ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong))
+            target = text.value
+            index = ctypes.c_int()
+            self._call(link, 16, text, 1024, ctypes.byref(index), types=(ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p))
+            return target, text.value, index.value
+        finally:
+            if opened is None:
+                self._release(file)
+                self._release(link)
+
+    def create(self, path, target):
+        """A plain shortcut (used by the tests)."""
+        import ctypes
+        link, file = self._open()
+        try:
+            self._call(link, 20, str(target), types=(ctypes.c_wchar_p,))
+            self._call(file, 6, str(path), 1, types=(ctypes.c_wchar_p, ctypes.c_int))
+        finally:
+            self._release(file)
+            self._release(link)
+
+    def set_icon(self, path, target, icon):
+        import ctypes
+        import ntpath
+        same = lambda a, b: ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(str(b)))
+        found, current, _ = self.read(path)
+        if not found or not same(found, target) or (current and same(current, icon)) or not _own_icon(current, target):
+            return False
+        link, file = self._open(path, writable=True)
+        try:
+            self._call(link, 17, str(icon), 0, types=(ctypes.c_wchar_p, ctypes.c_int))
+            self._call(file, 6, str(path), 1, types=(ctypes.c_wchar_p, ctypes.c_int))
+        finally:
+            self._release(file)
+            self._release(link)
+        ctypes.windll.shell32.SHChangeNotify(0x2000, 0x1005, ctypes.c_wchar_p(str(path)), None)      # SHCNE_UPDATEITEM, by path
+        return True

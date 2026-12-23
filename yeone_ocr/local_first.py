@@ -328,17 +328,24 @@ def _prefer_measured_plan(args, cli):
     to the others (they made ten times the mistakes on these books). A plan the user named stays the first choice."""
     from . import subscriptions
     from .claude_subscription import auth_mode
-    if (getattr(args, "local_ai_level", None) not in ("economy", "precise") or not getattr(args, "local_ai_double", False)
-            or (getattr(args, "local_ai_page", "off") or "off") not in ("auto", "prefer")
-            or getattr(args, "local_review_only", False)
-            or auth_mode(getattr(args, "local_ai_auth", None)) == "api"
-            or subscriptions.plan_choice(getattr(args, "local_ai_plan", None)) not in ("auto", "claude")
+    auth = auth_mode(getattr(args, "local_ai_auth", None))
+    page = getattr(args, "local_ai_page", "off") or "off"
+    # No page reading (the fast strategy, or only the pending checks): the plan answers the doubtful spans alone.
+    spans = getattr(args, "local_review_only", False) or (page == "off" and getattr(args, "local_ai_review", True))
+    if spans:
+        fits = auth != "api"
+    else:
+        fits = (auth != "api" and page in ("auto", "prefer") and getattr(args, "local_ai_double", False)
+                and getattr(args, "local_ai_level", None) in ("economy", "precise"))
+    if (not fits or subscriptions.plan_choice(getattr(args, "local_ai_plan", None)) not in ("auto", "claude")
             or not subscriptions.status("claude")["usable"]):
         return
     args.local_ai_plan = "claude"
     if getattr(args, "local_ai_split", False):
         args.local_ai_split = False
-        cli.log("  AI 쪽 판독: 시험한 책에서 가장 정확했던 Claude 구독으로 읽습니다(다른 구독에 쪽을 나눠 보내지 않음). "
+        cli.log(("  AI 의심 구간 검증: 시험한 책에서 가장 정확했던 Claude 구독이 먼저 맡습니다(다른 구독에 쪽을 나눠 보내지 않음). "
+                 if spans else
+                 "  AI 쪽 판독: 시험한 책에서 가장 정확했던 Claude 구독으로 읽습니다(다른 구독에 쪽을 나눠 보내지 않음). ") +
                 "바꾸려면 구독 선택에서 다른 구독을 직접 고르세요.")
 
 

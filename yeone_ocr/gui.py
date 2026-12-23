@@ -1445,10 +1445,11 @@ TAB_HINTS = ("스캔 PDF를 판독해 HWPX·문자 PDF로 만듭니다", "이미
 
 class App(ResultNavigation, tk.Tk):
     def __init__(self):
-        from .app_icon import apply_window_icon, set_windows_app_id
+        from .app_icon import apply_window_icon, refresh_shortcut_icons_later, set_windows_app_id
         set_windows_app_id()
         super().__init__()
         apply_window_icon(self)
+        refresh_shortcut_icons_later()
         self.title(f"{APP_NAME} · 연어OCR {__version__} — {ABOUT}")
         self.cfg = load_config()
         self._cfg_loaded = copy.deepcopy(self.cfg)             # 읽은 그대로 — 저장할 때 이 창이 바꾼 값만 파일에 얹는다(write_config)
