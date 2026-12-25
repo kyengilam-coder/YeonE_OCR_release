@@ -123,7 +123,7 @@ class QuickReviewWindow(_BookWindow):
         self.entry.bind("<Return>", self._typed)
         self.entry.bind("<Escape>", lambda _e: (self.show(), "break")[-1])
         self.bind("<Key>", self._key)
-        self.bind("<Control-z>", lambda _e: self.undo())
+        self.bind("<Control-z>", lambda e: None if e.widget is self.entry else self.undo())   # typing is not a decision
         self._enable()
         from .quick_review import QuickReview
         self.ask(lambda: QuickReview(pdf, work_dir, should_stop=self.stop.is_set), self._ready)
@@ -383,7 +383,7 @@ class GlyphFormsWindow(_BookWindow):
         ttk.Combobox(frame, textvariable=value, values=list(labels), state="readonly", width=20).pack(side="left", padx=8)
         shown = ttk.Label(frame, text="…")
         shown.pack(side="left")
-        self.rows.append({"forms": forms, "value": value, "labels": labels, "shown": shown})
+        self.rows.append({"forms": forms, "value": value, "was": value.get(), "labels": labels, "shown": shown})
 
     def _samples(self, forms):
         """A few printed samples of the characters, side by side."""
@@ -433,6 +433,8 @@ class GlyphFormsWindow(_BookWindow):
         from .glyph_rules import save
         change, mixed = dict(self.saved[0]), set(self.saved[1])
         for row in self.rows:
+            if row["value"].get() == row["was"]:
+                continue                                        # untouched: a rule this list cannot show stays
             forms = row["forms"]
             for form in forms:
                 change.pop(form, None)

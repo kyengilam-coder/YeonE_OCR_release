@@ -141,6 +141,8 @@ def reset_after(text: str, now=None) -> float | None:
             return None
         now = now or datetime.datetime.now()
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if 0 <= (now - target).total_seconds() < 600:
+            return 60.0                        # the reset the message names has just passed; not tomorrow's
         if target <= now:
             target += datetime.timedelta(days=1)
         return (target - now).total_seconds() + 60

@@ -1159,7 +1159,7 @@ def _wire_schema(schema, provider):
 
 
 def _strict_json(text):
-    if not isinstance(text, str) or len(text.encode("utf-8")) > 1_000_000:
+    if not isinstance(text, str) or len(text.encode("utf-8", "surrogatepass")) > 1_000_000:
         raise AIReviewError("AI 응답 형식 또는 크기가 올바르지 않습니다.")
     def pairs(items):
         out = {}
@@ -1171,7 +1171,8 @@ def _strict_json(text):
     def constant(_):
         raise AIReviewError("AI 응답에 유효하지 않은 숫자가 있습니다.")
     try:
-        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+        from .ai_page import whole_characters
+        return whole_characters(json.loads(text, object_pairs_hook=pairs, parse_constant=constant))
     except (ValueError, UnicodeError) as exc:
         raise AIReviewError("AI 응답 JSON을 검증하지 못했습니다.") from exc
 
@@ -1553,9 +1554,23 @@ def _visual_proposals(project, number, fingerprint, batch, policy):
     return out
 
 
+def _plan_seal(plan):
+    """A quick exact fingerprint of the same fields as _integrity (marshal keeps every value and the key order)."""
+    import marshal
+    return hashlib.sha256(marshal.dumps([asdict(plan.settings), asdict(plan.policy), list(plan.pages), plan.fingerprint,
+                                         list(plan.batches), plan.summary, plan._scope], 2)).digest()
+
+
 def _assert_scope(project, plan):
-    if plan._integrity != _integrity(plan.settings, plan.policy, plan.pages, plan.fingerprint, plan.batches, plan.summary, plan._scope):
-        raise AIReviewError("승인한 검증 계획이 변경됐습니다. 범위를 다시 확인하세요.")
+    # Checked four times per request: the canonical digest once, then the quick one while nothing changed.
+    try:
+        seal = _plan_seal(plan)
+    except ValueError:                          # a value marshal does not know
+        seal = None
+    if seal is None or getattr(plan, "_seal", None) != seal:
+        if plan._integrity != _integrity(plan.settings, plan.policy, plan.pages, plan.fingerprint, plan.batches, plan.summary, plan._scope):
+            raise AIReviewError("승인한 검증 계획이 변경됐습니다. 범위를 다시 확인하세요.")
+        object.__setattr__(plan, "_seal", seal)     # not a plan field: never saved
     project.validate_source()
     # Every change to a page goes through ComparisonProject._page, which bumps its version: pages whose
     # versions are those of the last successful comparison need no rebuilt scope (checked 4 times per call).
@@ -1711,6 +1726,8 @@ def run_plan(project, plan, *, api_key, should_stop=None, on_result=None, client
             if isinstance(result, BaseException):
                 raise result
             response_text, complete, response_metadata = result
+            from .ai_page import whole_characters
+            response_text = whole_characters(response_text)      # the project file cannot hold half a character
             record["response_text"] = response_text
             record["metadata"].update(response_metadata)
             record["metadata"]["response_complete"] = bool(complete)

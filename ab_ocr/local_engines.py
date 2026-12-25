@@ -295,6 +295,30 @@ def installed_run_unchanged(engine: str, engine_root, metadata: dict) -> bool:
     return True
 
 
+def _fit_model_boxes(payload, width, height):
+    """A vision model writes its boxes itself, and one that runs over the page edge must not cost the page
+    its text. Boxes are cut to the page; one with nothing left on it is dropped. The text stays whole."""
+    kept, cut, dropped = [], 0, 0
+    for word in payload["words"]:
+        box = word.get("bbox") if isinstance(word, dict) else None
+        if (not isinstance(box, list) or len(box) != 4
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in box)):
+            kept.append(word)                      # malformed: refused below
+            continue
+        fitted = [min(max(box[0], 0), width), min(max(box[1], 0), height),
+                  min(max(box[2], 0), width), min(max(box[3], 0), height)]
+        if fitted[0] >= fitted[2] or fitted[1] >= fitted[3]:
+            dropped += 1
+            continue
+        if fitted != box:
+            cut += 1
+            word = {**word, "bbox": fitted}
+        kept.append(word)
+    if cut or dropped:
+        payload["words"] = kept
+        payload["engine_metadata"]["boxes_fitted"] = {"cut": cut, "dropped": dropped}
+
+
 def parse_worker_result(path: Path, width: int, height: int, *, engine=None) -> dict:
     """Validate the worker boundary without changing text or geometry silently."""
     from .ocr import OCRError
@@ -307,6 +331,8 @@ def parse_worker_result(path: Path, width: int, height: int, *, engine=None) -> 
     if (("generation_complete" in payload["engine_metadata"] and type(completion) is not bool)
             or (engine in ("glmocr", "surya") and type(completion) is not bool)):
         raise OCRError("로컬 OCR 응답의 완료 상태가 올바르지 않습니다.")
+    if engine in ("glmocr", "surya"):
+        _fit_model_boxes(payload, width, height)
     for word in payload["words"]:
         if not isinstance(word, dict) or not isinstance(word.get("text"), str):
             raise OCRError("로컬 OCR 영역 텍스트 형식이 올바르지 않습니다.")
@@ -554,6 +580,7 @@ class RecognitionSession:
         self.max_requests, self.psm = max_requests, psm
         self.info = self.pin = self.worker = self.lease = self.folder = None
         self.active = False
+        self.started = False                       # a worker process ran at least once
         self.count = 0
         self.cleanup_failures = []
 
@@ -626,6 +653,7 @@ class RecognitionSession:
             argv = [info["executable"], "-I", "-B", "-X", "utf8", info["worker"], "--model-dir", info["model_dir"],
                 "--languages", self.languages, "--session-root", str(folder), "--max-requests", str(self.max_requests), *args]
             self.worker = WorkerProcess(argv, folder, should_stop=self.should_stop, timeout=self.timeout)
+            self.started = True
             self.count = 0
         except BaseException:
             self._release_batch()

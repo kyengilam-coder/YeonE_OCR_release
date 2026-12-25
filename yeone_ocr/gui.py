@@ -14,7 +14,7 @@ from . import __version__
 from . import gui_workspace as workspace
 from .gui_result_versions import ResultNavigation
 from .result_versions import OutputRun, latest_document, review_summary
-from .progress import STAGE_NAMES, Tracker, fmt_duration, fmt_elapsed
+from .progress import NO_ETA, STAGE_NAMES, Tracker, fmt_duration, fmt_elapsed
 from .providers import DEFAULT_MODELS, PROVIDER_LABELS, ENV_KEYS, KEY_URLS
 from .presets import (ALIASES, BUILTIN, DEFAULT_PRESET, PresetError, export_builtin, load_preset, preset_choices, preset_label,   # 표준 라이브러리만 — 창이 바로 뜬다
                       resolve_preset, template_suggests)
@@ -22,6 +22,7 @@ from .rule_library import rules_dir, ensure_examples, library_choices, save_rule
 from .book_output import LAYOUT_LABELS, select_template
 from .runtime import is_frozen, is_installed_bundle, can_replace_executable, safe_output_path, external_dll_search
 from .gui_book_ocr import effective as book_option
+from .book_queue import BookQueue, NeedsAnswer
 from .state import (BOOK_DOCUMENT, BOOK_OCR, BOOK_SETTINGS, INTERNAL_DIR, LAST_COST, clean_book_values, has_flat_work, load_book_settings, public_root,
                     save_book_settings, tidy_result_dir, work_dir_in, write_atomic)   # 표준 라이브러리만(무거운 모듈은 그 안에서 늦게 부른다)
 
@@ -42,7 +43,7 @@ DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini",
             "local_gpu_engines": None,                              # None: YEONE_OCR_GPU_ENGINES 를 따름(기본 켬)
             "local_engine_parallel": 0,
             "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": False, "gemini_subscription_model": "", "local_resume": "unfinished",
-            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 2, "local_ai_level": "economy", "local_ai_limit": "provisional",
+            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 4, "book_queue": [], "local_ai_level": "economy", "local_ai_limit": "provisional",
             "simple_view": True}                                    # 간단히 보기(원본 → 인식 → 결과만) — 명령 띠의 '자세히'로 끈다
 OCR_STRATEGY_LABELS = {"local-first": "로컬 먼저 · 설정에 따라 AI 판독·검증",
                        "local-fast": "빠른 로컬 OCR · AI 사용 안 함",
@@ -107,7 +108,7 @@ PDF에서 편집용 HWPX와 문자 PDF 만들기
 """
 
 
-SPEED_DEFAULTS_VERSION = 6  # 2: 0.4.1 동시 6(자동 조절)·2차 모델 auto·2차 생각 줄이기 / 3: 0.4.4 쪽 끝 확인 목록 없음 / 4: 0.6.0 조각 8줄 묶음·2차 조각 고해상 / 5: 0.6.2 조각 해상도 3단(media_res) / 6: 0.6.8 동시 8·책갈피 교정 정책 '확실한 것만'
+SPEED_DEFAULTS_VERSION = 7  # 2: 0.4.1 동시 6(자동 조절)·2차 모델 auto·2차 생각 줄이기 / 3: 0.4.4 쪽 끝 확인 목록 없음 / 4: 0.6.0 조각 8줄 묶음·2차 조각 고해상 / 5: 0.6.2 조각 해상도 3단(media_res) / 6: 0.6.8 동시 8·책갈피 교정 정책 '확실한 것만'
 CLOSE_WAIT_SEC = 15.0       # 저장 대기가 길어지면 안내를 바꾸는 시점
 PENDING_MAX = 30            # 결과 폴더가 아직 없는 책의 설정을 기억해 두는 책 수(전체 설정의 book_pending)
 
@@ -142,6 +143,8 @@ def upgrade_config(cfg: dict, raw: dict | None = None) -> dict:
             cfg["workers"] = DEFAULTS["workers"]
         if cfg.get("collate_policy", "all") == "all":
             cfg["collate_policy"] = DEFAULTS["collate_policy"]
+    if ver < 7 and str(raw.get("local_ai_pages", 2)) == "2":   # 엔진이 쉬지 않게 된 뒤로는 AI 두 쪽이 전체를 늦춘다 — 옛 기본값만 올린다
+        cfg["local_ai_pages"] = DEFAULTS["local_ai_pages"]
     if "media_high" in cfg:                                   # 0.6.0~0.6.1 의 켬/끔 → 3단 선택 (load_config 가 DEFAULTS 를 먼저 섞으므로 setdefault 가 아니라 대입)
         cfg["media_res"] = "high" if cfg.pop("media_high") else "default"
     cfg.setdefault("media_res", DEFAULTS["media_res"])
@@ -196,14 +199,41 @@ def remember_provider(cfg: dict, reader: str, model: str, key: str, second_model
     cfg.setdefault("provider_settings", {})[reader] = {"model": model, "api_key": key, "second_model": second_model}
 
 
-def load_config() -> dict:
+def load_config(*, strict: bool = False) -> dict:
+    """The saved settings over the defaults. A file that is damaged is kept beside it (.broken) before the
+    defaults take its place. A file that is there but cannot be read just now (a virus scanner, another
+    window) raises with ``strict``: saving over it would replace every setting, API keys too."""
     cfg = dict(DEFAULTS); raw: dict = {}
     try:
-        got = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        cfg.update(got)
-        raw = got if isinstance(got, dict) else {}
-    except Exception:
+        for attempt in range(5):
+            try:
+                data = CONFIG_PATH.read_bytes()
+                break
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * 2 ** attempt)
+        try:
+            got = json.loads(data.decode("utf-8-sig"))          # Notepad may save the file with a BOM
+            if not isinstance(got, dict):
+                raise ValueError("settings are not an object")
+        except ValueError:
+            kept = CONFIG_PATH.with_name(CONFIG_PATH.name + ".broken")
+            if data.strip() and not (kept.is_file() and kept.read_bytes() == data):
+                kept.write_bytes(data)
+                try:
+                    os.chmod(kept, 0o600)                       # it may hold API keys, like the file itself
+                except OSError:
+                    pass
+        else:
+            cfg.update(got); raw = got
+    except FileNotFoundError:
         pass
+    except OSError:
+        if strict:
+            raise
     return upgrade_config(cfg, raw)
 
 
@@ -216,7 +246,14 @@ def save_config(cfg: dict) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(cfg, ensure_ascii=False, indent=1))
-        os.replace(tmp, CONFIG_PATH)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, CONFIG_PATH)
+                break
+            except PermissionError:                             # Windows: another program is reading the file just now
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * 2 ** attempt)
     finally:
         try:
             tmp.unlink(missing_ok=True)
@@ -261,8 +298,29 @@ def write_config(app) -> None:
     loaded = vars(app).get("_cfg_loaded") if hasattr(app, "__dict__") else None
     if loaded is None:
         save_config(app.cfg); return
-    save_config(merge_config(load_config(), loaded, app.cfg))
+    save_config(merge_config(load_config(strict=True), loaded, app.cfg))
     app._cfg_loaded = copy.deepcopy(app.cfg)                   # 다음 저장은 이 시점 이후 바뀐 값만 얹는다(메모리 값은 그대로 — 화면 칸과 같다)
+
+
+def whole_number(var, kept, low: int, high: int) -> int:
+    """The whole number typed in a settings field. Anything else ("8장") goes back to the value kept
+    before, in the field too: it must not stop a run from starting or the window from closing."""
+    try:
+        kept = int(kept)
+    except (TypeError, ValueError):
+        kept = low
+    text = str(var.get() or "").strip()
+    try:
+        value = int(text)
+    except ValueError:
+        value = kept
+    value = min(high, max(low, value))
+    if text != str(value):
+        try:
+            var.set(str(value))
+        except Exception:
+            pass
+    return value
 
 
 def missing_template(app) -> str:
@@ -547,6 +605,7 @@ PRESET_HINTS = {"basic": "대제목·중제목·소제목 · 문단-1~5", "regio
 # 실행 카드(디자인 명세 §6.1): 두 실행은 모두 판독부터 해서 돈이 든다(인주) — HWPX 가 주(채움 48), 문자 PDF 가 버금(테두리 40), [■ 중지]는 둘 아래 하나
 RUN_TEXT, RUN_PDF_TEXT = "OCR 시작", "문자 PDF 만들기"
 RESUME_TEXT = '남은 쪽 OCR 이어서 하기'
+AGAIN_TEXT = '모두 읽음 · 다시 실행'
 REVIEW_ONLY_TEXT = '보류된 AI 검증만 이어서 하기'
 EXPORT_TEXT = '기타 ▾'
 RUN_TIP = ("준비 → 판독(1차·2차) → 3차 글자 판별 → 문서 → 검수 화면 → 보고까지 이어서 합니다. "
@@ -594,22 +653,22 @@ def finish_caption(rc, cmd: str, failed: bool, pages=()) -> str:
     pages 는 실패한 쪽(앞 다섯까지 적음 — 큰 숫자 줄의 '실패 1쪽(9쪽)'과 같게)."""
     kind = finish_words(rc)[0]
     pdf = cmd == "run-pdf"
-    again = "[문자 PDF 만들기]" if pdf else "[HWPX 만들기]"
+    again = "[문자 PDF 만들기]" if pdf else f"[{RESUME_TEXT}]"
     if cmd not in ("run", "run-pdf"):
         return READY_CAP
     if kind == "ok":
-        return "끝났습니다. 문자 PDF를 열었습니다 — 〔 〕 자리는 검수 화면에서 보십시오." if pdf else "끝났습니다. 결과는 HWPX와 검수 화면에서 보십시오."
+        return "끝났습니다. 문자 PDF를 열었습니다 — 〔 〕 자리는 검수 화면에서 보십시오." if pdf else "끝났습니다. [빠른 교정]으로 의심 글자를 확인한 뒤 [HWPX로 출력]을 누르세요."
     if rc == 3 and failed:
         which = f"실패한 {', '.join(map(str, pages[:5]))}{'…' if len(pages) > 5 else ''}쪽만" if pages else "실패한 쪽만"
-        return (f"{again}를 다시 누르면 {which} 다시 판독하고 " + ("문자 PDF를" if pdf else "문서를") + " 새로 만듭니다. 누르면 먼저 예상 비용을 묻습니다.")
+        return (f"{again}를 누르면 {which} 다시 판독하고 " + ("문자 PDF를" if pdf else "문서를") + " 새로 만듭니다. 누르면 먼저 예상 비용을 묻습니다.")
     if rc == 3:
         return "진행 기록의 주의 줄을 확인하십시오."
     if rc == 4:
-        return f"{again}를 다시 누르면 3차 판별을 이어서 합니다."
+        return f"[{AGAIN_TEXT}]을 누르면 3차 판별을 이어서 합니다."
     if rc == 5:
         return "교정 기록은 [결과 폴더]의 out 폴더에 있습니다."
     if kind == "stopped":
-        return ("판독 기록은 보존 — PDF 저장·검증 전에 멈추면 이전 완성 PDF를 그대로 둡니다. " if pdf else "") + f"멈춘 곳부터 이어서 합니다. {again}를 다시 누르면 남은 쪽부터."
+        return ("판독 기록은 보존 — PDF 저장·검증 전에 멈추면 이전 완성 PDF를 그대로 둡니다. " if pdf else "") + f"멈춘 곳부터 이어서 합니다. {again}를 누르면 남은 쪽부터."
     return "진행 기록의 오류: 줄을 확인하십시오."
 
 
@@ -2229,7 +2288,7 @@ class App(ResultNavigation, tk.Tk):
         self.v_local_resume = tk.StringVar(value=saved_resume if saved_resume in RESUME_CHOICES else RESUME_LABELS['unfinished'])
         self.v_local_ai_parallel = tk.StringVar(value=str(self.cfg.get("local_ai_parallel", 3)))
         self.v_local_ai_split = tk.BooleanVar(value=bool(self.cfg.get("local_ai_split", True)))
-        self.v_local_ai_pages = tk.StringVar(value=str(self.cfg.get("local_ai_pages", 2)))
+        self.v_local_ai_pages = tk.StringVar(value=str(self.cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"])))
         self.v_local_ai_level = tk.StringVar(value=AI_LEVEL_LABELS.get(self.cfg.get("local_ai_level"), AI_LEVEL_LABELS["economy"]))
         self.v_local_ai_limit = tk.StringVar(value=AI_LIMIT_LABELS.get(self.cfg.get("local_ai_limit"), AI_LIMIT_LABELS["provisional"]))
         self.v_local_ai_max_calls = tk.StringVar(value=str(self.cfg.get("local_ai_max_calls", 20)))
@@ -2284,6 +2343,9 @@ class App(ResultNavigation, tk.Tk):
         self.select_tab(0)
         self._build_actions()                                               # 실행 카드·장부(일반·이미지) · 교정 실행 카드(책갈피) · 설정 탭 바닥 줄
         self._prog_card = self._build_progress_card(self._work)
+        from .gui_page_view import PageView
+        self._page_view = PageView(self, self._work)                        # 원본 쪽과 읽은 글(일반 OCR 에 원본이 있을 때)
+        self._queue_card = self._build_queue_card(self._work)               # 이어서 읽을 책
         self._adv_card = self._build_tools_card(self._work)
         self._log_card = self._build_log_card(host)                         # 기록 카드는 하나 — 보이는 탭의 왼쪽 열로 옮긴다(_place_cards)
         self._reader_changed()
@@ -2454,6 +2516,7 @@ class App(ResultNavigation, tk.Tk):
             Tip(box, "절약: 가장 정확한 모델로 쪽마다 한 번만 읽고, AI가 확신하지 못한 글자와 로컬 엔진이 비슷한 글자·용량·부정사를 "
                      "다르게 읽은 곳을 빨강으로 표시합니다. 표시가 없는 오류도 있을 수 있습니다. Claude 구독이 있으면 Claude만 쓰며 쪽을 나눠 보내지 않습니다. "
                      "정밀: 두 모델이 따로 읽고 다른 글자를 확대해 다시 확인합니다(쪽당 요청 보통 3회). 남는 오류 수는 절약과 비슷하고, 확인할 빨강 표시가 줄어듭니다(사용량은 약 2배). "
+                     "절약은 처음 읽는 쪽에 빠른 로컬 엔진(Tesseract) 하나만 대조용으로 써서 빠르고, 정밀은 설치된 엔진을 모두 씁니다. "
                      "시험에서 쪽당 오류는 깨끗한 47쪽 0.3자, 일부러 흐리게 한 9쪽 1.4자였습니다. "
                      "Claude 구독이 없으면 절약을 골라도 두 번 읽습니다.", self)
             return box
@@ -2501,7 +2564,7 @@ class App(ResultNavigation, tk.Tk):
                     "엔진을 마친 쪽은 차례대로 계정에 넘어갑니다. 쪽 수만큼 빨라지며 총 사용량은 같고 한도(5시간·주간·하루)가 그만큼 "
                     "빨리 찹니다. 한 쪽 안에서는 쪽 판독과 검증 요청(「동시 AI 요청」)을 함께 보냅니다. 1 = 계정마다 한 쪽씩.", self)
             return f
-        R["ai_pages"] = row(b, "계정이 함께 맡는 쪽", "구독 계정 하나가 AI 판독·검증을 함께 진행하는 쪽 수(1~4, 기본 2) · 빠르지만 한도가 빨리 참", ai_pages)
+        R["ai_pages"] = row(b, "계정이 함께 맡는 쪽", "구독 계정 하나가 AI 판독·검증을 함께 진행하는 쪽 수(1~4, 기본 4) · 빠르지만 한도가 빨리 참", ai_pages)
         # 상태 글(계정마다 ● 사용 가능 …)은 설명 줄 자리에 — 칸 너비에 맞춰 줄바꿈되고, 단추 둘만 오른쪽(좁은 두 열에서 [연결 시험]이 잘리던 것)
         R["plans"] = row(b, "로그인 상태", "설정 탭을 열면 확인합니다", plans_status)
         self.l_plans = R["plans"]["desc"]
@@ -3379,8 +3442,8 @@ class App(ResultNavigation, tk.Tk):
             pv.set_empty_widget(pb)
             w["counts_line"] = self._counts_line(ident); w["counts_line"]["frame"].grid(row=3, column=0, sticky="w", pady=(gap, 0))
         else:
-            cf = tk.Frame(ident, bg=C["PANEL"])
-            cf.grid(row=1, column=0, sticky="ew", pady=(gap, 0))
+            cf = w["counts_box"] = tk.Frame(top, bg=C["HERO"])                  # 제목 띠 안 — 아래 쪽 보기에 자리를 준다
+            cf.pack(side="right", before=tt, padx=(P(12), P(4)))
             w["counts"] = workspace.metrics(self, cf)
             # 원본 경로(가운데 줄임 · 풍선 전체 경로 · 오른쪽 클릭 '경로 복사')
             pr = w["path_row"] = tk.Frame(ident, bg=C["PANEL"]); pr.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
@@ -3394,7 +3457,7 @@ class App(ResultNavigation, tk.Tk):
         br = tk.Frame(ident, bg=C["PANEL"]); br.grid(row=4, column=0, sticky="ew", pady=(gap, 0))
         # 간단히 보기의 쪽 범위(단추 줄 오른쪽 끝 — 자세히 보기에서는 '이 책의 설정' 판의 칸을 쓴다. 같은 변수라 값은 하나)
         sp = w["simple_pages"] = tk.Frame(br, bg=C["PANEL"])
-        L(sp, "쪽 범위", "BODY", "MUTED").pack(side="left", padx=(0, P(8)))
+        L(sp, "쪽 범위 (비우면 전체)", "BODY", "MUTED").pack(side="left", padx=(0, P(8)))
         se = ttk.Entry(sp, textvariable=variables["pages"], width=12); se.pack(side="left")
         self._lock_entries.append(se)
         Tip(se, "판독할 쪽. 비우면 원본 전체 · 예 1-5, 8", self)
@@ -3411,6 +3474,8 @@ class App(ResultNavigation, tk.Tk):
             w["pick"] = self._btn(buttons, "PDF 고르기…", self.choose_pdf, tip="판독할 스캔 PDF를 고릅니다.")
             w["rules"] = self._btn(buttons, "이 책 설정…", lambda: App.make_book_rule(self),
                                    tip="쪽 범위, 인식 문자, 편집 정교화, 양식과 책별 규칙을 이 PDF에 저장합니다.")
+            w["more"] = self._btn(buttons, "여러 권 이어 읽기…", lambda: App.add_to_queue(self), lock=False,
+                                  tip="이 책이 끝나면 같은 방식으로 이어서 읽을 PDF를 고릅니다.")
             w["source"] = self._btn(buttons, "원본 보기", self.open_source, lock=False, tip="고른 원본 PDF를 엽니다 — 열기만 하므로 실행 중에도 눌립니다.")
             buttons.bind('<Configure>',lambda event:App._fit_rule_actions(self,w,event.width))
             App._fit_rule_actions(self,w,1)
@@ -3480,7 +3545,7 @@ class App(ResultNavigation, tk.Tk):
         sv.bind("<Configure>", lambda ev: App._fit_save_row(self, w, ev.width))
 
     def _fit_rule_actions(self, w, width):
-        keys=('pick','rules','source')
+        keys=('pick','rules','more','source')
         columns=len(keys) if width>=sum(w[k].winfo_reqwidth()+self.px(8) for k in keys) else 2
         if w.get('rule_action_columns')==columns: return
         w['rule_action_columns']=columns
@@ -3689,6 +3754,9 @@ class App(ResultNavigation, tk.Tk):
             App._sync_progress(self)
             App._apply_source_lock(self)
             App._sync_settings(self)
+            if bool(vars(self).get("_page_shown")) != (vars(self).get("_selected_tab", 0) == 0 and bool(self.pdf())):
+                App._place_cards(self)
+            App._sync_page_view(self)
         except tk.TclError:
             pass
 
@@ -3761,7 +3829,7 @@ class App(ResultNavigation, tk.Tk):
             else:
                 w["path_row"].grid_remove()
             w["pick"].configure(style="TButton" if pdf else "Ink.TButton")
-            w["rules"].configure(style="Ink.TButton" if pdf else "TButton")
+            w["rules"].configure(style="TButton")
         w["out_label"].configure(text="현재 결과의 문서 폴더" if pdf else "문서 폴더 · 원본을 고르면 표시됩니다")
         # 이 책의 설정 판
         if locked:
@@ -3900,12 +3968,17 @@ class App(ResultNavigation, tk.Tk):
                   tip="판독기·모델·자동 교정·문서 옵션(모든 책 공통)과 이 책의 설정을 설정 탭에서 고칩니다.").pack(side="right")
         top = tk.Frame(b, bg=C["PANEL"]); top.grid(row=1, column=0, sticky="ew", pady=(P(6), 0))
         self.l_run_summary = L(top, "", "CAP", "MUTED", wrap=True); self.l_run_summary.pack(fill="x")
+        note = self._quick_note = ttk.Frame(top, style="Quiet.TFrame", padding=(P(12), P(8)))      # 빠른 방식일 때만
+        self.l_quick_note = L(note, "", "CAP", "INK", "QUIET", wrap=True); self.l_quick_note.pack(fill="x")
+        self.b_accurate = self._btn(note, "정확한 방식으로 바꾸기", lambda: App.use_accurate_reading(self), style="QLink.TButton",
+                                    tip="인식 방식을 「로컬 먼저」, 이어서 할 때를 「남은 쪽」으로 바꿉니다. 이미 읽은 엔진 판독은 다시 쓰고 Claude가 쪽 전체를 새로 읽습니다.")
+        self.b_accurate.pack(anchor="w", pady=(P(4), 0))
         Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Claude → Antigravity(Google) → ChatGPT 순으로 "
                                 "씁니다(API 요금 없음). 구독을 쓸 수 없어도(한도·로그인 풀림) 유료 API로 자동 전환하지 않습니다. "
                                 "구독 판독을 끄면 설정 「AI 판독기」 ② 의 API 키와 모델을 씁니다(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
         from . import gui_document_actions
-        from .gui_document_actions import start_ocr, choose_export, export_menu
-        self.b_run = self._btn(b, RUN_TEXT, lambda: start_ocr(self), style="Seal.TButton", tip=RUN_TIP)
+        from .gui_document_actions import choose_export, export_menu
+        self.b_run = self._btn(b, RUN_TEXT, self.do_run, style="Seal.TButton", tip=RUN_TIP)
         self.b_run.grid(row=2, column=0, sticky="ew", pady=(P(12), 0))
         section = tk.Frame(b, bg=C["PANEL"])
         section.grid(row=4, column=0, sticky="ew", pady=(P(20), P(10)))
@@ -3921,8 +3994,8 @@ class App(ResultNavigation, tk.Tk):
                                        style="SealOut.TButton", tip="저장된 판독 기록에 이 책의 문서 짜임과 양식을 적용합니다.")
         self.b_run_pdf = self._btn(exports, RUN_PDF_TEXT, lambda: choose_export(self, pdf_only=True), padding=(P(4), P(4)),
                                    style="SealOut.TButton", tip="저장된 판독 기록으로 검색 가능한 PDF를 만듭니다.")
-        self.b_hwpx_export.grid(row=0, column=0, sticky="ew", padx=(0, P(4)))
-        self.b_run_pdf.grid(row=0, column=1, sticky="ew", padx=(P(4), 0))
+        self.b_hwpx_export.grid(row=0, column=0, sticky="nsew", padx=(0, P(4)))
+        self.b_run_pdf.grid(row=0, column=1, sticky="nsew", padx=(P(4), 0))
         from .gui_hwpx_layout import add_controls
         add_controls(self, actions)
         stops = self._stop_row = tk.Frame(b, bg=C["PANEL"])
@@ -3944,9 +4017,8 @@ class App(ResultNavigation, tk.Tk):
         self.b_review_tools.pack(side="right")
         ai_editor = self.b_ai_editor = self._btn(opens, "AI 문서 편집", lambda: gui_document_actions.open_ai_document_editor(self),
             tip="원본 PDF와 HWPX를 열고 자연어로 편집한 결과를 미리 봅니다.",
-            style="Ink.TButton", image=(workspace.icon(self, "ai", "GLOW"), "disabled", workspace.icon(self, "ai", "EDGE")),
-            compound="left", padding=(P(6), P(7)))
-        ai_editor.grid(row=2, column=0, columnspan=2, sticky="ew")
+            padding=(P(6), P(5)))
+        ai_editor.grid(row=6, column=1, sticky="ew", padx=(P(3), 0), pady=(P(6), 0))
         self.b_open_hwpx = self._btn(opens, "HWPX 열기", self.open_hwpx, lock=False, tip="이 원본의 가장 최근 완성 HWPX를 엽니다(중간 저장본은 제외). " + COPY_TIP)
         self.b_open_pdf = self._btn(opens, "문자 PDF 열기", self.open_textlayer, lock=False, tip="이 원본에서 마지막으로 만든 찾기·복사가 되는 PDF를 엽니다. " + COPY_TIP)
         self.b_open_review = self._btn(opens, "검수 화면", self.open_review, lock=False, tip="원본 위에 영역 상자를 그린 검수 화면(review.html)을 엽니다(열기만 함).")
@@ -3960,13 +4032,14 @@ class App(ResultNavigation, tk.Tk):
             btn.configure(padding=(P(6), P(5)))
             btn.grid(row=3 + k // 2, column=k % 2, sticky="ew", padx=(0, P(3)) if k % 2 == 0 else (P(3), 0), pady=(P(6), 0))
         from .gui_quick_review import open_glyph_forms, open_quick_review
-        self.b_quick_review = self._btn(opens, "빠른 교정", lambda: open_quick_review(self),
+        self.b_quick_review = self._btn(opens, "의심 글자 확인 · 빠른 교정", lambda: open_quick_review(self), style="Ink.TButton",
             tip="의심 글자만 원본 그림과 함께 차례로 보여 줍니다. Enter는 그대로, 숫자는 후보로 고침, 직접 써넣을 수도 있습니다.")
         self.b_glyph_forms = self._btn(opens, "이 책의 자형", lambda: open_glyph_forms(self),
             tip="淸/清처럼 책마다 다르게 인쇄되는 글자의 모양을 이 책에 맞게 한 번 정하면 HWPX와 문자 PDF 전체에 적용합니다.")
-        for k, btn in enumerate((self.b_quick_review, self.b_glyph_forms)):
-            btn.configure(padding=(P(6), P(5)))
-            btn.grid(row=6, column=k, sticky="ew", padx=(0, P(3)) if k == 0 else (P(3), 0), pady=(P(6), 0))
+        self.b_quick_review.configure(padding=(P(6), P(7)))
+        self.b_quick_review.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.b_glyph_forms.configure(padding=(P(6), P(5)))
+        self.b_glyph_forms.grid(row=6, column=0, sticky="ew", padx=(0, P(3)), pady=(P(6), 0))
         self._build_result_selector(opens)
         self._file_actions = (head, top, self.b_run, section, actions, opens)
         self._export_choices = exports
@@ -3987,7 +4060,7 @@ class App(ResultNavigation, tk.Tk):
         self._led_cap_below = False
         head.bind("<Configure>", lambda _e: App._place_led_cap(self), add="+")
         self.b_estimate = self._btn(head, "비용 미리 보기", self.do_estimate, style="Link.TButton",
-                                    tip="[HWPX 만들기]의 판독·3차 판별·합의 의심·문맥 교정 호출·토큰·금액을 한 창에 어림합니다"
+                                    tip="OCR 실행의 판독·3차 판별·합의 의심·문맥 교정 호출·토큰·금액을 한 창에 어림합니다"
                                         "(기록 있는 쪽은 정확히, 새로 읽을 쪽은 이 책 평균으로). 아무것도 쓰지 않고 결과 폴더도 만들지 않습니다.")
         self.b_estimate.pack(side="right")
         ch = self._led_choice = tk.Frame(lb, bg=C["PANEL"])               # '이번 실행: **예 · 모두 실행** · HWPX'(굵은 데가 있는 짧은 줄)
@@ -4026,6 +4099,13 @@ class App(ResultNavigation, tk.Tk):
         self._src_open = [self.b_open_hwpx, self.b_open_pdf, self.b_open_review, self.b_open_work, self.b_open_result_editor]
         return run
 
+    def use_accurate_reading(self) -> None:
+        self.v_ocr_strategy.set(OCR_STRATEGY_LABELS["local-first"])
+        self.v_local_resume.set(RESUME_LABELS["unfinished"])
+        self.v_local_ai_subscription.set(True)
+        self.save_settings(quiet=True)
+        App._schedule_cards(self)
+
     def _sync_run_card(self) -> None:
         """실행 카드의 글: 판독기·모델 한 줄, 상태 줄(중지를 누른 뒤·끝난 뒤·원본이 없을 때만), 캡션(실행 전·실행 중·원본 없음·끝난 뒤),
         끝난 뒤 그 실행의 결과 단추 강조(HWPX → [HWPX 열기], 문자 PDF → [문자 PDF 열기], rc 5 → [결과 폴더]), 실행 중 사본 안내."""
@@ -4035,6 +4115,15 @@ class App(ResultNavigation, tk.Tk):
         P = self.px
         running = bool(self.running); has = bool(self.pdf()); res = d.get("_run_result")
         self.l_run_summary.configure(text=App._ai_summary(self))
+        quick = {"local-fast": "빠른 방식: AI를 쓰지 않아 틀린 글자가 훨씬 많습니다.",
+                 "local-fast-review": "빠른 방식: AI가 의심 구간만 봅니다. 쪽 전체를 읽는 방식보다 틀린 글자가 많습니다."}.get(
+                     App._ocr_strategy(self) if vars(self).get("v_ocr_strategy") is not None else "")
+        if quick:
+            self.l_quick_note.configure(text=quick + (" 끝난 뒤 정확한 방식으로 바꿀 수 있습니다." if running else ""))
+            (self.b_accurate.pack_forget if running else self.b_accurate.pack)(**({} if running else {"anchor": "w", "pady": (P(4), 0)}))
+            self._quick_note.pack(fill="x", pady=(P(8), 0))
+        else:
+            self._quick_note.pack_forget()
         from .gui_hwpx_layout import sync_controls
         sync_controls(self)
         if "_stop_row" in d:
@@ -4051,8 +4140,9 @@ class App(ResultNavigation, tk.Tk):
             has_saved = records or (coverage and coverage[0] == self.pdf() and coverage[2])
             resume = has_saved and counts.get('to_read', 1)
             chosen = has and d.get("_active_input") == 2 and self.v_pages.get().strip()
-            text = ("선택한 쪽 OCR 이어하기" if resume else "선택한 쪽 OCR 시작") if chosen else (RESUME_TEXT if resume else RUN_TEXT)
-            self.b_run.configure(text=text)
+            text = ("선택한 쪽 OCR 이어하기" if resume else "선택한 쪽 OCR 시작") if chosen else App._run_look(self)[0]
+            self.b_run.configure(text=text, style=App._run_look(self)[1])
+            self.b_hwpx_export.configure(style="Seal.TButton" if App._run_look(self)[0] == AGAIN_TEXT else "SealOut.TButton")
         parts = []
         if running and d.get("_stop_requested"):
             parts = [(self.v_status.get(), "plain")]
@@ -4126,6 +4216,13 @@ class App(ResultNavigation, tk.Tk):
         if int(t.cget("height")) != n:
             t.configure(height=n)
 
+    def _run_look(self) -> tuple[str, str]:
+        """주 실행 단추의 글과 모양: 남은 쪽이 없으면 채움을 [HWPX로 출력]에 넘긴다(채운 단추는 다음에 할 일 하나)."""
+        counts = vars(self).get("_counts") or {}
+        if counts.get("records") and counts.get("to_read") == 0:
+            return AGAIN_TEXT, "SealOut.TButton"
+        return (RESUME_TEXT if counts.get("records") and counts.get("to_read") else RUN_TEXT), "Seal.TButton"
+
     def _sync_run_slot(self) -> None:
         """도는 실행의 자리만 잠긴 모양(SEAL_SOFT · 자물쇠 · '… · {단계} 중'), 다른 실행은 꺼짐 — 단추 자리는 바뀌지 않는다(디자인 명세 §5.2·§7.1·§7.2).
         한 번에 인식이 아닌 명령(start)은 주 실행 자리에 '{명령} 중'. 키 확인·이미지 묶기처럼 명령이 없는 잠금은 둘 다 꺼진 모양으로 둔다."""
@@ -4133,15 +4230,15 @@ class App(ResultNavigation, tk.Tk):
         if b1 is None or b2 is None:
             return
         if not self.running:
-            counts = d.get('_counts') or {}
-            b1.configure(style="Seal.TButton", text=RESUME_TEXT if counts.get('records') and counts.get('to_read') else RUN_TEXT, image="")
+            text, style = App._run_look(self)
+            b1.configure(style=style, text=text, image="")
             b2.configure(style="SealOut.TButton", text=RUN_PDF_TEXT, image="")
             return
         cmd = d.get("_running_cmd") or ""
         stage = getattr(d.get("tracker"), "stage", "") or ""
         doing = (STAGE_NAMES.get(stage, stage) if stage else "시작") + " 중"
         if d.get("_run_local_first") and stage == "read":
-            doing = "로컬 판독·구간 검증 중"
+            doing = "읽는 중"
         # 잠긴 단추(disabled)에 그림만 주면 ttk 가 그 위에 바탕색 점무늬(stipple)를 덮는다(Tk 는 macOS 에서만 건너뜀) — 잠긴 상태의 그림을 따로 준다.
         lock = (self.icons["lock_seal"], "disabled", self.icons["lock_seal"])
         def fit(b, texts: tuple[str, ...], font: str) -> str:
@@ -4664,14 +4761,14 @@ class App(ResultNavigation, tk.Tk):
             w.bind("<Configure>", lambda _e: App._fit_big(self), add="+")
         self._big_rparts = tk.Frame(right, bg=C["PANEL"]); self._big_rparts.pack(side="left", anchor="s")
         self.b_big_est = self._btn(right, "비용 미리 보기", self.do_estimate, style="Link.TButton",
-                                   tip="[HWPX 만들기]의 호출·금액을 어림합니다 — 아무것도 쓰지 않고 결과 폴더도 만들지 않습니다.")
+                                   tip="OCR 실행의 호출·금액을 어림합니다 — 아무것도 쓰지 않고 결과 폴더도 만들지 않습니다.")
         self._big_spec = self._right_spec = None
         # 쪽 띠: 칸(손으로 그린 Canvas) + 눈금 / 범례 + '칸을 누르면 …'
         strip = self._strip = tk.Frame(b, bg=C["PANEL"])
         self.c_strip = tk.Canvas(strip, height=P(18) + P(2) + P(16), bg=C["PANEL"], highlightthickness=0, bd=0, width=P(40), cursor="hand2")
         self.c_strip.pack(fill="x")
         leg = tk.Frame(strip, bg=C["PANEL"]); leg.pack(fill="x", pady=(P(4), 0))
-        L(leg, "칸을 누르면 그 쪽의 쪽별 상태", "CAP", "MUTED").pack(side="right")
+        L(leg, "칸을 누르면 그 쪽 보기", "CAP", "MUTED").pack(side="right")
         self.c_legend = tk.Canvas(leg, height=P(16), bg=C["PANEL"], highlightthickness=0, bd=0, width=P(40))
         self.c_legend.pack(side="left", fill="x", expand=True)
         self._strip_pages: list[int] = []; self._strip_marks: dict[int, str] = {}; self._strip_cells = (1, [])
@@ -4696,6 +4793,156 @@ class App(ResultNavigation, tk.Tk):
         L(link, "넘길 곳", "CAP", "MUTED").pack(side="right", padx=(0, P(6)))
         self._ai_targets: dict[str, str | None] = {AI_NEXT_AUTO: None}
         return card
+
+    def _build_queue_card(self, parent) -> ttk.Frame:
+        P = self.px
+        waiting = self.cfg.get("book_queue")
+        self._books = BookQueue([p for p in waiting if isinstance(p, str)] if isinstance(waiting, list) else ())
+        card = ttk.Frame(parent, style="Card.TFrame", padding=(P(20), P(8), P(16), P(8)))
+        self.l_queue = self._lab(card, "", "BODY"); self.l_queue.pack(side="left")
+        self.b_queue_clear = self._btn(card, "목록 비우기", lambda: App.clear_queue(self), style="Link.TButton", lock=False)
+        self.b_queue_clear.pack(side="right")
+        self.b_queue_go = self._btn(card, "이어 읽기 시작", lambda: App.resume_queue(self), style="Link.TButton", lock=False,
+                                    tip="목록의 첫 책부터 차례로 읽습니다. 지금 읽는 책이 있으면 그 책이 끝난 뒤에 시작합니다.")
+        self._btn(card, "책 더하기…", lambda: App.add_to_queue(self), style="Link.TButton", lock=False,
+                  tip="지금 책이 끝나면 같은 방식으로 이어서 읽을 PDF를 고릅니다. 책마다 정해 둔 설정이 있으면 그 설정을 씁니다.").pack(side="right", padx=(0, P(8)))
+        return card
+
+    def add_to_queue(self, paths=None) -> None:
+        if not self.pdf():
+            return self.choose_pdf()                                     # 첫 책부터 — 여러 권을 고르면 나머지는 목록으로
+        if paths is None:
+            paths = filedialog.askopenfilenames(title="이어서 읽을 PDF 고르기 (여러 권 선택 가능)", filetypes=[("PDF", "*.pdf")]) or ()
+        if self._books.add(paths, current=self.pdf()):
+            self._books.paused = False
+            self._append(self._books.label() + "\n")
+        App._keep_queue(self)
+
+    def _keep_queue(self) -> None:
+        """목록을 설정에 남긴다: 창을 닫거나 PC가 꺼져도 다시 열 때 보이고, 저절로 시작하지는 않는다."""
+        self.cfg["book_queue"] = list(self._books.waiting)
+        try:
+            write_config(self)
+        except OSError as exc:
+            self._append(f"주의: 이어 읽을 목록을 설정에 남기지 못했습니다: {exc}\n")
+        App._place_cards(self)
+
+    def clear_queue(self) -> None:
+        self._books.waiting.clear()
+        App._keep_queue(self)
+
+    def resume_queue(self) -> None:
+        """[이어 읽기 시작]: 멈춰 있던 목록을 다시 켠다. 읽는 중이면 그 책이 끝난 뒤, 아니면 지금 첫 책부터."""
+        books = self._books
+        books.paused = False
+        if not self.running and not vars(self).get("_planning") and books.next():
+            books.active = True
+            App._start_book(self, "run", books.next())
+        App._place_cards(self)
+
+    def _queue_next(self, cmd: str, words: str, book: str | None = None) -> bool:
+        """한 책이 끝난 뒤: 이어서 읽을 책이 있으면 그 책을 열어 같은 명령을 시작한다(True). 마지막이면 책마다의 결과를 알린다."""
+        books = self._books; book = book or self.pdf()
+        if not books.goes_on(book):
+            return False
+        books.note(book, words)
+        path = books.next()
+        if path is None or App._disk_full(self, path):
+            many = len(books.finished) > 1
+            if path is not None:
+                books.pause()
+                books.note(path, "디스크 여유가 1GB보다 적어 시작하지 않음(남은 책은 목록에 있음)"); many = True
+            summary = "\n".join(books.end())
+            App._keep_queue(self)
+            if many:
+                self._append(f"여러 권 읽기를 마쳤습니다.\n{summary}\n")
+                from .power import call_attention
+                call_attention(self)
+                messagebox.showinfo(APP_NAME, f"여러 권 읽기를 마쳤습니다.\n\n{summary}")
+            return many
+        books.active = True
+        self._append(f"이어서 읽습니다: {Path(path).name}\n")
+        self.after(1200, lambda: App._start_book(self, cmd, path))      # 앞 책의 마무리(수치 다시 세기 등)가 끝난 뒤
+        return True
+
+    @staticmethod
+    def _disk_full(self, path) -> bool:
+        import shutil
+        try:
+            return shutil.disk_usage(Path(path).parent).free < 1 << 30
+        except OSError:
+            return False
+
+    def _start_book(self, cmd: str, path: str) -> None:
+        """목록의 책을 연다. 답을 기다리는 창이 뜰 자리면 그 이유를 적고 다음 책으로 — 사람이 없는 동안 멈춰 있지 않게."""
+        books = self._books
+        if vars(self).get("_closing"):
+            return
+        if self.running or vars(self).get("_planning"):                  # 그 사이 다른 작업을 시작했다 — 책은 목록에 그대로
+            books.pause(); App._place_cards(self)
+            return
+        if not books.take(path):                                         # 그 사이 목록을 비웠다
+            books.active = False; books.finished = []; App._place_cards(self)
+            return
+        if not books.settings:                                           # 자기 설정이 없는 책은 모두 첫 책의 방식으로(바로 앞 책의 것이 아니라)
+            values = self._book_values()
+            books.settings = {k: values[k] for k in ("layout", "template", "preset", "bold_split", "mode") if k in values}
+        why = ""
+        before = set(self.winfo_children())
+        try:
+            with App._nobody_there(self):
+                self.select_tab(0)
+                self._use_pdf(path)
+                if not App._has_book_settings(self):
+                    self._apply_book(dict(books.settings))
+                (self.do_run_pdf if cmd == "run-pdf" else self.do_run)()
+        except NeedsAnswer as exc:
+            why = " ".join(str(exc).split())[:120]
+            for window in set(self.winfo_children()) - before:
+                if isinstance(window, tk.Toplevel):
+                    window.destroy()
+        except Exception as exc:  # noqa: BLE001 - one book must not end the night
+            why = f"{type(exc).__name__}: {str(exc)[:120]}"
+        App._keep_queue(self)
+        if not self.running and not vars(self).get("_planning"):
+            App._queue_next(self, cmd, f"시작하지 못함 — {why or '이 책의 설정을 확인하세요'}", path)
+
+    def _has_book_settings(self) -> bool:
+        d = self._book_dir()
+        if d is None:
+            return False
+        kept = App._pending(self)
+        return bool(kept.get(str(d)) or kept.get(str(public_root(d))) or load_book_settings(d))
+
+    @contextlib.contextmanager
+    def _nobody_there(self):
+        """While a book of the list is started, a window that waits for an answer raises NeedsAnswer instead."""
+        def ask(title=None, message=None, *_a, **_k):
+            raise NeedsAnswer(message or title or "확인이 필요함")
+
+        def wait(window=None):
+            raise NeedsAnswer(window.title() if window is not None else "확인이 필요함")
+        names = ("showinfo", "showwarning", "showerror", "askyesno", "askokcancel", "askyesnocancel", "askquestion", "askretrycancel")
+        old = {name: getattr(messagebox, name) for name in names}
+        try:
+            for name in names:
+                setattr(messagebox, name, ask)
+            self.wait_window = wait
+            yield
+        finally:
+            for name, value in old.items():
+                setattr(messagebox, name, value)
+            vars(self).pop("wait_window", None)
+
+    def _sync_title(self) -> None:
+        """제목 줄(작업 표시줄에도 보임): 읽는 동안에는 진행률과 책 이름."""
+        if vars(self).get("_page_view") is None:
+            return
+        idle = f"{APP_NAME} · 연어OCR {__version__} — {ABOUT}"
+        title = f"{self.tracker.frac * 100:.0f}% · {Path(self.pdf()).stem} · {APP_NAME}" if self.running and self.pdf() else idle
+        if title != vars(self).get("_title_shown"):
+            self._title_shown = title
+            self.title(title)
 
     def _show_ai_link(self, state):
         """subscriptions.ON_CHANGE 로 온 연결 상태(None=연결 없음)를 AI 연결 줄에 보인다."""
@@ -5011,7 +5258,7 @@ class App(ResultNavigation, tk.Tk):
                        vars(self).get("v_ocr_strategy") is not None and App._local_first(self)) and cmd in G.RUN_CMDS
         pill, look = G.pill_view(phase=phase, stage=tr.stage if phase == "running" else "", label=label, result=res)
         if local_first and phase == "running" and tr.stage == "read":
-            pill = "● 로컬 판독·구간 검증 중"
+            pill = "● 읽는 중"
         elif local_first and phase == "done" and res and res.get("rc") == 4:
             pill = "끝 · 일부 구간 AI 검증 미완료"
         self.l_pill.configure(text=pill, style=f"Pill{look}.TLabel")
@@ -5071,7 +5318,7 @@ class App(ResultNavigation, tk.Tk):
         if local_first:
             left = [(('처리' if text == '판독' else text.replace("3차 판별", "구간 AI 검증").replace("3차 글자 판별", "구간 AI 검증")), style) for text, style in left]
         right, link = App._big_right(self, phase, cmd, res, led, est)
-        big = any(lk == "big" for _, lk in left)
+        big = any(lk == "big" for _, lk in left + right)
         App._set_parts(self, self._big_left, left, "_big_spec", big)
         App._set_parts(self, self._big_rparts, right, "_right_spec", big)
         App._fit_big(self)
@@ -5088,7 +5335,7 @@ class App(ResultNavigation, tk.Tk):
         App._sync_collate_progress(self, phase, cmd, label, res)
 
     def _big_right(self, phase: str, cmd: str, res, led, est: str) -> tuple[list, bool]:
-        """큰 숫자 줄 오른쪽: 실행 중 '지난 시간 · 남은 시간 · 이번 실행 호출', 끝난 뒤 '걸린 시간 · 이번 실행 호출', 실행 전 '어림 호출 150~285회'
+        """큰 숫자 줄 오른쪽: 실행 중 '남은 시간(크게) · 끝나는 때 · 지난 시간 · 이번 실행 호출', 끝난 뒤 '걸린 시간 · 이번 실행 호출', 실행 전 '어림 호출 150~285회'
         (어림이 없거나 낡았으면 [비용 미리 보기] 글자 단추를 함께 — 두 번째 값이 True)."""
         from .gui_progress import RUN_CMDS
         tr = self.tracker
@@ -5096,13 +5343,17 @@ class App(ResultNavigation, tk.Tk):
         word = "이번 실행 호출 " if cmd in RUN_CMDS else "이번 명령 호출 "
         if phase == "running":
             el = max(0.0, time.time() - tr.t0)
-            parts = [("지난 시간 ", "m"), (fmt_elapsed(el) if el < 60 else fmt_duration(el), "b")]
-            eta = tr.eta()
-            if eta:
-                parts += [(" · 남은 시간 ", "m"), (eta.replace("남은 시간 ", ""), "b")]
+            left = tr.eta_seconds()
+            if left is not None:                                            # 가장 궁금한 것 둘을 크게: 얼마나 남았고 언제 끝나는지
+                parts = [("남은 시간", "m"), ("약 " + fmt_duration(left), "big"), (tr.ends() + "쯤 끝남", "b"), (" · ", "m")]
+            elif tr.command in NO_ETA:
+                parts = []
+            else:
+                parts = [("남은 시간 계산 중 · ", "m")]
+            parts += [("지난 시간 ", "m"), (fmt_elapsed(el) if el < 60 else fmt_duration(el), "m")]
             calls = vars(self).get("_calls_used")
             if model and calls is not None:
-                parts += [(" · " + word, "m"), (f"{calls:,}회", "b")]
+                parts += [(" · " + word, "m"), (f"{calls:,}회", "m")]
             return parts, False
         if phase == "done":
             parts = []
@@ -5225,6 +5476,11 @@ class App(ResultNavigation, tk.Tk):
             App._sync_run_card(self)
         App._sync_progress(self)
         App._draw_strip(self); App._draw_legend(self)
+        App._sync_page_view(self)
+
+    def _sync_page_view(self) -> None:
+        if vars(self).get("_page_view") is not None:
+            self._page_view.sync()
 
     def _on_page(self, n: int, state: str) -> None:
         """쪽 알림('page', 쪽, 상태 — cli.PAGE_EVENT): 그 칸을 바꾸고 큐를 다 비운 뒤 한 번 다시 그린다(_poll). 쪽 띠에 없던 쪽(셈이 오기 전)은 더한다.
@@ -5252,6 +5508,8 @@ class App(ResultNavigation, tk.Tk):
         marks[n] = state
         d.setdefault("_page_live", {})[n] = state
         self._strip_dirty = True
+        if state in ("done", "review_pending", "engine_issue", "engine_and_review") and d.get("_page_view") is not None:
+            self._page_view.finished(n)
 
     def _draw_strip(self) -> None:
         """칸(높이 18 · 사이 2 · 최소 12)과 눈금. 다섯 상태는 모양과 밝기로 갈린다: 끝남 먹(강조색) 채움 · 지금 굵은 먹 테 · 실패 RED 테 + '!' ·
@@ -5331,9 +5589,7 @@ class App(ResultNavigation, tk.Tk):
         max_y = y0
         flat = lambda pts: [c for pt in pts for c in pt]
         for kind, name in self.LEGEND:
-            if kind == "queued" and not count.get(kind):                # 엔진이 앞서 읽는 실행에서만 보인다
-                continue
-            if kind in ('engine_issue', 'review_pending', 'engine_and_review') and not count.get(kind):
+            if not count.get(kind):                                    # 있는 것만 — 실패가 생기면 바로 눈에 띄게
                 continue
             text = f"{name} {count.get(kind, 0):,}"
             width = s + P(5) + font.measure(text) + P(14)
@@ -5391,7 +5647,7 @@ class App(ResultNavigation, tk.Tk):
             else:
                 states = [marks.get(pages[k], "remain") for k in range(a, b)]
                 text = f"{pages[a]}~{pages[b - 1]}쪽 · " + " · ".join(f"{name} {states.count(k)}" for k, name in self.LEGEND if states.count(k))
-            text += "\n누르면 쪽별 상태에서 그 쪽을 보입니다"
+            text += "\n누르면 그 쪽을 보입니다"
         if text != tip.text:
             tip.text = text
             tip._leave()
@@ -5401,7 +5657,14 @@ class App(ResultNavigation, tk.Tk):
     def _strip_click(self, x: float) -> None:
         hit = App._strip_at(self, x)
         if hit:
-            App._show_page_row(self, self._strip_pages[hit[0]])
+            a, b = hit
+            cell = next(c for c in self._strip_cells[1] if c[2:] == (a, b))
+            at = min(b - 1, a + int(max(0, x - cell[0]) / max(1, cell[1] - cell[0]) * (b - a)))
+            page = next((n for n in self._strip_pages[a:b] if self._strip_marks.get(n) == "fail"), self._strip_pages[at])
+            if vars(self).get("_page_shown"):
+                self._page_view.pick(page)
+            else:
+                App._show_page_row(self, page)
 
     def _show_page_row(self, page: int) -> None:
         """[쪽별 상태] 탭을 열고 그 쪽 줄로 굴려 고른다(실행 중에도). 표가 비어 있으면 새로 채운 뒤에(_fill_table)."""
@@ -5665,7 +5928,20 @@ class App(ResultNavigation, tk.Tk):
         if led is None:
             self._led_card.grid_remove()
         work, cl = self._work, d.get("_collate_cols")
-        spread = simple and two and not self.running
+        page = self._page_view.card if d.get("_page_view") is not None and tab == 0 and self.pdf() else None
+        spread = simple and two and not self.running and page is None      # 쪽 보기가 있으면 실행 카드 옆에서 남은 높이를 모두 쓴다
+        books = d.get("_books")
+        queue_card = self._queue_card if books is not None and tab == 0 and self.pdf() and (books.waiting or self.running) else None
+        if books is not None:
+            self.l_queue.configure(text=books.label() or "이 책이 끝나면 다른 책을 이어서 읽을 수 있습니다.",
+                                   fg=self.colors["INK" if books.waiting else "MUTED"])
+            (self.b_queue_clear.pack if books.waiting else self.b_queue_clear.pack_forget)(**({"side": "right"} if books.waiting else {}))
+            (self.b_queue_go.pack if books.waiting and books.paused else self.b_queue_go.pack_forget)(
+                **({"side": "right", "padx": (0, P(8))} if books.waiting and books.paused else {}))
+        self._page_shown = page is not None
+        for card, shown in ((vars(d.get("_page_view") or object).get("card"), page), (d.get("_queue_card"), queue_card)):
+            if card is not None and shown is None:
+                card.grid_remove()
         # In the compact workspace reserve the upper right for actions. The log,
         # and the workflow when there is no source, use the whole window width.
         self._work_left.columnconfigure(1, minsize=P(366) if spread else 0)
@@ -5673,21 +5949,21 @@ class App(ResultNavigation, tk.Tk):
             work.columnconfigure(0, weight=1, minsize=0)
             work.columnconfigure(1, weight=0, minsize=0)
             self._work_right.grid_remove()
-            left = [self._book_slot, self._prog_card, log]
+            left = [self._book_slot, self._prog_card, queue_card, log]
             right = []
         elif two:
             work.columnconfigure(0, weight=1, minsize=P(780)); work.columnconfigure(1, weight=0, minsize=P(366))
             self._work_right.grid(row=0, column=1, sticky="nsew", padx=(P(16), 0))
-            left = [self._book_slot, self._prog_card, adv, log]
+            left = [self._book_slot, self._prog_card, queue_card, adv, page, log]
             right = [self._run_slot, led]
         else:
             work.columnconfigure(0, weight=1, minsize=0); work.columnconfigure(1, weight=0, minsize=0)
             self._work_right.grid_remove()
-            left = [self._book_slot, self._run_slot, self._prog_card, led, adv, log]
+            left = [self._book_slot, self._run_slot, self._prog_card, queue_card, led, adv, page, log]
             right = []
         work.rowconfigure(0, weight=1)
         self._work_left.grid(row=0, column=0, sticky="nsew")
-        App._grid_column(self, self._work_left, left, log if tab in (0, 2) else None)
+        App._grid_column(self, self._work_left, left, page if page is not None else log if tab in (0, 2) else None)
         App._grid_column(self, self._work_right, right, led if two else None)
         if spread:
             empty = d.get("_show_defaults", False)
@@ -5696,8 +5972,9 @@ class App(ResultNavigation, tk.Tk):
             self._run_slot.lift()
             if empty:
                 self._prog_card.grid_configure(columnspan=2)
-            if tab in (0, 2):
-                log.grid_configure(columnspan=2)
+            for wide in (log if tab in (0, 2) else None, queue_card):
+                if wide is not None:
+                    wide.grid_configure(columnspan=2)
         if cl:
             tab2, cleft, cright = cl["tab"], cl["left"], cl["right"]
             if two:
@@ -5724,23 +6001,26 @@ class App(ResultNavigation, tk.Tk):
         """한 열에 카드를 차례로(사이 14). stretch 카드가 남은 높이를 채운다(기록 카드는 최소 120). None 자리는 건너뛰고,
         기록 카드가 이 열의 것이 아니면(다른 탭) 놓지 않는다."""
         P = self.px
-        for r in range(8):
+        for r in range(10):
             master.rowconfigure(r, weight=0, minsize=0)
         r = 0
         for w in items:
             if w is None:
                 continue
-            if w is vars(self).get("_log_card") and w is not stretch:
+            log = w is vars(self).get("_log_card")
+            if log and stretch is None:
                 continue
             w.grid(in_=master, row=r, column=0, columnspan=1, rowspan=1, padx=0, sticky="nsew", pady=(P(14) if r else 0, 0))
             w.lift()
-            if w is stretch:
-                log = w is vars(self).get("_log_card")
+            if log and w is not stretch:                      # 쪽 보기 아래의 기록: 펼쳤을 때만 자리를 나눈다
+                opened = workspace.expanded(self, "log")
+                master.rowconfigure(r, weight=1 if opened else 0, minsize=P(120) if opened else 0)
+            elif w is stretch:
                 if log and not workspace.expanded(self, "log"):
                     # Keep the folded header at its natural height.
                     master.rowconfigure(r + 1, weight=1)
                 else:
-                    master.rowconfigure(r, weight=1, minsize=P(120) if log else 0)
+                    master.rowconfigure(r, weight=2 if self._page_shown and not log else 1, minsize=P(120) if log else P(290) if w is self._page_view.card else 0)
             r += 1
         master.columnconfigure(0, weight=1)
 
@@ -6503,7 +6783,7 @@ class App(ResultNavigation, tk.Tk):
                 self.select_tab(0); self._use_pdf(other)
                 return True
             return False
-        messagebox.showinfo(APP_NAME, f"판독 기록이 없습니다.\n결과 폴더: {App.result_dir(self)}\n\n먼저 [HWPX 만들기]를 하거나, "
+        messagebox.showinfo(APP_NAME, f"판독 기록이 없습니다.\n결과 폴더: {App.result_dir(self)}\n\n먼저 [OCR 시작]을 누르거나, "
                                       f"기록이 있는 원본을 [PDF 고르기…]나 [이미지 고르기…]로 고르십시오(복사본 PDF 옆에는 빈 결과 폴더가 새로 생깁니다).")
         return False
 
@@ -6587,10 +6867,10 @@ class App(ResultNavigation, tk.Tk):
             options.append("--no-local-ai-split")
         variable = vars(self).get("v_local_ai_pages")
         try:
-            together = int(variable.get() if variable is not None else cfg.get("local_ai_pages", 2))
+            together = int(variable.get() if variable is not None else cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"]))
         except (TypeError, ValueError):
-            together = 2
-        if 1 <= together <= 4 and together != 2:
+            together = DEFAULTS["local_ai_pages"]
+        if 1 <= together <= 4 and together != DEFAULTS["local_ai_pages"]:
             options += ["--local-ai-pages", str(together)]
         variable = vars(self).get("v_local_ai_subscription")
         if not (bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_subscription", True))):
@@ -6618,14 +6898,14 @@ class App(ResultNavigation, tk.Tk):
             o += ["--print-offset", off]          # 비우거나 0 이면 자동 판정. 책갈피 OCR 은 다른 책이라 인식 탭의 보정값을 쓰지 않는다
         if (self.v_force.get() if force is None else force):
             o.append("--force")
-        o += ["--workers", (self.v_workers.get().strip() or "8")]
+        o += ["--workers", str(whole_number(self.v_workers, (vars(self).get("cfg") or {}).get("workers", 8), 1, 64))]
         o += ["--second-model", self.v_model2.get().strip()]          # 빈 값이면 1차와 같은 모델, auto 면 자동
         o += ["--second-thinking", "low" if self.v_think2.get() else "full"]
-        o += ["--chunk-lines", (self.v_chunk.get().strip() or "0"), "--media-resolution", self.media_res_key()]
+        o += ["--chunk-lines", str(whole_number(self.v_chunk, (vars(self).get("cfg") or {}).get("chunk_lines", 8), 0, 200)), "--media-resolution", self.media_res_key()]
         o += ["--mode", self.mode_key()]
         if not self.v_cache.get():
             o.append("--no-cache")
-        o += ["--checkpoint", (self.v_ckpt.get().strip() or "0")]
+        o += ["--checkpoint", str(whole_number(self.v_ckpt, (vars(self).get("cfg") or {}).get("checkpoint", 20), 0, 9999))]
         o += ["--page-thinking", self.page_think_key(), "--page-media-resolution", self.page_mres_key()] + self._cap_opts()
         return o
 
@@ -6794,14 +7074,17 @@ class App(ResultNavigation, tk.Tk):
         def start():
             selected_pages=pages.get(); selected_template=template.get().strip()
             prepare.configure(state='disabled'); status.set('대표 쪽 이미지와 HWPX 서식 정보를 준비하고 있습니다…')
+            done=[]                                              # only the window's own thread touches Tk
             def worker():
                 try:
                     from .rule_request import prepare_request
-                    path=prepare_request(pdf,selected_template,selected_pages,rules_dir()/'requests'); error=''
-                except Exception as exc: path=None; error=str(exc)
-                try: self.after(0,lambda:finished(path,error))
-                except tk.TclError: pass
-            threading.Thread(target=worker,daemon=True).start()
+                    done.append((prepare_request(pdf,selected_template,selected_pages,rules_dir()/'requests'),''))
+                except Exception as exc: done.append((None,str(exc) or type(exc).__name__))
+            def wait():
+                if not dialog.winfo_exists(): return
+                if done: finished(*done[0])
+                else: dialog.after(100,wait)
+            threading.Thread(target=worker,daemon=True).start(); wait()
         prepare=ttk.Button(frame,text='검토 자료 준비',command=start); prepare.pack(anchor='w',pady=(12,0))
 
     def book_rules_menu(self, anchor, on_selected=None):
@@ -7047,6 +7330,7 @@ class App(ResultNavigation, tk.Tk):
             e.state(["disabled"] if on else ["!disabled"])
         if on:
             self.tracker = Tracker(command, source_review=source_review)
+            self.tracker.local_first = bool(d.get("_run_local_first"))
             self.progress.configure(value=0); self._prog_shown = 0.0
             self.v_prog.set("0%" if self.tracker.plan else "")
         else:
@@ -7061,18 +7345,16 @@ class App(ResultNavigation, tk.Tk):
         if d.get("image_preview") is not None:
             self.image_preview.sync()
         App._schedule_cards(self)
+        App._sync_page_view(self)
+        App._sync_title(self)
 
     def _show_lockline(self, on: bool):
-        """잠금 줄(머리띠 아래, 실행 중에만): 글은 탭 줄과 같은 x 에서 시작한다."""
+        """잠금 줄(머리띠 아래, 실행 중에만): 글은 카드와 같은 왼쪽 선에서 시작한다."""
         line = getattr(self, "_lockline", None)
         if line is None:
             return
         if on:
-            try:
-                x = self._tab_bar.winfo_x() + self.px(12)
-            except (AttributeError, tk.TclError):
-                x = self.px(24)
-            self._lock_label.pack_configure(padx=(max(self.px(24), x), 0))
+            self._lock_label.pack_configure(padx=(self.px(24), 0))
             line.pack(fill="x", after=self._header_rule)
         else:
             line.pack_forget()
@@ -7104,7 +7386,7 @@ class App(ResultNavigation, tk.Tk):
         elif cmd == "run" and "--pdf-only" in argv:
             cmd = "run-pdf"
         self._run_local_first = (cmd in ("run", "run-pdf", 'review-only') and "--ocr-strategy" in argv
-                                 and argv[argv.index("--ocr-strategy") + 1] == "local-first"
+                                 and argv[argv.index("--ocr-strategy") + 1] in ("local-first", "local-fast-review")
                                  and ("--reader" not in argv or argv[argv.index("--reader") + 1] != "mock"))
         self._run_label = label                                         # 한 번에 인식이 아닌 명령은 실행 단추 자리에 '{label} 중'
         if '--source-review' in argv:
@@ -7122,7 +7404,8 @@ class App(ResultNavigation, tk.Tk):
             try:
                 w = QueueWriter(self.q)
                 self._last_writer = w
-                with contextlib.redirect_stdout(w), contextlib.redirect_stderr(w):
+                from .power import keep_awake
+                with contextlib.redirect_stdout(w), contextlib.redirect_stderr(w), keep_awake():     # 긴 책을 읽는 동안 PC가 절전으로 들어가지 않게
                     from . import cli
                     cli.CANCEL.clear()
                     if vars(self).get("_stop_requested") or vars(self).get("_closing"):
@@ -7198,6 +7481,20 @@ class App(ResultNavigation, tk.Tk):
         if (ok or partial) and getattr(self.tracker, "command", "") == "collate":
             App._complete_collate_selection(self)
         self.refresh_table()
+        command = getattr(self.tracker, "command", "")
+        if kind == "stopped":
+            books = vars(self).get("_books")
+            if books is not None and (books.active or books.waiting):    # 남은 책은 목록에 그대로 — 이 책을 다시 읽으면 이어진다
+                done = "\n".join(books.end())
+                if done:
+                    self._append(f"이어 읽기를 멈췄습니다. 여기까지 끝난 책:\n{done}\n")
+                books.pause(self.pdf()); App._place_cards(self)
+        elif command in ("run", "run-pdf") and vars(self).get("_books") is not None and App._run_of_a_book(self) \
+                and App._queue_next(self, command, App._limit_note(self, status, local_first)):
+            self._last_writer = None; self.open_after = None
+            return
+        from .power import call_attention
+        call_attention(self)
         alert = finish_alert(rc, label, w.problems if w is not None else [], local_first=local_first)
         if alert:
             (messagebox.showerror if alert[0] == "error" else messagebox.showwarning)(APP_NAME, alert[1])
@@ -7216,6 +7513,21 @@ class App(ResultNavigation, tk.Tk):
                                          '나중에는 [HWPX로 출력]에서 만들 수 있습니다.'):
                 self.after(50, lambda: App.do_partial(self))
         self.open_after = None
+
+    def _run_of_a_book(self) -> bool:
+        """일반 OCR 탭의 보통 실행만 다음 책으로 이어진다(이미지 한 장이나 AI 편집 요청이 책을 읽기 시작하지 않게)."""
+        return vars(self).get("_running_tab", 0) == 0 and not vars(self).get("_layout_run")
+
+    def _limit_note(self, words: str, local_first: bool) -> str:
+        from . import subscriptions
+        if not local_first or subscriptions.rest_left("claude") is None:
+            return words
+        books = self._books
+        if not (books.active or books.waiting):
+            return words
+        if self.pdf() not in books.again:
+            books.again.append(self.pdf())
+        return words + " · Claude 한도가 차서 목록에 다시 넣음(한도가 풀리면 [이어 읽기 시작])"
 
     # ---------- 단추 동작 ----------
     def open_source(self):
@@ -7296,10 +7608,12 @@ class App(ResultNavigation, tk.Tk):
 
     def choose_pdf(self):
         if self.running: return
-        path = filedialog.askopenfilename(title="PDF 고르기", filetypes=[("PDF", "*.pdf")])
-        if path:
+        paths = [p for p in filedialog.askopenfilenames(title="PDF 고르기 (여러 권을 고르면 차례로 읽음)", filetypes=[("PDF", "*.pdf")]) or () if p]
+        if paths:
             self.select_tab(0)
-            self._use_pdf(path)
+            self._use_pdf(paths[0])
+            if len(paths) > 1:
+                App.add_to_queue(self, paths[1:])
 
     def choose_images(self, *, append=False):
         if self.running or vars(self).get("_planning"): return
@@ -7690,9 +8004,9 @@ class App(ResultNavigation, tk.Tk):
                          "join_pages": self.v_join.get(), "force": self.v_force.get(), "highlight": self.v_hl.get(), "page_breaks": self.v_pb.get(), "check_list": self.check_list_mode(),
                          "context_hint": self.v_ctx.get(), "memo_mode": self.memo_mode(),
                          "collate_policy": self.collate_policy(), "collate_memo": self.collate_memo_mode(),
-                         "workers": int(self.v_workers.get() or 8), "second_model": self.v_model2.get().strip(),
-                         "checkpoint": int(self.v_ckpt.get() or 0), "use_cache": self.v_cache.get(), "second_thinking_low": self.v_think2.get(), "adjudicate_blind": self.v_blind.get(), "last_pdf": self.pdf(),
-                         "chunk_lines": int(self.v_chunk.get() or 0), "media_res": self.media_res_key(), "mode": self.mode_key(0), "image_mode": self.mode_key(2),
+                         "workers": whole_number(self.v_workers, self.cfg.get("workers", 8), 1, 64), "second_model": self.v_model2.get().strip(),
+                         "checkpoint": whole_number(self.v_ckpt, self.cfg.get("checkpoint", 20), 0, 9999), "use_cache": self.v_cache.get(), "second_thinking_low": self.v_think2.get(), "adjudicate_blind": self.v_blind.get(), "last_pdf": self.pdf(),
+                         "chunk_lines": whole_number(self.v_chunk, self.cfg.get("chunk_lines", 8), 0, 200), "media_res": self.media_res_key(), "mode": self.mode_key(0), "image_mode": self.mode_key(2),
                          "page_thinking": self.page_think_key(), "page_media_res": self.page_mres_key()})
         if getattr(self, "v_suspects", None) is not None:
             self.cfg["suspects"] = self.v_suspects.get()
@@ -7753,7 +8067,7 @@ class App(ResultNavigation, tk.Tk):
                     value = int(self.v_local_ai_pages.get())
                 except ValueError:
                     value = 2
-                self.cfg["local_ai_pages"] = value if 1 <= value <= 4 else 2
+                self.cfg["local_ai_pages"] = value if 1 <= value <= 4 else DEFAULTS["local_ai_pages"]
             if vars(self).get("v_local_resume") is not None:
                 self.cfg["local_resume"] = _label_key(RESUME_LABELS, self.v_local_resume.get()) or "unfinished"
             cap = max_calls_value(self.v_local_ai_max_calls.get())
@@ -7949,6 +8263,10 @@ class App(ResultNavigation, tk.Tk):
                 pass
         self._lock_for_plan(False)
         status, val = res
+        books = vars(self).get("_books")
+        unattended = go is not None and books is not None and books.active
+        if unattended and status != "ok":
+            App._queue_next(self, "run-pdf" if pdf_only else kind, "비용 어림을 마치지 못해 시작하지 않음"); return
         if status == "cancelled" or (isinstance(getattr(wait, "cancel", None), threading.Event) and wait.cancel.is_set()):   # 결과가 큐에 든 뒤 누른 [취소]도
             self.v_status.set("비용 어림을 취소했습니다"); return
         try:                                                               # 여기서 난 예외가 _poll 을 끊지 않게 — 보이지 못하면 실행하지 않는다
@@ -7962,6 +8280,8 @@ class App(ResultNavigation, tk.Tk):
                 return
             if go is not None and not costplan.needs_confirm(priced):
                 extra, choice = [], "all"
+            elif unattended:                                              # 유료 호출을 묻지 않고 시작하지 않는다
+                App._queue_next(self, "run-pdf" if pdf_only else kind, "비용 확인이 필요해 시작하지 않음 — 이 책을 직접 열어 시작하세요"); return
             else:
                 d = CostDialog(self, plan, kind, preview=go is None, **({"pdf_only": True} if pdf_only else {})); self.wait_window(d)
                 priced = getattr(d, "priced", None) or priced                # 창에서 단가를 고쳤으면 그 금액으로 장부에
@@ -8099,6 +8419,7 @@ class App(ResultNavigation, tk.Tk):
                 elif App._ocr_strategy(self).startswith('local-fast'):
                     opts = [flag for flag in opts if flag != '--source-review']
                 output = 'HWPX·문자 PDF' if '--textlayer-pdf' in opts else 'HWPX'
+                self._layout_run = ai_layout is not None
                 self.start(["run", self.pdf(), "--work", str(self.work())] + self._pages() + self._read_opts() + self._glyph_opts(suspects=True)
                            + self._answered_opts() + extra + opts + App._strategy_opts(self, local_only=ai_layout is not None),
                            f"한 번에 인식 ({pages + '쪽' if pages else '전체'} → {output})")
@@ -8134,6 +8455,7 @@ class App(ResultNavigation, tk.Tk):
                         argv.append('--local-review-only')
                     if '--local-ai-review' not in argv:
                         argv.append('--local-ai-review')
+                self._layout_run = False
                 self.start(argv, REVIEW_ONLY_TEXT if review_only else "OCR 후 문자 PDF 만들기",
                            open_after=None if review_only else out)
             self._with_plan('review-only' if review_only else 'run-pdf', go)
@@ -8172,7 +8494,7 @@ class App(ResultNavigation, tk.Tk):
         def go(extra):
             self.nb.select(0)
             argv = ["adjudicate", self.pdf(), "--work", str(self.work()), "--reader", self.v_reader.get()] + self._pages() + (["--model", self.v_model.get().strip()] if self.v_model.get().strip() else [])
-            argv += ["--workers", (self.v_workers.get().strip() or "8")] + self._glyph_opts(suspects=True) + self._answered_opts() + self._cap_opts()
+            argv += ["--workers", str(whole_number(self.v_workers, (vars(self).get("cfg") or {}).get("workers", 8), 1, 64))] + self._glyph_opts(suspects=True) + self._answered_opts() + self._cap_opts()
             self._save_book(create=True)                                   # 실행 직전(비용 확인을 받은 뒤): 이 책의 설정을 결과 폴더에
             self.start(argv, "3차 글자 판별")
         self._with_plan("adjudicate", go)
@@ -8222,7 +8544,7 @@ class App(ResultNavigation, tk.Tk):
         if not self._need_pdf(): return
         w = public_root(ResultNavigation.selected_result_work(self))
         if not w.exists():
-            messagebox.showinfo(APP_NAME, "아직 결과 폴더가 없습니다. 먼저 [HWPX 만들기]를 누르십시오."); return
+            messagebox.showinfo(APP_NAME, "아직 결과 폴더가 없습니다. 먼저 [OCR 시작]을 누르십시오."); return
         open_path(w)
 
     def _open_result(self, path: Path) -> None:
@@ -8278,7 +8600,7 @@ class App(ResultNavigation, tk.Tk):
                     result = None
             if result is None:
                 messagebox.showinfo(APP_NAME, "이 원본의 완성된 HWPX가 아직 없습니다.\n"
-                                    "[HWPX 만들기]으로 문서를 만든 뒤 누르십시오.\n\n"
+                                    "[HWPX로 출력]으로 문서를 만든 뒤 누르십시오.\n\n"
                                     f"저장 위치: {public_root(work) / 'out'}", parent=self)
                 return
             result = result.resolve()
@@ -8329,7 +8651,7 @@ class App(ResultNavigation, tk.Tk):
             return
         rv = public_root(work) / "review.html"
         if not rv.is_file():
-            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [HWPX 만들기] 또는 [메뉴] → [보기·설정] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
+            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [OCR 시작] 또는 [메뉴] → [보기·설정] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
                                           f"저장 위치: {rv}")
             return
         try:
@@ -8341,7 +8663,7 @@ class App(ResultNavigation, tk.Tk):
         if not self._need_pdf(): return
         out = public_root(ResultNavigation.selected_result_work(self)) / "out"
         if not out.is_dir():
-            messagebox.showinfo(APP_NAME, f"아직 HWPX 저장 폴더가 없습니다. [HWPX 만들기]으로 문서를 만든 뒤 누르십시오.\n\n저장 위치: {out}")
+            messagebox.showinfo(APP_NAME, f"아직 HWPX 저장 폴더가 없습니다. [HWPX로 출력]으로 문서를 만든 뒤 누르십시오.\n\n저장 위치: {out}")
             return
         try:
             open_path(out)
@@ -8399,6 +8721,9 @@ class App(ResultNavigation, tk.Tk):
 
     def _offer_update(self):
         worker = getattr(self, "_worker", None)
+        books = vars(self).get("_books")
+        if books is not None and books.active:                            # 책과 책 사이에도: 이 창이 답을 기다리면 다음 책이 시작되지 않는다
+            return
         if (not self._update_pending or self.running or self._update_installing or self._update_prompt_open
                 or getattr(self, "_closing", False) or (worker is not None and worker.is_alive())):
             return
@@ -8629,7 +8954,7 @@ class App(ResultNavigation, tk.Tk):
         if getattr(self, "_update_installing", False) and not getattr(self, "_closing", False):
             if not messagebox.askyesno(APP_NAME, "업데이트 다운로드를 취소하고 닫을까요?\n현재 실행 파일은 바뀌지 않습니다."):
                 return
-            self.save_settings(quiet=True)
+            App._save_on_close(self)
             self._closing = True
             self.destroy()
             return
@@ -8646,7 +8971,7 @@ class App(ResultNavigation, tk.Tk):
                 pass
             self.v_status.set("멈추는 중… (지금 쪽을 마저 쓰면 닫힙니다)")
             self._close_when_idle(); return
-        self.save_settings(quiet=True)
+        App._save_on_close(self)
         self._closing = True
         self.destroy()
 
@@ -8660,8 +8985,16 @@ class App(ResultNavigation, tk.Tk):
             self.after(200, self._close_when_idle)
             return
         self._shutdown_wait = False
-        self.save_settings(quiet=True)
+        App._save_on_close(self)
         self.destroy()
+
+    def _save_on_close(self):
+        """A settings file that cannot be written is reported; it never keeps the window open."""
+        try:
+            self.save_settings(quiet=True)
+        except Exception as exc:
+            messagebox.showwarning(APP_NAME, "설정을 저장하지 못했습니다. 이번에 바꾼 설정은 다음에 다시 정해 주세요.\n"
+                                             f"판독 결과와 교정은 이미 저장되어 있습니다.\n\n{exc}")
 
 
 def main():

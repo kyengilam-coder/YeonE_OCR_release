@@ -249,4 +249,4 @@ class OutputRefinementDialog(tk.Toplevel):
             messagebox.showerror(self.title(), str(exc), parent=self)
             return
         self._write("✓ 이 책에 적용했습니다. 이 책 설정 창을 다시 열면 바뀐 값이 보입니다.")
-        self.status.set("이 책에 적용했습니다. 전체 HWPX는 평소처럼 [HWPX 만들기]로 만듭니다.")
+        self.status.set("이 책에 적용했습니다. 전체 HWPX는 평소처럼 [HWPX로 출력]으로 만듭니다.")

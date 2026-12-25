@@ -259,7 +259,11 @@ class LocalFirstGuiTests(unittest.TestCase):
         gui = self.gui
         app = self.app()
         self.assertNotIn("--local-ai-pages", gui.App._strategy_opts(app))
-        self.assertEqual(gui.DEFAULTS["local_ai_pages"], 2)
+        self.assertEqual(gui.DEFAULTS["local_ai_pages"], 4)
+        old = {"local_ai_pages": 2, "speed_defaults": 6}                                # the former default moves up once
+        self.assertEqual(gui.upgrade_config(dict(old), old)["local_ai_pages"], 4)
+        for kept in ({"local_ai_pages": 1, "speed_defaults": 6}, {"local_ai_pages": 2, "speed_defaults": 7}):
+            self.assertEqual(gui.upgrade_config(dict(kept), kept)["local_ai_pages"], kept["local_ai_pages"])
         app.v_local_ai_pages = Var("3")
         flags = gui.App._strategy_opts(app)
         self.assertEqual(flags[flags.index("--local-ai-pages") + 1], "3")
@@ -530,8 +534,8 @@ class LocalFirstGuiTests(unittest.TestCase):
         from yeone_ocr.gui_progress import band_view
         view = band_view("run", phase="done", result={"kind": "partial", "rc": 4}, local_first=True)
         names = {row["key"]: row for row in view}
-        self.assertEqual(names["read"]["name"], "로컬 판독·구간 검증")
-        self.assertEqual(names["adjudicate"]["name"], "검증 기록")
+        self.assertEqual(names["read"]["name"], "글자 읽기")
+        self.assertEqual(names["adjudicate"]["name"], "의심 확인")
         self.assertFalse(names["build"]["receipt"])
         self.assertNotIn("3차", repr(view))
         self.assertIn("AI 검증 미완료", self.gui.finish_words(4, local_first=True)[1])

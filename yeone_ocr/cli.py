@@ -3129,7 +3129,8 @@ def cmd_run(args, work: Work | None = None, doc=None):
         args.local_ai_accept = False
         args.local_skip_blank = True
         args.source_review = False
-        if getattr(args, "local_resume", "unfinished") == "unfinished":
+        # With the review on, pages whose review stopped half-way are taken up again.
+        if strategy == "local-fast" and getattr(args, "local_resume", "unfinished") == "unfinished":
             args.local_resume = "continue"
     if (getattr(args, 'pdf_only', False) and not getattr(args, 'local_review_only', False)
             and not getattr(args, 'force', False) and getattr(args, 'local_resume', 'unfinished') == 'unfinished'):
@@ -3511,6 +3512,8 @@ def build_parser():
                    help="로컬 인식의 의심 구간을 구독 또는 API로 검증(연결이 없으면 대상으로 보관). 끄더라도 --local-ai-page 쪽 판독은 별도")
     p.add_argument("--local-engine-plan", choices=("all", "fast"), default="all",
                    help="(시험) fast=처음 5쪽은 모든 엔진, 그 뒤로는 이긴 엔진 1~2개만 먼저 읽고 점수가 낮은 쪽만 모든 엔진으로 다시")
+    p.add_argument("--local-all-engines", action="store_true",
+                   help="절약 읽기에서도 설치된 로컬 엔진을 모두 실행(기본: 엔진 글은 대조용이라 처음 읽는 쪽은 Tesseract 하나만 — 훨씬 빠름)")
     p.add_argument("--local-vote", action="store_true", help="(시험) 엔진 3개 이상 중 과반이 같게 읽은 글자를 기준 판독 대신 채택(초록, 되돌릴 수 있음)")
     p.add_argument("--local-columns", action=argparse.BooleanOptionalAction, default=True,
                    help="가로쓰기 두 단 본문 쪽을 문서에서 왼쪽 단·오른쪽 단 차례로 놓음(기본 켬). 표·사진 설명처럼 짧은 조각은 두 단으로 보지 않음. "
@@ -3541,8 +3544,8 @@ def build_parser():
                    help="로그인된 구독 계정 여럿(Claude·ChatGPT·Gemini)에 쪽을 나눠 보냄(기본 켬, 끄려면 --no-local-ai-split): 엔진이 다음 쪽을 읽는 동안 "
                         "계정마다 맡은 쪽의 AI 쪽 판독·검증을 함께 진행. 한 쪽은 한 계정이 끝까지 검증. 한도를 나눠 쓰고 빨라지지만 "
                         "쪽마다 검증한 모델이 다를 수 있음(ChatGPT·Gemini의 정확도는 아직 재지 않음)")
-    p.add_argument("--local-ai-pages", type=int, choices=range(1, 5), metavar="1-4", default=2,
-                   help="구독 계정 하나가 AI 판독·검증을 함께 맡는 쪽 수(기본 2, 1 = 한 쪽씩). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 "
+    p.add_argument("--local-ai-pages", type=int, choices=range(1, 5), metavar="1-4", default=4,
+                   help="구독 계정 하나가 AI 판독·검증을 함께 맡는 쪽 수(기본 4, 1 = 한 쪽씩). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 "
                         "계속 읽고, 엔진을 마친 쪽은 차례대로 계정에 넘어감. 쪽 수만큼 빨라지며 총 사용량은 같고 한도가 그만큼 빨리 참")
     p.add_argument("--local-gemini-model", help="Antigravity 구독 모델 ID(agy models); API 모델과 별도")
     p.add_argument('--local-reference-hwpx', help='이 책의 기존 OCR HWPX를 읽기 전용 참고 문맥으로 대조. 정답으로 덮어쓰거나 원본 이미지 검증을 생략하지 않음')
@@ -3742,5 +3745,9 @@ def main(argv=None):
         if e.kind == "cancelled":
             log(str(e)); return 130
         raise
+    except KeyboardInterrupt:
+        CANCEL.set()
+        log("중지 — 끝난 쪽까지 저장했습니다. 다시 실행하면 이어서 읽습니다.")
+        return 130
     finally:
         set_cancel_event(None)

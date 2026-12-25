@@ -88,11 +88,11 @@ class BookCountsAndText(unittest.TestCase):
 
     def test_finish_caption_names_the_run_to_press_again(self):
         fc = self.gui.finish_caption
-        self.assertIn("HWPX와 검수 화면", fc(0, "run", False))
+        self.assertIn("[빠른 교정]", fc(0, "run", False))
         self.assertIn("문자 PDF를 열었습니다", fc(0, "run-pdf", False))
-        self.assertIn("[HWPX 만들기]를 다시 누르면 실패한 쪽만", fc(3, "run", True))
-        self.assertIn("[문자 PDF 만들기]를 다시 누르면 실패한 쪽만", fc(3, "run-pdf", True))
-        self.assertIn("[HWPX 만들기]를 다시 누르면 실패한 9쪽만 다시 판독하고", fc(3, "run", True, (9,)))     # F_done — 쪽 번호까지
+        self.assertIn("[남은 쪽 OCR 이어서 하기]를 누르면 실패한 쪽만", fc(3, "run", True))
+        self.assertIn("[문자 PDF 만들기]를 누르면 실패한 쪽만", fc(3, "run-pdf", True))
+        self.assertIn("[남은 쪽 OCR 이어서 하기]를 누르면 실패한 9쪽만 다시 판독하고", fc(3, "run", True, (9,)))     # F_done — 쪽 번호까지
         self.assertIn("실패한 1, 2, 3, 4, 5…쪽만", fc(3, "run", True, (1, 2, 3, 4, 5, 6)))
         self.assertIn("주의 줄", fc(3, "run", False))
         self.assertIn("3차 판별을 이어서", fc(4, "run", False))
@@ -248,7 +248,7 @@ class WorkTabRealTk(unittest.TestCase):
         self.assertEqual((int(w['pick'].grid_info()['row']),int(w['rules'].grid_info()['row'])),(0,0))
         self.assertEqual(int(w['source'].grid_info()['row']),1)
         app._fit_rule_actions(w,10000)
-        self.assertEqual([int(w[k].grid_info()['column']) for k in ('pick','rules','source')],[0,1,2])
+        self.assertEqual([int(w[k].grid_info()['column']) for k in ('pick','rules','more','source')],[0,1,2,3])
 
     def state(self, b):
         return str(b.cget("state"))

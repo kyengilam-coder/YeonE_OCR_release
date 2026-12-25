@@ -80,6 +80,7 @@ class EnginePool:
         self._gpu_error_streak: dict[str, int] = {}
         self._gpu_threads: dict[str, object] = {}      # engine -> single-thread executor
         self._guard = threading.Lock()
+        self.ahead = None                              # read_ahead.ReadAhead of the run, if it reads ahead
 
     def _on_gpu_thread(self, engine, function, *args, **kwargs):
         """Run on this GPU engine's own thread.
@@ -189,7 +190,9 @@ class EnginePool:
                 self._gpu_error_streak[engine] = self._gpu_error_streak.get(engine, 0) + 1
                 self._retire_gpu(key, engine, session)
                 page_specific = 'token repeat limit reached' in str(getattr(error, 'diagnostics', {}).get('message', ''))
-                if not page_specific and (first or self._gpu_error_streak[engine] >= 2):
+                # Without a worker no page can be read. With one, the first error may be this page's own.
+                never_started = first and not getattr(session, "started", False)
+                if not page_specific and (never_started or self._gpu_error_streak[engine] >= 2):
                     self._gpu_failed[engine] = type(error).__name__
                     if self.log:
                         self.log(f"  {engine}: GPU 실행을 시작하지 못해 이번 실행에서는 CPU 엔진만 씁니다({type(error).__name__}).")
@@ -221,6 +224,9 @@ class EnginePool:
             self.log(f"  {engine}: 상주 작업자 정리 오류로 이번 실행의 남은 쪽은 쪽마다 새 작업자로 읽습니다.")
 
     def close(self):
+        ahead, self.ahead = self.ahead, None
+        if ahead is not None:
+            ahead.close()
         with self._guard:
             sessions, self._sessions, self._locks = list(self._sessions.items()), {}, {}
         failures = 0

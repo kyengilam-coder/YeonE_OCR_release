@@ -1006,6 +1006,28 @@ class AdjudicateCommand(unittest.TestCase):
 
 # ---------------- 0.6.3: 끝까지 차는 진행 막대 ----------------
 class ProgressTracker(unittest.TestCase):
+    def test_a_second_round_counts_from_the_start_again(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from yeone_ocr.gui_events import _Frame
+        from yeone_ocr.progress import Tracker
+        t = Tracker("run", now=0.0, source_review=True)
+        plan = t.plan
+        t.update("read", 9, 9, now=50.0); t.update("report", 1, 1, now=60.0)
+        self.assertEqual(t.frac, 1.0)
+        self.assertEqual(t.update("again", 0, 0, now=61.0), 0.0)
+        t.update("read", 1, 4, now=70.0)
+        self.assertEqual((t.stage, t.done, t.total, t.t0, t.plan), ("read", 1, 4, 0.0, plan))
+        self.assertTrue(0 < t.frac < 0.5)
+        for n in (2, 3):
+            t.update("read", n, 4, now=60.0 + 10 * n)
+        t.update("read", 4, 40, now=100.0)
+        self.assertGreater(t.eta_seconds(now=101.0), 300)
+        app = SimpleNamespace(tracker=t, _seen={"report": (1, 1)})
+        with mock.patch("yeone_ocr.gui.App._count_calls", return_value=False):
+            _Frame(app).progress("again", 0, 0)
+        self.assertEqual(app._seen, {})
+
     """단계별 알림을 막대 하나(0~1)로 모은다: 한 방향으로만 차고, 건너뛴 단계는 끝난 것으로, 구획 안 판독은 그 구획 몫으로."""
     def test_run_plan_is_monotonic_and_skips(self):
         from yeone_ocr.progress import Tracker, PLANS
@@ -1044,6 +1066,30 @@ class ProgressTracker(unittest.TestCase):
         self.assertEqual(t.eta(now=55.0), "남은 시간 약 1분 안")                       # 50초에 0.45 → 남은 0.52 는 약 58초
         skip = Tracker("run", now=0.0); skip.update("read", 0, 0, now=20.0)
         self.assertEqual(skip.eta(now=30.0), "")                                      # 판독할 쪽이 없으면 그 순간의 도약으로 어림하지 않는다
+
+    def test_eta_ignores_pages_read_before_and_long_waits(self):
+        """이어 읽기: 이미 읽은 쪽이 순식간에 지나가는 속도로 '1분 남음'이라 하지 않는다. 한도를 기다리는 동안에는 어림하지 않는다."""
+        from yeone_ocr.progress import Tracker
+        t = Tracker("run", now=0.0); t.local_first = True
+        t.update("read", 0, 400, now=1.0)
+        for k in range(1, 301):
+            t.update("read", k, 400, now=1.0 + k * 0.05)
+        self.assertIsNone(t.eta_seconds(now=17.0))
+        for k in range(1, 21):
+            t.update("read", 300 + k, 400, now=16.0 + k * 10)
+        self.assertAlmostEqual(t.eta_seconds(now=216.0) / 800, 1.0, delta=0.1)          # 80쪽 x 10초
+        self.assertIsNone(t.eta_seconds(now=216.0 + 3600))
+        t.update("read", 400, 400, now=1000.0); t.update("build", 0, 401, now=1001.0)
+        self.assertIsNone(t.eta_seconds(now=1010.0))
+        t.update("build", 200, 401, now=1021.0)
+        self.assertAlmostEqual(t.eta_seconds(now=1021.0), 20.1, delta=0.1)               # 뒤 단계는 그 단계의 속도로
+
+    def test_clock_time_of_the_end(self):
+        from datetime import datetime
+        from yeone_ocr.progress import fmt_clock
+        now = datetime(2026, 12, 24, 23, 0).timestamp()
+        self.assertEqual([fmt_clock(now + m * 60, now) for m in (31, 60, 60 * 14, 60 * 40)],
+                         ["오후 11:35", "내일 오전 12:00", "내일 오후 1:00", "12월 26일 오후 3:00"])
 
     def test_live_text_shows_elapsed_until_eta(self):
         """남은 시간을 어림할 수 없는 동안에는 지난 시간을 붙여 멈춘 것이 아님을 보인다. 설치는 남은 시간을 어림하지 않는다."""

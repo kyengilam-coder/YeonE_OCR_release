@@ -1872,14 +1872,21 @@ def _models_unchanged(run, engine_root):
     if not isinstance(models, dict):
         return False
     folder = Path(engine_root) / "tools" / engine
+    executable, data = folder / "tesseract.exe", folder / "tessdata"
+    if engine == "tesseract" and not executable.is_file():
+        # Read with a Tesseract installed elsewhere (Program Files, PATH, an explicit setting): its bytes decide.
+        try:
+            executable = ocr.find_tesseract() or executable
+            data = ocr._data_directory(None, executable) or data
+        except ocr.OCRError:
+            return False
     for name, record in models.items():
         if not isinstance(name, str) or Path(name).name != name or not isinstance(record, dict):
             return False
         expected = record.get("sha256")
         if not isinstance(expected, str) or not _HEX.fullmatch(expected):
             return False
-        path = folder / ("tessdata" if engine == "tesseract" else "models") / (
-            name + ".traineddata" if engine == "tesseract" else name)
+        path = data / (name + ".traineddata") if engine == "tesseract" else folder / "models" / name
         try:
             if ocr.file_sha256(path) != expected:
                 return False
@@ -1888,7 +1895,7 @@ def _models_unchanged(run, engine_root):
     expected = metadata.get("executable_sha256")
     if expected is not None and engine == "tesseract":
         try:
-            return ocr.file_sha256(folder / "tesseract.exe") == expected
+            return ocr.file_sha256(executable) == expected
         except OSError:
             return False
     return True

@@ -289,6 +289,7 @@ def _question(items, mine, direction, strips, again=False):
 
 # ------------------------------------------------------------------ check
 def _ask(items, mine, image, direction, client, model, strip_images, on_request, again=False):
+    from .ai_page import whole_characters
     pictures = [picture(image, item, again) for item in items if item.get("box")]
     extra = strip_images() if any(not item.get("box") for item in items) else []
     if on_request is not None:
@@ -299,8 +300,8 @@ def _ask(items, mine, image, direction, client, model, strip_images, on_request,
     if not complete:
         raise ValueError(f"글자 재확인이 완료되지 않았습니다({reason}).")
     answers = {}
-    for answer in json.loads(text)["answers"]:
-        if isinstance(answer.get("printed"), str) and type(answer.get("id")) is int:
+    for answer in whole_characters(json.loads(text))["answers"]:
+        if isinstance(answer, dict) and isinstance(answer.get("printed"), str) and type(answer.get("id")) is int:
             answers[answer["id"]] = (_squeeze(answer["printed"]), answer.get("clear") is True,
                                      _squeeze(str(answer.get("seen") or "")))
     return answers, tokens
@@ -404,7 +405,8 @@ def read_checked(image, *, raw, direction, profile, client, model, cache_dir=Non
         # ``second``: (model, effort) of the other reading; two models share fewer mistakes than one read twice.
         name, level = second if second and strip == STRIP else (model, effort)
         return read_page(image, direction=direction, profile=profile, client=client, model=name, cache_dir=cache_dir,
-                         on_request=on_request, retry_invalid=retry_invalid, strip=strip, effort=level)
+                         on_request=on_request, retry_invalid=retry_invalid, strip=strip, effort=level,
+                         blank_ok=not _squeeze((raw or {}).get("text") or ""))
     with ThreadPoolExecutor(2, thread_name_prefix="ai-page-read") as pool:
         futures = [pool.submit(read, strip) for strip in (SECOND_STRIP, STRIP)]   # the finer strips read better: they are the text
         readings, failed = [], None

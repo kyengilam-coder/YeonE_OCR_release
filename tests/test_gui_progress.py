@@ -407,7 +407,7 @@ class ProgressCardRealTk(unittest.TestCase):
             app._strip_pages, app._strip_marks = old_pages, old_marks
             app._draw_strip(); app._draw_legend()
 
-    def test_4_pdf_run_band_and_strip_click_opens_page_row(self):
+    def test_4_pdf_run_band_and_strip_click_shows_the_page(self):
         app = self.app; app.select_tab(0); app._use_pdf(str(self.pdf)); self.wait_strip()
         app._run_label = "한 번에 인식 (문자 PDF 만들기)"
         app._set_running(True, "run-pdf"); app._on_progress("textlayer", 1, 5); self.settle()
@@ -420,10 +420,15 @@ class ProgressCardRealTk(unittest.TestCase):
         app.update()
         per, cells = app._strip_cells
         self.assertEqual(len(cells), 5)
+        where = (cells[2][0] + cells[2][1]) / 2
+        self.gui.App._strip_click(app, where)                                   # 쪽 보기가 있으면 그 쪽을 보여 준다
+        self.assertEqual((app._page_view.page, app._page_view.number.get()), (3, "3"))
+        app._page_shown = False                                                 # 없으면 쪽별 상태의 그 줄
         with mock.patch.object(app, "refresh_table"):
-            self.gui.App._strip_click(app, (cells[2][0] + cells[2][1]) / 2)
-            self.assertEqual((app.v_nb.get(), app.nb.index("current")), (1, 1))
-            self.assertEqual(app._want_row, 3)
+            self.gui.App._strip_click(app, where)
+        app._page_shown = True
+        self.assertEqual((app.v_nb.get(), app.nb.index("current")), (1, 1))
+        self.assertEqual(app._want_row, 3)
         app.v_nb.set(0); app.nb.select(0); app.__dict__.pop("_want_row", None)
 
     def test_6_page_events_drive_strip_big_line_and_calls(self):
@@ -445,7 +450,7 @@ class ProgressCardRealTk(unittest.TestCase):
                 self.assertIn("지금 4~5쪽 판독 중 (동시 2쪽)", big)
                 legend = [app.c_legend.itemcget(i, "text") for i in app.c_legend.find_all()
                           if app.c_legend.type(i) == "text" and app.c_legend.itemcget(i, "text") != "!"]     # '!' 은 실패 견본 속 글
-                self.assertEqual(legend, ["끝남 1", "지금 2", "실패 1", "기록 있음 · 건너뜀 1", "남음 0"])
+                self.assertEqual(legend, ["끝남 1", "지금 2", "실패 1", "기록 있음 · 건너뜀 1"])
                 app.q.put(("page", 4, "done")); app.q.put(("done", 130, app._run_label))
                 self.settle()
         finally:
@@ -486,6 +491,7 @@ class ProgressCardRealTk(unittest.TestCase):
     def test_9_legend_fail_glyph_uses_the_cell_font(self):
         """범례의 실패 견본 '!'는 칸과 같은 F_CAP_B(9pt) — 앱에서 9pt 아래 글은 없다."""
         app = self.app; app.select_tab(0); app._use_pdf(str(self.pdf)); self.wait_strip()
+        app._strip_marks = {**app._strip_marks, app._strip_pages[0]: "fail"}                  # 0쪽인 상태는 범례에 없다
         self.gui.App._draw_legend(app)
         cv = app.c_legend
         bang = [i for i in cv.find_all() if cv.type(i) == "text" and cv.itemcget(i, "text") == "!"]

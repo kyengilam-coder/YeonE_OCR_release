@@ -141,23 +141,41 @@ def cached_page_path(image, *, direction, profile, model, cache_dir):
     return Path(cache_dir)/f'{key}.json'
 
 
+def whole_characters(value):
+    """The parsed answer with half characters (a lone surrogate, "\\ud842") shown as �. They cannot be
+    written to any file, so one of them would lose a whole answer that is already paid for."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace") if any("\ud800" <= c <= "\udfff" for c in value) else value
+    if isinstance(value, list):
+        return [whole_characters(v) for v in value]
+    if isinstance(value, dict):
+        return {whole_characters(k): whole_characters(v) for k, v in value.items()}
+    return value
+
+
 def read_page(image, *, direction, profile, client, model, cache_dir: Path | None = None, on_request=None,
-              retry_invalid=None, strip=STRIP, effort=None):
-    """The AI's transcription of the page: {"text", "uncertain", "model", "strips", "cached"}."""
+              retry_invalid=None, strip=STRIP, effort=None, blank_ok=True, reuse=None):
+    """The AI's transcription of the page: {"text", "uncertain", "model", "strips", "cached"}.
+
+    blank_ok: False on a page the local engine read something on, where a saved answer without any text is
+    asked again. reuse: tells whether a saved answer (its dict) may be used."""
     overview, pictures, boxes = strips(image, direction, strip)
     digest = hashlib.sha256(b"".join([overview, *pictures])).hexdigest()
     asked = [PROMPT_VERSION, model, direction, profile, digest] + ([effort] if effort else [])
     key = hashlib.sha256(json.dumps(asked).encode()).hexdigest()[:32]
     path = cache_dir / f"{key}.json" if cache_dir else None
+    again = False
     if path and path.is_file():
         try:
             cached = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and isinstance(cached.get("text"), str):
+            again = isinstance(cached, dict) and not str(cached.get("text") or "").strip()
+            if (isinstance(cached, dict) and isinstance(cached.get("text"), str)
+                    and (blank_ok or cached["text"].strip() or cached.get("blank_confirmed")) and (reuse is None or reuse(cached))):
                 return {**cached, "text": _middle_dot(cached["text"]), "cached": True}
         except (OSError, ValueError):
             pass                         # a damaged or foreign cache file is read again, not trusted
     usage = {}
-    for attempt in range(2):
+    for attempt in range(2):                             # (once more only for an answer of the wrong form)
         if on_request is not None:
             on_request()
         text, complete, reason, tokens, actual = client.request(
@@ -167,7 +185,7 @@ def read_page(image, *, direction, profile, client, model, cache_dir: Path | Non
             usage[key] = usage.get(key, 0) + value
         if complete:
             try:
-                data = json.loads(text)
+                data = whole_characters(json.loads(text))
             except (TypeError, ValueError):
                 data = None
             if (isinstance(data, dict) and all(isinstance(data.get(key), list)
@@ -178,6 +196,8 @@ def read_page(image, *, direction, profile, client, model, cache_dir: Path | Non
             raise ValueError(f"AI 쪽 판독이 완료되지 않았습니다({reason}).")
     result = {"text": _middle_dot("\n".join(data["lines"])), "uncertain": data["uncertain"],
               "model": actual, "strips": [list(b) for b in boxes], "usage": usage, "prompt_version": PROMPT_VERSION}
+    if again and not result["text"].strip():
+        result["blank_confirmed"] = True                 # asked twice: really no print, not asked every run
     if path:
         # The reading is already paid for: a cache that cannot be written (read-only folder, full
         # disk) must not throw it away, or the next run would ask again.
@@ -281,7 +301,10 @@ def merge(base: str, ai: str, mode: str = "prefer", uncertain=()):
             summary["punctuation_kept"] += 1
             continue
         if mode == "prefer" and short and not unsure:
-            out.extend(theirs[b0:b1])
+            taken = iter(theirs[b0:b1])
+            for i in range(start, end):                         # a line break inside the difference stays one
+                out.extend([base[i]] if base[i].isspace() else [c for c in [next(taken, None)] if c is not None])
+            out.extend(taken)
             cursor = end
             summary["taken"] += 1
             continue

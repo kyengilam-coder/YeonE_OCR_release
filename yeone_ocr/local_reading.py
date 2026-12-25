@@ -20,6 +20,7 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
     from .punctuation_review import annotate_cosmetic_commas
     from .ai_priority import cached_priority
     from .ocr_disagreement import narrow_saved_grades
+    from .local_first import _person_text
     from ab_ocr.ocr import _cancelled
     projects={};output=[];ai_inventory={}
     for record in records:
@@ -42,7 +43,8 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
             output.append(recovered);continue
         # Proposals the run applied itself are already in the record, under the AI page reading that was
         # merged after them. Only a person's edits are newer than the record.
-        if page.get('corrected_text') is None or _record_is_newer(record,page):
+        # (Taking back the AI's page text is a person's edit too.)
+        if (page.get('corrected_text') is None and not _person_text(page)) or _record_is_newer(record,page):
             if include_automatic:
                 record=cached_priority(narrow_saved_grades(record,page),page,Path(reference),ai_inventory)
                 record=annotate_cosmetic_commas(record,page)
@@ -50,9 +52,10 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
         baseline=next((r for r in page['runs'] if r['id']==page['baseline_run_id']),None)
         if baseline is None or project.source_sha256!=record['local_first'].get('source_sha256'):
             raise ComparisonError('교정 프로젝트와 판독 기록의 원본·기준 판독을 확인하세요.')
-        reading=reading_from_run(baseline['raw'],number,'horizontal' if record.get('mode')=='horizontal_zh' else 'vertical',text=page['corrected_text'],
+        text=page['corrected_text'] if page.get('corrected_text') is not None else baseline['raw']['text']
+        reading=reading_from_run(baseline['raw'],number,'horizontal' if record.get('mode')=='horizontal_zh' else 'vertical',text=text,
                                  spread=any(e.get('reason')=='ai-page' for e in page.get('edits') or ()))
-        current=copy.deepcopy(record);_move_grades(current,page['corrected_text']);current['merged']['regions']=reading.model_dump()['regions']
+        current=copy.deepcopy(record);_move_grades(current,text);current['merged']['regions']=reading.model_dump()['regions']
         output.append(annotate_cosmetic_commas(current,page) if include_automatic else current)
     return output
 

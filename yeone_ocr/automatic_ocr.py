@@ -279,8 +279,10 @@ def run_automatic_page(project, number, profile="traditional", direction="horizo
             excluded[engine] = "사용자 설정으로 이번 실행에서 뺐습니다."
     if not engines:
         raise ComparisonError("선택한 문서 종류를 읽을 로컬 엔진이 없습니다. 설치 확인에서 언어 모델을 확인하세요.")
+    left_out = []
     if only:
         narrowed = [engine for engine in engines if engine in only]
+        left_out = [engine for engine in engines if narrowed and engine not in narrowed]
         engines = narrowed or engines
     if callable(parallel):
         parallel = parallel(engines)
@@ -289,6 +291,7 @@ def run_automatic_page(project, number, profile="traditional", direction="horizo
                        **({'on_recognition': on_recognition} if on_recognition is not None else {}),
                        **({"input_enhancement": input_enhancement} if input_enhancement else {}))
     outcome["unavailable"] = excluded
+    outcome["left_out"] = left_out                          # ready to read, but ``only`` named others
     if outcome["cancelled"] or (should_stop and should_stop()):
         outcome["cancelled"] = True
         return outcome

@@ -66,6 +66,8 @@ class _Frame:
             self.ledger = True
         self.value = tracker.update(stage, done, total)
         seen = vars(app).setdefault("_seen", {})
+        if stage == "again":
+            seen.clear()
         if tracker.stage:
             seen[tracker.stage] = (tracker.done, tracker.total)
         if stage == "textlayer":
@@ -96,6 +98,7 @@ class _Frame:
             app.progress.configure(value=app._bar_value(value))
             app._prog_shown = time.time()
             app.v_prog.set(app.tracker.live_text())
+            App._sync_title(app)
             if not vars(app).get("_strip_dirty"):
                 App._sync_progress(app)
         except Exception:  # noqa: BLE001 - isolate Tk callbacks and recover on the next tick

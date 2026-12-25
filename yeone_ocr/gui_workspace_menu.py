@@ -57,6 +57,7 @@ def make_menu(app):
         _item(files, "새 이미지로 교체…", app.choose_images, ready)
     else:
         _item(files, "PDF 고르기…", app.choose_pdf, ready)
+        _item(files, "이어서 읽을 책 더하기…", lambda: app.add_to_queue(), pdf)
         _item(files, "이미지 고르기…", app.choose_images, ready)
     _item(files, "이미지 붙여넣기", app.paste_screenshot, ready)
     files.add_separator()

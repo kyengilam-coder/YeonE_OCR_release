@@ -255,7 +255,8 @@ def document_info(path: str | Path, *, should_stop=None) -> dict:
         else:
             from PIL import Image
             with Image.open(source) as image:
-                count, kind = getattr(image, "n_frames", 1), "image"
+                # The further frames of an MPO photo are its preview and gain map, not pages (as in pdfio).
+                count, kind = 1 if image.format == "MPO" else getattr(image, "n_frames", 1), "image"
     except ImportError as exc:
         raise OCRError("문서 처리 패키지가 없습니다. 연어OCR 패키지 점검 또는 재설치를 실행하십시오.") from exc
     except OCRError:

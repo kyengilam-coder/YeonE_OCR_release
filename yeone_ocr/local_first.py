@@ -14,6 +14,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import time
 
@@ -351,6 +352,7 @@ def _prefer_measured_plan(args, cli):
 
 LIMIT_CHOICES = ("provisional", "wait", "other")
 MAX_LIMIT_WAIT = 6 * 3600.0          # a five-hour limit is waited for in the same run; a weekly one is not
+WITNESS_ENGINE = "tesseract"      # the engine beside an economy reading: the only one it was measured with
 MAX_LIMIT_ROUNDS = 12
 
 
@@ -477,6 +479,21 @@ def _human_edited(page) -> bool:
         page.get("corrected_text") is not None and not page.get("edits"))
 
 
+def _person_text(page) -> bool:
+    """The whole page text is a person's choice. Without a corrected text that is so only when they took back
+    the AI's page text; taking back one small automatic edit says nothing about the rest of the page."""
+    if page.get("corrected_text") is not None:
+        return _human_edited(page)
+    active, last = [], None
+    for edit in page.get("edits") or ():
+        if edit.get("kind") != "undo":
+            active.append(edit)
+            last = None
+        elif active:
+            last = active.pop()
+    return bool(last) and last.get("reason") == "ai-page"
+
+
 def _checked_page(project, number, page_ai) -> bool:
     if not page_ai or not page_ai.get("verified") or page_ai.get("mode", "prefer") != "prefer":
         return False
@@ -507,7 +524,9 @@ def _record(project, number, args, work, started, review, extras=None):
                                 if k in page_ai})
     elif page_ai and page_ai.get("text"):
         from .ai_page import merge
-        text, red, blue, ai_page_summary = merge(current, page_ai["text"], page_ai.get("mode", "prefer"),
+        with project.peek(number) as page:
+            edited = _person_text(page)                     # a person decided this text: the AI only marks where it differs
+        text, red, blue, ai_page_summary = merge(current, page_ai["text"], "witness" if edited else page_ai.get("mode", "prefer"),
                                                  uncertain=page_ai.get("uncertain") or ())
         ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached", "single_reading") if k in page_ai})
         if ai_page_summary["used"]:
@@ -823,6 +842,9 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
     cli.log(f"  AI 쪽 판독({mode}): {subscriptions.NAMES[plan]} 구독 · "
             + ("절약 읽기(쪽마다 한 번)" if economy else f"모델 {model}")
             + " · 같은 조건의 저장 판독 우선 사용 · 없을 때 새 요청")
+    if economy and not getattr(args, "local_all_engines", False):
+        cli.log("  절약 읽기에서는 로컬 엔진 글이 대조용이라, 처음 읽는 쪽은 빠른 Tesseract 하나만 씁니다"
+                "(없으면 설치된 엔진 모두 · 늘 모두 쓰려면 --local-all-engines)")
 
     def read(number):
         from ab_ocr.ocr import render_page
@@ -899,7 +921,7 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
                 if result.get("verified") else "한 번만 읽혀 엔진 판독과 구간 검증으로 진행(다시 실행하면 두 번째 판독을 이어 함)"
                 if result.get("single_reading") else "두 판독이 쪽 전체로는 맞지 않아 엔진 판독과 구간 검증으로 진행"))
         return {**result, "mode": mode}
-    read.double, read.session = double, session
+    read.double, read.session, read.economy = double, session, economy
     return read
 
 
@@ -976,7 +998,11 @@ class _AiWorkers:
     def start(cls, args, session, api, project, work, cli, stage, failed_page, review_enabled, *, api_parallel=False, **hooks):
         if not review_enabled:
             return None
-        per = min(4, max(1, int(getattr(args, "local_ai_pages", 2) or 1)))
+        per = min(4, max(1, int(getattr(args, "local_ai_pages", 4) or 1)))
+        from .automatic_ocr import memory_status
+        if per > 2 and (memory_status() or {}).get("available_physical_mb", 1 << 20) < 5000:
+            per = 2                                     # each page runs a program of its own, beside the engines
+            cli.log("  메모리 여유가 적어 AI가 함께 맡는 쪽을 2쪽으로 줄입니다.")
         if session is None:
             if not api_parallel:
                 return None
@@ -1127,6 +1153,10 @@ def _settings(args, remaining):
                       max_total_output_tokens=max(1, min(100, remaining)) * 4096)
 
 
+def read_ahead_enabled() -> bool:
+    return os.environ.get("YEONE_OCR_READ_AHEAD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def _engine_options(args, pool, quick, skip):
     if pool is None:
         return {}
@@ -1136,16 +1166,22 @@ def _engine_options(args, pool, quick, skip):
     resident = pool.resident()
     requested = getattr(args, 'local_engine_parallel', 0) or 0
     excluded = set(getattr(args, 'local_exclude_engines', None) or ()) | set(skip)
-    if quick:
+    if quick:                                       # else its saved readings of finished pages would be dropped too
         excluded.update(pool.failed_gpu_engines())
     easyocr = getattr(args, 'local_easyocr', None)
     if not (args.mode != 'horizontal_zh' if easyocr is None else easyocr):
         excluded.add('easyocr')
     gpu = getattr(args, 'local_gpu_engines', None)
-    options = {"recognizer": pool.recognize, "resident": resident,
+    ahead = getattr(pool, 'ahead', None)
+
+    def parallel(engines):
+        count = engine_parallelism(engines, requested, resident=resident, memory=memory_status())
+        if ahead is not None:
+            ahead.workers = count
+        return count
+    options = {"recognizer": pool.recognize if ahead is None else ahead.recognize, "resident": resident,
                "gpu_engines": gpu_engines_enabled() if gpu is None else bool(gpu),
-               "parallel": lambda engines: engine_parallelism(engines, requested, resident=resident,
-                                                               memory=memory_status())}
+               "parallel": parallel}
     if excluded:
         options['exclude'] = tuple(sorted(excluded))
     enhancement = getattr(args, 'local_enhance', 'none')
@@ -1154,7 +1190,31 @@ def _engine_options(args, pool, quick, skip):
     return options
 
 
-def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vote):
+def _witness_engine(project, number, args, old, reader):
+    """The one engine to run on a page Claude reads by the economy level, or None for every installed engine.
+
+    There the engine's text is no longer the document's: it only says where the AI may be wrong, and every accuracy
+    figure of that level was measured with Tesseract alone. A page other engines have read keeps them all, so its
+    recorded reading stays the same."""
+    with project.peek(number) as page:
+        engines = {run["engine"] for run in page["runs"]}
+    if engines - {WITNESS_ENGINE}:
+        return None
+    if getattr(args, "local_all_engines", False) or getattr(args, "local_ai_level", None) != "economy":
+        return None
+    first = (old or {}).get("local_first") or {}
+    read = "checks" in (first.get("ai_page") or {})       # the AI's text is the document's (_record keeps it only then)
+    if engines and first and not getattr(args, "force", False):
+        if read:
+            return WITNESS_ENGINE                  # already read this way: nothing to add, signed in or not
+        if (first.get("review") or {}).get("status") in RESUME_DONE:
+            return None                            # finished with the engine's own text: it deserves the best engine
+    if not getattr(reader, "economy", False) or reader.session.plan != "claude":
+        return None
+    return WITNESS_ENGINE
+
+
+def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vote, witness=None):
     from . import cli
     from .automatic_ocr import run_automatic_page
     from .local_options import FastPlan, apply_votes
@@ -1169,6 +1229,15 @@ def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vot
                                   **_engine_options(args, pool, quick, skip),
                                   **({'quick': True} if quick else {}), **({'only': only} if only else {}))
 
+    if witness is not None:
+        outcome = read((witness,))
+        if outcome.get('cancelled') or (outcome.get('selection') or {}).get('selected_engine'):
+            if getattr(pool, 'ahead', None) is not None and not outcome.get('cancelled'):
+                pool.ahead.page_read()
+            if project.dirty:
+                saver.save()
+            return outcome
+        cli.log(f"  {number}쪽: 대조용 엔진({witness})이 글을 읽지 못해 다른 로컬 엔진으로도 읽습니다.")
     only = fast.engines() if fast is not None else None
     outcome = read(only)
     if quick and not outcome.get('cancelled') and not (outcome.get('selection') or {}).get('selected_engine'):
@@ -1177,6 +1246,8 @@ def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vot
         if tried:
             cli.log(f"  {number}쪽: {', '.join(sorted(tried))} 판독이 비어 다른 로컬 엔진으로 다시 읽습니다.")
             outcome = read(skip=tried)
+    if getattr(pool, 'ahead', None) is not None and not outcome.get('cancelled'):
+        pool.ahead.page_read()
     if only and not outcome.get('cancelled') and FastPlan.needs_fallback(outcome.get('selection')):
         cli.log(f"  {number}쪽: 줄인 엔진({', '.join(only)})의 점수가 낮아 모든 엔진으로 다시 읽음")
         only = None
@@ -1262,6 +1333,21 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
 
 
 def command(args, *, work=None, doc=None):
+    """Run; then, for pages one engine read for an AI reading that never came, run the other engines too: without
+    the AI their text is the document's."""
+    from . import cli
+    args._thin_pages = thin = set()                 # shared by every round: a page leaves it once the AI has read it
+    before = copy.copy(args)
+    rc = _command_rounds(args, work=work, doc=doc)
+    if not thin or rc not in (0, 3, 4) or cli.CANCEL.is_set() or getattr(args, "local_review_only", False):
+        return rc
+    cli.log(f"▶ AI가 읽지 못한 {len(thin)}쪽은 엔진 글이 문서에 들어가므로 나머지 로컬 엔진으로도 읽습니다.")
+    cli.progress("again", 0, 0)
+    before.force, before.local_resume, before.local_all_engines, before._only_pages = False, "unfinished", True, set(thin)
+    return _run_command(before, work=work, doc=doc)
+
+
+def _command_rounds(args, *, work=None, doc=None):
     """Run once; while pages are left only because the Claude plan reached its limit, wait and read those."""
     from . import cli
     before, waiting = copy.copy(args), None
@@ -1273,6 +1359,7 @@ def command(args, *, work=None, doc=None):
             return rc
         waiting = left
         cli.log("▶ Claude 구독이 다시 열려 남은 쪽을 이어서 읽습니다.")
+        cli.progress("again", 0, 0)
         args = copy.copy(before)
         args.force, args.local_resume, args._only_pages = False, "unfinished", left     # the other pages stay as recorded
     return rc
@@ -1292,7 +1379,7 @@ def _run_command(args, *, work=None, doc=None):
     fast = getattr(args, "ocr_strategy", None) in FAST_STRATEGIES and not getattr(args, "local_review_only", False)
     # Pages wait for the AI while the engines read on: keep their renders for the AI stage too
     # (3 for the engines plus about two per AI page slot) instead of rasterizing them again.
-    ai_pages = max(1, min(4, int(getattr(args, "local_ai_pages", 2) or 2)))
+    ai_pages = max(1, min(4, int(getattr(args, "local_ai_pages", 4) or 4)))
     with render_cache(pages=3 + 2 * ai_pages), input_enhancement(enhancement), line_verification(verify), fast_horizontal_ocr(fast and not verify), \
             easyocr_runtime(getattr(args, "local_easyocr_threads", 2) or 2, getattr(args, "local_easyocr_batch", 1) or 1), \
             EnginePool(should_stop=cli.CANCEL.is_set, log=cli.log) as pool, ExitStack() as writes:
@@ -1445,6 +1532,9 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             except Exception:
                 return None
 
+        witnessed = set()                              # pages only the witness engine read
+        if not hasattr(args, "_thin_pages"):
+            args._thin_pages = set()
         reference_ocr = None
         if getattr(args, 'local_reference_hwpx', None):
             from .reference_ocr import ReferenceOCR
@@ -1487,9 +1577,18 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                                 "절약 읽기: AI가 한 번 읽음. 확신하지 못한 글자와 로컬 엔진이 비슷한 글자·용량·부정사를 다르게 읽은 곳을 표시함"
                                 if extras["ai_page"].get("economy") else
                                 "AI가 따로 두 번 읽은 판독이 일치하고 다른 글자를 확대해 재확인함"))
+                    elif number in witnessed and not (extras["ai_page"] or {}).get("verified"):
+                        # The document would get the witness engine's text: the other engines read the page first
+                        # (command), and only the best reading's doubtful spans are worth asking about.
+                        stopped = False
+                        args._thin_pages.add(number)
+                        review.update(status="pending", reason="AI가 쪽을 읽지 못해 다른 로컬 엔진으로 다시 읽을 쪽")
+                        incomplete.append(number)
                 if stopped is None:
                     stopped = review_stage(number, started, review, extras, stage_session)
             except BaseException:
+                if number in witnessed:
+                    args._thin_pages.add(number)
                 if reading is not None:
                     try:
                         extras["ai_page"] = reading.result()
@@ -1504,6 +1603,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 raise ComparisonError("처리 중 원본이 변경되어 출력 기록을 갱신하지 않았습니다.")
             _save_record(project, number, args, work, started, review, render=False, extras=extras)
             summaries[str(number)] = review
+            if (extras.get("ai_page") or {}).get("verified"):
+                args._thin_pages.discard(number)
             reader_session = getattr(stage_reader, "session", None)
             if (reader_session is not None and reader_session.alone
                     and (review.get("status") not in RESUME_DONE or not extras.get("ai_page"))
@@ -1657,6 +1758,27 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             cli.log("  이어서 할 때: " + {"continue": "앞선 쪽은 점검하지 않고 바로 이어갑니다",
                                          "all": "앞선 쪽을 모두 다시 점검한 뒤 이어갑니다"}.get(resume, resume))
         engine_read = 0
+        engine_seconds, began = [], time.perf_counter()     # of the pages an engine read in this run
+        not_blank = set()                        # looked at while reading ahead
+        if pool is not None and not getattr(args, 'local_review_only', False) and read_ahead_enabled():
+            from .read_ahead import ReadAhead
+
+            def unread(number):
+                """Only a page the engines will certainly read: no record, no saved reading, not blank."""
+                if work.load_record(number):
+                    return False
+                with project.peek(number) as page:
+                    if page["runs"]:
+                        return False
+                if options.get("skip_blank"):
+                    from ab_ocr.ocr import render_page
+                    with render_page(project.source_path, number, args.dpi, should_stop=cli.CANCEL.is_set) as image:
+                        if is_blank(image):
+                            return False
+                    not_blank.add(number)
+                return True
+
+            pool.ahead = ReadAhead(pool.recognize, pages, unread, stopped=cli.CANCEL.is_set)
         for index, number in enumerate(pages, 1):
             memory_stop()
             if cli.CANCEL.is_set():
@@ -1740,7 +1862,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             try:
                 if not work.source_matches(args.dpi):
                     raise ComparisonError("처리 중 원본이 변경되었습니다. 다시 열어주세요.")
-                if options.get("skip_blank"):
+                # A page read before keeps its reading; only one taken for blank earlier is looked at again.
+                if options.get("skip_blank") and number not in not_blank and (not old or ((old.get("local_first") or {}).get("review") or {}).get("status") == "blank-page"):
                     from ab_ocr.ocr import render_page
                     with render_page(project.source_path, number, args.dpi, should_stop=cli.CANCEL.is_set) as image:
                         blank = is_blank(image)
@@ -1758,8 +1881,16 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                         page_finished()
                         continue
 
+                witnessed.discard(number)
+                witness = None if quick or fast is not None else _witness_engine(project, number, args, old, page_reader)
                 outcome = _recognize_page(project, number, args, pool, saver, old=old,
-                                          quick=quick, fast=fast, vote=options.get('vote'))
+                                          quick=quick, fast=fast, vote=options.get('vote'), witness=witness)
+                if outcome.get("completed"):
+                    with project.peek(number) as page:
+                        engine_seconds.append(sum(run["raw"].get("duration_seconds") or 0 for run in page["runs"]
+                                                  if run["engine"] in outcome["completed"]))
+                if witness and outcome.get("left_out") and set(outcome.get("completed") or ()) | set(outcome.get("skipped") or ()) == {witness}:
+                    witnessed.add(number)                  # other engines could read it too
                 if outcome.get("cancelled"):
                     return 130
                 errors = {engine: str(message) for engine, message in (outcome.get("errors") or {}).items()}
@@ -1818,12 +1949,19 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 return 3 if storage_fault else 130
         summary = {"calls": tally["calls"], "cap": cap, "failed_pages": failed,
                    "incomplete_review_pages": incomplete, "pages": summaries}
+        if engine_seconds:
+            took, count = time.perf_counter() - began, len(engine_seconds)
+            cli.log(f"  속도: 새로 읽은 {count}쪽 · {took / 60:.1f}분 · 쪽당 {took / count:.1f}초"
+                    f"(그중 로컬 엔진이 읽은 시간 쪽당 {sum(engine_seconds) / count:.1f}초 · 문서 만들기 제외)")
         return _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summary)
     except ProjectStorageError as exc:
         storage_fault.append(exc)
         cli.CANCEL.set()
         cli.log(str(exc))
         return 3
+    except KeyboardInterrupt:
+        cli.CANCEL.set()                             # Ctrl+C while the AI answers or the document is built
+        return 130
     except BaseException:
         if split is not None:
             split.abort()                        # do not keep answering queued pages for a failed run

@@ -192,15 +192,16 @@ def metrics(app, parent):
     """Widgets for the selected range. Values come from the existing async page count."""
     p, c, label = app.px, app.colors, app._lab
     result = []
-    for i, (name, tone) in enumerate((("대상", "INK"), ("판독 기록", "SEAL"), ("새로 읽을", "BLUE"))):
-        parent.columnconfigure(i, weight=1, uniform="count")
-        tile = ttk.Frame(parent, style="Quiet.TFrame", padding=(p(14), p(9)))
-        tile.grid(row=0, column=i, sticky="nsew", padx=(p(8) if i else 0, 0))
-        label(tile, name, "CAP", "MUTED", "QUIET").pack(anchor="w")
-        line = tk.Frame(tile, bg=c["QUIET"])
+    for i, (name, tone) in enumerate((("대상", "NAV_INK"), ("판독 기록", "GLOW"), ("새로 읽을", "NAV_INK"))):
+        if i:
+            tk.Frame(parent, bg=c["NAV_LINE"], width=1).pack(side="left", fill="y", padx=p(16), pady=p(4))
+        tile = tk.Frame(parent, bg=c["HERO"])
+        tile.pack(side="left")
+        label(tile, name, "CAP", "NAV_MUTED", "HERO").pack(anchor="w")
+        line = tk.Frame(tile, bg=c["HERO"])
         line.pack(anchor="w")
-        num = label(line, "—", "NUM", tone, "QUIET")
-        unit = label(line, "", "BODY", "MUTED", "QUIET")
+        num = label(line, "—", "NUM", tone, "HERO")
+        unit = label(line, "", "BODY", "NAV_MUTED", "HERO")
         num.pack(side="left")
         unit.pack(side="left", anchor="s", padx=(p(3), 0), pady=(0, p(3)))
         result.append((num, unit))
@@ -222,7 +223,7 @@ def update_coverage(app, widgets, values, show):
         ring.pack_forget()
         return
     p, c = app.px, app.colors
-    ring.pack(side="right", before=widgets["title"].master, padx=(p(8), 0))
+    ring.pack(side="right", before=widgets["counts_box"], padx=(p(8), 0))
     bounds = (p(3), p(3), p(51), p(51))
     ring.create_oval(*bounds, width=p(4), outline="#416079")
     if percentage:
@@ -259,7 +260,7 @@ def expanded(app, name):
     state = vars(app)
     simple = app._simple()
     key = (state.get("_selected_tab", 0), simple, name)
-    default = not simple or (name == "progress" and app.running)
+    default = not simple or (name == "progress" and app.running and app.winfo_height() >= app.px(860))    # a low window leaves the room to the page
     return state.get("_disclosures", {}).get(key, default)
 
 
@@ -435,6 +436,18 @@ def shortcuts(app):
         return "break"
 
     app.bind("<Control-o>", open_file, add="+")
+
+    def turn(by):
+        def go(event):
+            # Typing, lists and tables keep their own Page Up and Page Down.
+            view = vars(app).get("_page_view")
+            if vars(app).get("_page_shown") and event.widget.winfo_class() not in ("Text", "Treeview", "TCombobox", "TEntry", "Listbox"):
+                view.step(by)
+                return "break"
+        return go
+    app.bind("<Prior>", turn(-1), add="+")
+    app.bind("<Next>", turn(1), add="+")
+    app.bind("<F5>", lambda e: app.b_run.invoke() if vars(app).get("_selected_tab", 0) in (0, 2) else None, add="+")
     app.bind("<Alt-Home>", lambda e: quick_start(app), add="+")
     app.bind("<Alt-m>", lambda e: app._post_menu(), add="+")
     app.b_menu.bind("<Down>", lambda e: app._post_menu(), add="+")

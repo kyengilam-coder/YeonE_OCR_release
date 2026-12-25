@@ -21,15 +21,28 @@ import re
 FAST_STRATEGIES = ("local-fast", "local-fast-review")
 
 # ---------------------------------------------------------------- blank pages
-BLANK_DARK_LEVEL = 160          # 0-255 gray; darker counts as ink
-BLANK_INK_SHARE = 0.0002        # below this share of dark pixels the page is blank
+BLANK_DARK_LEVEL = 160          # 0-255 gray; darker is ink on any page
+BLANK_INK_SHARE = 0.0002        # at or above this share of it the page has print, whatever the rest looks like
+BLANK_CONTRAST = 60             # darker than the paper around it by this much: a stroke, also a pale one.
+#                                 (print showing through from the back differs by about 50)
+BLANK_STROKE_SHARE = 0.00002    # about 90 pixels at 210 dpi, less than one small character
 
 
 def is_blank(image, *, dark=BLANK_DARK_LEVEL, share=BLANK_INK_SHARE) -> bool:
+    """No print. A page wrongly taken for blank loses its text; one read for nothing costs seconds.
+
+    A page with little dark ink is looked at more closely: a lone 跋, a page number or pale print still
+    stands out from the paper right around it, while a shadow at the edge or in the gutter, noise and
+    print showing through do not."""
+    from PIL import ImageChops, ImageFilter
     gray = image.convert("L")
-    histogram = gray.histogram()
-    ink = sum(histogram[:dark])
-    return ink < share * gray.width * gray.height
+    if sum(gray.histogram()[:dark]) >= share * gray.width * gray.height:
+        return False
+    x, y = gray.width * 3 // 100, gray.height * 3 // 100
+    paper = gray.reduce(8).filter(ImageFilter.MaxFilter(9)).resize(gray.size)        # the brightest nearby
+    strokes = ImageChops.subtract(paper, gray.filter(ImageFilter.BoxBlur(1)))
+    strokes = strokes.crop((x, y, max(x + 1, gray.width - x), max(y + 1, gray.height - y)))
+    return sum(strokes.histogram()[BLANK_CONTRAST:]) < BLANK_STROKE_SHARE * gray.width * gray.height
 
 
 # ---------------------------------------------------------- fast engine plan

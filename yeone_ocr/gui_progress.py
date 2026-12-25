@@ -211,11 +211,11 @@ def band_view(cmd: str, *, phase: str, idx: int = -1, done: int = 0, total: int 
         for item in out:
             key = item["key"]
             if key == "read":
-                item["name"] = "로컬 판독·구간 검증"
+                item["name"] = "글자 읽기"
                 item["lines"] = item["lines"][:1] + [[("로컬 먼저 · 어려운 구간만 API", "cap")]]
                 item["receipt"] = True
             elif key == "adjudicate":
-                item["name"] = "검증 기록"
+                item["name"] = "의심 확인"
                 item["lines"] = [[("일부 구간 AI 검증 미완료", "warn")]] if rc == 4 else [[("구간 검증은 판독 중 수행", "cap")]]
                 item["receipt"] = False
                 item["tag_top"] = False

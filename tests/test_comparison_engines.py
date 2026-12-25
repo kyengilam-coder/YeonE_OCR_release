@@ -259,6 +259,23 @@ class EngineIntegrationTests(unittest.TestCase):
         self.add("glmocr")
         self.assertFalse(_models_unchanged(self.project.page(1)["runs"][0], self.root))
 
+    def test_a_tesseract_installed_elsewhere_is_checked_where_it_is(self):
+        """Else every finished page was recognized again whenever a book was run again."""
+        import os
+        from pathlib import Path
+        elsewhere = Path(self.root) / "Program Files" / "Tesseract-OCR"
+        (elsewhere / "tessdata").mkdir(parents=True)
+        program, model = elsewhere / "tesseract.exe", elsewhere / "tessdata" / "chi_tra.traineddata"
+        program.write_bytes(b"program"); model.write_bytes(b"model")
+        digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        run = {"engine": "tesseract", "raw": {"engine_metadata": {
+            "executable_sha256": digest(program), "model_files": {"chi_tra": {"sha256": digest(model)}}}}}
+        with patch.dict(os.environ, {"YEONE_OCR_TESSERACT": str(program)}):
+            os.environ.pop("YEONE_OCR_TESSDATA", None)
+            self.assertTrue(_models_unchanged(run, self.root))
+            model.write_bytes(b"another model")
+            self.assertFalse(_models_unchanged(run, self.root))
+
     def test_new_pins_use_shared_installed_runtime_check(self):
         self.add("glmocr")
         run = self.project.page(1)["runs"][0]

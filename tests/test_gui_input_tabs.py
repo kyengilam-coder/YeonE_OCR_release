@@ -394,7 +394,7 @@ class InputTabs(unittest.TestCase):
     def test_pdf_picker_uses_general_tab_without_overwriting_image_input(self):
         app = self.app(); app.select_tab(2)
         previous = self.input_values(app, 2)
-        with mock.patch.object(self.gui.filedialog, "askopenfilename", return_value="new-book.pdf") as pick:
+        with mock.patch.object(self.gui.filedialog, "askopenfilenames", return_value=("new-book.pdf",)) as pick:
             self.gui.App.choose_pdf(app)
         self.assertEqual((app._active_input, app.pdf()), (0, "new-book.pdf"))
         self.assertEqual(self.input_values(app, 2), previous)

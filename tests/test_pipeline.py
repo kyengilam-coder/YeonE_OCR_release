@@ -1729,12 +1729,12 @@ class GuiLogic(unittest.TestCase):
     def test_new_defaults_match_cli_and_upgrade(self):
         gui = _gui()
         from yeone_ocr.cli import build_parser
-        self.assertEqual((gui.DEFAULTS["workers"], gui.DEFAULTS["collate_policy"], gui.SPEED_DEFAULTS_VERSION), (8, "sure", 6))
+        self.assertEqual((gui.DEFAULTS["workers"], gui.DEFAULTS["collate_policy"], gui.SPEED_DEFAULTS_VERSION), (8, "sure", gui.SPEED_DEFAULTS_VERSION))
         ap = build_parser()
         self.assertEqual(ap.parse_args(["run", "x.pdf"]).workers, gui.DEFAULTS["workers"]); self.assertEqual(ap.parse_args(["adjudicate", "x.pdf"]).workers, gui.DEFAULTS["workers"])
         self.assertEqual(ap.parse_args(["collate", "x.pdf", "--hwpx", "a.hwpx"]).policy, gui.DEFAULTS["collate_policy"])
         old = dict(gui.DEFAULTS); old.update({"workers": 6, "collate_policy": "all", "speed_defaults": 5})
-        up = gui.upgrade_config(old); self.assertEqual((up["workers"], up["collate_policy"], up["speed_defaults"]), (8, "sure", 6))
+        up = gui.upgrade_config(old); self.assertEqual((up["workers"], up["collate_policy"], up["speed_defaults"]), (8, "sure", gui.SPEED_DEFAULTS_VERSION))
         mine = dict(gui.DEFAULTS); mine.update({"workers": 4, "collate_policy": "memo", "speed_defaults": 5})
         up2 = gui.upgrade_config(mine); self.assertEqual((up2["workers"], up2["collate_policy"]), (4, "memo"))
         new = {"workers": 6, "collate_policy": "all", "speed_defaults": 6}

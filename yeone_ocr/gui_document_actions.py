@@ -19,25 +19,6 @@ def _show(app, menu, button):
         menu.grab_release()
 
 
-def start_ocr(app):
-    from .gui_run_start import recorded_pages
-
-    if app.running or not app._need_pdf():
-        return
-    current = app.selected_result_work()
-    if Path(app.pdf()).suffix.lower() == ".pdf" and recorded_pages(current):
-        decision = messagebox.askyesnocancel(
-            "기존 OCR 기록", "저장된 판독에서 혼합 글줄을 정밀 재인식할까요?\n\n"
-            "예 — 출력 형식을 선택하고 정밀 재인식한 사본 만들기\n"
-            "아니요 — 기본 작업에서 현재 설정대로 OCR 진행", parent=app)
-        if decision is None:
-            return
-        if decision:
-            choose_export(app, precise=True)
-            return
-    app.do_run()
-
-
 def choose_export(app, pdf_only=False, *, precise=False):
     """Choose a saved reading folder and show the output location before export."""
     if app.running or not app._need_pdf():
@@ -112,6 +93,8 @@ def export_menu(app, button):
     menu.add_command(label=REVIEW_ONLY_TEXT, command=lambda: app.do_run_pdf(review_only=True),
                      state="normal" if available else "disabled")
     menu.add_command(label="OCR 후 문자 PDF 만들기", command=app.do_run_pdf)
+    menu.add_command(label="혼합 글줄을 정밀 재인식한 사본 만들기…", command=lambda: choose_export(app, precise=True),
+                     state="normal" if recorded_pages(app.selected_result_work()) else "disabled")
     _show(app, menu, button)
 
 

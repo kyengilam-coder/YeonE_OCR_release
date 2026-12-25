@@ -895,6 +895,131 @@ class LocalFirstTests(unittest.TestCase):
         code, sent = self._double([text])                             # another way of reading: only its other reading is new
         self.assertEqual([(s["model_name"], s["effort"]) for s in sent if "lines" in s["schema"]["properties"]], [("sonnet", "low")])
 
+    def _engines(self, installed):
+        """Installed engines (name -> text) instead of the one of ``recognize``; the list says what each call ran."""
+        ran = []
+
+        def engines(project, number, *, only=None, exclude=(), **kwargs):
+            names = [e for e in installed if e not in exclude]
+            ready, names = names, [e for e in names if only and e in only] or names
+            stored = {run["engine"] for run in project.page(number)["runs"]}
+            new = [e for e in names if e not in stored]
+            for engine in new:
+                ran.append((number, engine))
+                text = installed[engine]
+                project.add_result({"kind": "recognition", "schema_version": 1, "engine": engine,
+                    "coordinate_system": "rendered-image pixels, xyxy", "text": text,
+                    "words": [{"text": text, "bbox": [40, 20, 160, 70], "confidence": 99, "block": 1, "paragraph": 1, "line": 1}] if text else [],
+                    "source_path": str(project.source_path), "source_sha256": project.source_sha256,
+                    "page_number": number, "image_width": 400, "image_height": 200, "engine_version": "synthetic",
+                    "languages": "chi_tra", "psm": None, "duration_seconds": 0, "preprocessing": {}, "engine_metadata": {}},
+                    request={"profile": "traditional", "direction": "horizontal", "dpi": 300, "engine_root": None, "policy": "local-three-engine-v1"})
+            best = next((e for e in names if installed[e]), None)          # the first one named is the best
+            if best:
+                project.choose_baseline(number, best, automatic=True)
+            kwargs["on_result"](None)
+            return {"cancelled": False, "completed": new, "skipped": [e for e in names if e not in new],
+                    "left_out": [e for e in ready if e not in names], "errors": {}, "selection": {"selected_engine": best}}
+        return ran, patch("yeone_ocr.automatic_ocr.run_automatic_page", side_effect=engines)
+
+    def test_economy_runs_one_engine_on_a_new_page_and_keeps_it_that_way(self):
+        self.level = "economy"
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        ran, engines = self._engines({"surya": text, "tesseract": text.replace("宇", "字")})
+        with engines:
+            self.assertEqual(self._double([text])[0], 0)
+            self.assertEqual(ran, [(1, "tesseract")])
+            self.assertEqual([(g["start"], g["end"]) for g in self.record()["local_grades"]], [(4, 5)])
+            with patch.object(cli, "log") as said:
+                self.assertEqual(self._double([])[1], [])             # finished: neither the AI nor another engine
+            self.assertFalse([c for c in said.call_args_list if "속도:" in str(c)])      # nothing was read
+            self.assertEqual(ran, [(1, "tesseract")])
+
+    def test_economy_leaves_a_page_other_engines_read_as_it_is(self):
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        ran, engines = self._engines({"surya": text, "tesseract": text})
+        with engines:
+            self.level = "precise"
+            self._double([text, text])
+            self.assertEqual(ran, [(1, "surya"), (1, "tesseract")])
+            self.level = "economy"
+            self.assertEqual(self._double([])[1], [])
+            page = ComparisonProject.load(self.record()["local_first"]["project_path"]).page(1)
+            self.assertEqual({r["id"]: r["engine"] for r in page["runs"]}[page["baseline_run_id"]], "surya")
+            self.assertEqual(len(ran), 2)
+
+    def test_every_engine_reads_where_the_one_engine_or_the_ai_gave_nothing(self):
+        self.level = "economy"
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        ran, engines = self._engines({"surya": text, "tesseract": ""})
+        with engines:
+            self.assertEqual(self._double([text])[0], 0)
+        self.assertEqual(ran, [(1, "tesseract"), (1, "surya")])
+        self.work = self.root / "second"
+        ran, engines = self._engines({"surya": text, "tesseract": text.replace("宇", "字")})
+        with engines:
+            with patch.object(cli, "PROGRESS") as told:
+                _code, sent = self._double([ValueError("unusable")] * 6, (), "--no-local-ai-review")
+            stages = [call.args[0] for call in told.call_args_list]
+            self.assertIn("read", stages[stages.index("again"):])         # the bar starts over for the second round
+            self.assertEqual(ran, [(1, "tesseract"), (1, "surya")])
+            self.assertEqual(self._body(self.record()), text)             # the better engine's text, not the witness's
+            count = len(ran)
+            self._double([text], (), "--no-local-ai-review")
+            self.assertEqual(len(ran), count)
+        self.assertEqual(self._body(self.record()), text)
+
+    def test_a_page_whose_ai_reading_was_not_trusted_gets_the_best_engine_and_one_review(self):
+        """A short answer, then two readings that disagree: the engine's text stays the document's."""
+        self.level = "economy"
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏"
+        ran, engines = self._engines({"surya": text, "tesseract": text.replace("宇宙", "字笛")})
+        with engines:
+            _code, sent = self._double(["天地", "閏餘成歲律呂調陽雲騰致雨", "金生麗水玉出崑岡劍號巨闕",
+                                        "珠稱夜光果珍李柰菜重芥薑", "海鹹河淡鱗潛羽翔龍師火帝", "鳥官人皇始制文字乃服衣裳"], [[]] * 8)
+        self.assertEqual(ran, [(1, "tesseract"), (1, "surya")])
+        self.assertEqual(self._body(self.record()), text)
+        self.assertNotIn("checks", self.record()["local_first"]["ai_page"])
+        self.assertEqual(len([s for s in sent if "items" in s["schema"]["properties"]]), 1)     # about the better text only
+
+    def test_no_second_round_without_another_engine(self):
+        from yeone_ocr import local_first
+        self.level = "economy"
+        ran, engines = self._engines({"tesseract": "天地玄黃宇宙洪荒日月盈昃辰宿列張"})
+        with engines, patch.object(local_first, "_run_command", wraps=local_first._run_command) as rounds:
+            self._double([ValueError("unusable")] * 4, (), "--no-local-ai-review")
+        self.assertEqual((ran, rounds.call_count), ([(1, "tesseract")], 1))
+
+    def test_a_page_finished_with_one_engines_own_text_gets_the_others_next_time(self):
+        """Stopped between the two rounds, or read before the AI: not left with the weakest engine for good."""
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        ran, engines = self._engines({"tesseract": text.replace("宇", "字")})
+        with engines:
+            command(self.args("--local-ai-page", "off", "--no-local-ai-review"))
+        record = self.record()
+        record["local_first"]["review"]["status"] = "no-api-needed"
+        Work(str(self.source), str(self.work), initialize=False).save_record(1, record)
+        self.level = "economy"
+        ran, engines = self._engines({"surya": text, "tesseract": text})
+        with engines:
+            self._double([text])
+        self.assertEqual(ran, [(1, "surya")])
+
+    def test_all_engines_can_be_asked_for(self):
+        self.level = "economy"
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        ran, engines = self._engines({"surya": text, "tesseract": text})
+        with engines:
+            self._double([text], (), "--local-all-engines")
+            self.assertEqual(ran, [(1, "surya"), (1, "tesseract")])
+        self.work = self.root / "second"
+        ran, engines = self._engines({"surya": text, "tesseract": text})
+        with engines:
+            self._double([text])
+            self.level = "precise"                                        # the window says it uses every engine
+            self._double([text])
+        self.assertEqual(ran, [(1, "tesseract"), (1, "surya")])
+
     def test_economy_does_not_read_a_page_again_that_was_read_twice(self):
         text = "그렇다면 어째서 一小一多하다는 말인가"
         self._double([text, text])
@@ -1423,6 +1548,23 @@ class LocalFirstTests(unittest.TestCase):
         self.assertTrue(any("엔진은 AI의 답을 기다리지 않고" in line for line in logs))
         for number in (1, 2, 3):
             self.assertEqual(self.record(number)["local_first"]["review"]["status"], "reviewed")
+
+    def test_ctrl_c_while_the_ai_answers_stops_quietly_and_the_next_run_goes_on(self):
+        from yeone_ocr import local_first
+        text = self.recognized_text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        self.level, real, struck = "economy", local_first._AiWorkers.finish, []
+
+        def finish(workers):
+            if not struck:
+                struck.append(True)
+                raise KeyboardInterrupt
+            return real(workers)
+        with patch.object(local_first._AiWorkers, "finish", finish):
+            self.assertEqual(self._double([text])[0], 130)
+        self.assertTrue(cli.CANCEL.is_set())                       # requests in flight are told to stop
+        cli.CANCEL.clear()
+        self.assertEqual(self._double([text])[0], 0)
+        self.assertEqual(self._body(self.record()), text)
 
     def test_missing_key_saves_local_and_pending_review(self):
         self.confidence = 20

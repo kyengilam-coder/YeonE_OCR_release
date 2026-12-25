@@ -660,7 +660,13 @@ def _resolve(results: list[TextResult], resolver: Callable | None, report: dict,
             original_context=result.source_text[max(0, result.origins[begin] - 40):result.origins[end - 1] + 41]))
     for result in results:
         if id(result) in replacements:
-            _replace_spans(result, sorted(replacements[id(result)]), "model_context" if resolver is not None else "standard_forms")
+            # Two rules can ask about one place (云/雲 and a person's own 云海→雲海): the longer one is
+            # applied once. Applying both would write the characters twice.
+            chosen = []
+            for item in sorted(replacements[id(result)], key=lambda r: (r[0] - r[1], r[0])):
+                if all(item[1] <= other[0] or other[1] <= item[0] for other in chosen):
+                    chosen.append(item)
+            _replace_spans(result, sorted(chosen, key=lambda r: r[:2]), "model_context" if resolver is not None else "standard_forms")
 
 
 def normalize_text(text: str, *, converter: Callable[[str], str] | None = None,

@@ -562,6 +562,7 @@ class Session:
 
     def _fail(self, plan, exc):
         kind = _kind(exc)
+        self._stay = False                             # the plan the person moved to stopped too: back to the usual order
         seconds = _rest_seconds(plan, kind, getattr(exc, "retry_after", None))
         mark_exhausted(plan, str(exc), seconds, kind=kind)
         again = (f" {NAMES[plan]} 구독은 약 {_minutes(seconds)} 뒤 다시 씁니다." if seconds is not None
@@ -655,21 +656,46 @@ class Session:
 
         def cancel_on_stop():
             while not done.wait(0.1):
-                if self.should_stop() and proc.poll() is None:
+                # A CLI may be over while something it started still holds its output open: that is
+                # waited for below, so [중지] must end it as well.
+                if self.should_stop() and (proc.poll() is None or not done.wait(1)):
                     cancelled.set()
                     _kill_tree(proc)
                     return
 
         watcher = threading.Thread(target=cancel_on_stop, name="subscription-stop", daemon=True)
         watcher.start()
+        if input is not None:
+            # Written by a thread of its own: communicate() is called again and again below, and on POSIX it
+            # sends no more of an input it could not finish the first time.
+            pipe, proc.stdin = proc.stdin, None
+
+            def send():
+                try:
+                    with pipe:
+                        pipe.write(input)
+                except (OSError, ValueError):
+                    pass                                   # it ended without reading everything: its reply tells why
+
+            threading.Thread(target=send, name="subscription-input", daemon=True).start()
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            out, err = proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            done.set()
-            _kill_tree(proc)
-            out, err = proc.communicate()
-            _cancel(self.should_stop)
-            raise subprocess.TimeoutExpired(args, timeout, out, err) from None
+            while True:
+                left = 1.0 if deadline is None else min(1.0, deadline - time.monotonic())
+                try:
+                    out, err = proc.communicate(timeout=max(left, 0.01))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass                                   # nothing read so far is lost; it goes on where it was
+                if cancelled.is_set() or (deadline is not None and time.monotonic() >= deadline):
+                    done.set()
+                    _kill_tree(proc)
+                    try:
+                        out, err = proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        out = err = None                   # a process that outlived the CLI keeps the pipe: not waited for
+                    _cancel(self.should_stop)
+                    raise subprocess.TimeoutExpired(args, timeout, out, err)
         finally:
             done.set()
             watcher.join()
@@ -685,7 +711,7 @@ class Session:
 
 def _kill_tree(proc):
     """Stop a CLI and what it started (npm's codex.cmd / gemini.cmd run node, which runs the program)."""
-    if proc.poll() is not None:
+    if proc.poll() is not None and sys.platform == "win32":
         return
     try:
         if sys.platform == "win32":

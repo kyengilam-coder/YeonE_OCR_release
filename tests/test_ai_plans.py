@@ -969,6 +969,18 @@ def test_the_users_own_switch_is_not_undone_by_a_rest_that_ends():
         assert _ask(session)[-1] == "chatgpt" and "claude" in subscriptions.exhausted()
 
 
+def test_the_plan_the_user_moved_to_is_used_again_when_its_own_limit_resets():
+    now = [0.0]
+    plans = {"claude": _Flaky("claude"), "chatgpt": _Flaky("chatgpt", [_error("limit", "limit", 600.0)])}
+    with _with(_states(claude=True, chatgpt=True)), mock.patch.object(subscriptions, "_clock", lambda: now[0]):
+        session = subscriptions.Session("claude", log=lambda _m: None, factory=plans.__getitem__)
+        session.switch("chatgpt")
+        with pytest.raises(RuntimeError):
+            _ask(session)
+        now[0] = 601.0
+        assert _ask(session)[-1] == "chatgpt" and "claude" in subscriptions.exhausted()
+
+
 def test_an_answer_is_recorded_by_the_plan_that_gave_it_even_if_the_connection_moved_on_meanwhile():
     import threading
     out, answer, results = threading.Event(), threading.Event(), {}

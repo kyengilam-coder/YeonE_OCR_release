@@ -74,12 +74,17 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
             assert isinstance(dialog, tk.Toplevel)
             next(w for w in children(dialog) if 'text' in w.keys() and w.cget('text') == label).invoke()
 
-        with patch.object(gui_document_actions.messagebox, "askyesnocancel", side_effect=[False, None, True, True]):
-            with patch.object(app, 'do_run') as run:
-                app.b_run.invoke()
-                run.assert_called_once_with()
-                app.b_run.invoke()
-                run.assert_called_once_with()
+        def precise():
+            with patch.object(gui_document_actions, "_show") as popup:
+                app.b_export.invoke()
+            menu = popup.call_args.args[1]
+            menu.invoke(menu.index("end"))
+
+        with patch.object(gui_document_actions.messagebox, "askyesnocancel") as asked:
+            with patch.object(app, '_with_plan') as run:
+                app.b_run.invoke()                              # 기록이 있어도 묻지 않고 바로 이어서 읽는다
+                assert run.call_args.args[0] == 'run'
+            asked.assert_not_called()
             app.b_hwpx_export.invoke()
             click("만들기")
             args = launch.call_args.args[0]
@@ -97,12 +102,12 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
             click("기본 작업")
             click("만들기")
             assert Path(cli.build_parser().parse_args(launch.call_args.args[0]).work) == original.dir
-            app.b_run.invoke()
+            precise()
             click("정밀 재인식 시작")
             precise_hwpx = cli.build_parser().parse_args(launch.call_args.args[0])
             assert precise_hwpx.mixed_line_recheck and precise_hwpx.layout == "source"
             assert Path(precise_hwpx.work) == active.dir
-            app.b_run.invoke()
+            precise()
             click("문자 PDF")
             click("정밀 재인식 시작")
             precise_pdf = cli.build_parser().parse_args(launch.call_args.args[0])

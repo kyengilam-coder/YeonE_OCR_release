@@ -581,6 +581,10 @@ def _writable(blocks):
     for b in blocks:
         if _NOT_XML.search(b.text or "") or any(_NOT_XML.search(c or "") for row in b.rows or () for c in row):
             b = replace(b, text=_NOT_XML.sub(" ", b.text or ""), rows=[[_NOT_XML.sub(" ", c or "") for c in row] for row in b.rows or ()])
+        if any(_NOT_XML.search(str(i or "")) for i in b.items or ()):
+            b = replace(b, items=[_NOT_XML.sub(" ", str(i or "")) for i in b.items])
+        if any(_NOT_XML.search(m or "") for _at, m in b.memos or ()):
+            b = replace(b, memos=[(at, _NOT_XML.sub(" ", m or "")) for at, m in b.memos])
         out.append(b)
     return out
 

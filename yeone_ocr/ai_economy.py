@@ -92,7 +92,8 @@ def read_economy(image, *, raw, direction, profile, client, cache_dir=None, on_r
     engine = (raw or {}).get("text") or ""
     model, effort = READER
     first = read_page(image, direction=direction, profile=profile, client=client, model=model, effort=effort,
-                      cache_dir=cache_dir, on_request=on_request, retry_invalid=retry_invalid, strip=SECOND_STRIP)
+                      cache_dir=cache_dir, on_request=on_request, retry_invalid=retry_invalid, strip=SECOND_STRIP,
+                      blank_ok=not _squeeze(engine), reuse=lambda saved: is_claude(saved.get("model")))
     mine = _squeeze(first["text"])
     if not is_claude(first["model"]):
         log("다른 구독이 답해 두 번 읽기로 바꿉니다.")
