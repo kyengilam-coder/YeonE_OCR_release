@@ -6,8 +6,8 @@ import shutil
 import tempfile
 
 
-LAYOUT_LABELS = {"auto": "자동 정리 HWPX (자료 구조에 맞춤)", "source": "원본 배치 HWPX (쪽·열·구분선)",
-                 "flow": "편집용 HWPX (제목·문단)", "page": "원본 대조용 HWPX (쪽별)"}
+LAYOUT_LABELS = {"auto": "자동 정리 HWPX (자료 구조에 맞춤)", "source": "원본 모양 그대로 HWPX (쪽·열·구분선)",
+                 "flow": "새 책처럼 편집한 HWPX (기본)", "page": "원본 대조용 HWPX (쪽별)"}
 
 
 def select_template(template, layout, path):

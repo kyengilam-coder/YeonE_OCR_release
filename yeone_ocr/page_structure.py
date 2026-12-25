@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 import re
 from statistics import median
 
+from .bilingual import is_korean, is_original
 from .line_places import _align, _width, level_lines
+from .word_gaps import Words
 
 _NUM = r"[\dA-Za-z一二三四五六七八九十百千〇零○]{1,7}"
 _PAGES = rf"{_NUM}(?:\s*[-–—~～,，、·]\s*{_NUM})*"
@@ -335,15 +337,16 @@ _PARTICLE = re.compile(r"^(?:은|는|을|를|에|에서|에게|의|로|으로|�
 _SPLIT = re.compile(r"(?:가(?:운데|장|루|지|끔|벼|늘|득|슴|능)|과(?:정|목|실|거|일|로)|의(?:미|사|학|서|원|하여)|로(?:부터|서)|은(?:행|은)|와(?:야|서)|을(?:지|무)|에(?:너))")
 
 
-def words_of(lines):
-    """Short words of Chinese characters that stand between spaces or marks inside a printed line."""
-    found = {}
+def words_of(lines, learn=True):
+    """Short words that stand between spaces or marks inside a printed line, and how this book spaces its Korean."""
+    lines = list(lines)
+    found = Words()
     for text in lines:
         for word in re.findall(rf"(?<=[\s、,，)）])[{_CJK}]{{2,4}}(?=[\s、,，(（])", text):
             found[word] = found.get(word, 0) + 1
         for word in re.findall(r"(?<=\s)[가-힣]{1,8}(?=[\s,.)(])", text):          # not at the ends: a line may cut a word in two
             found[word] = found.get(word, 0) + 1
-    return found
+    return found.learn(lines, lambda a, b: plain_gap(a, b, found)) if learn else found
 
 
 _LAST = re.compile(r"(?:^|[\s(\[)\]])([가-힣]{1,8})$")
@@ -381,6 +384,32 @@ _TAIL = re.compile(rf"(?:^|[\s、,，)）])([{_CJK}]{{2,4}})$|[)）]$")
 _HEAD = re.compile(rf"^([{_CJK}]{{2,4}})(?=$|[\s、,，(（])")
 
 
+def plain_gap(out, text, words=None):
+    """Whether a space goes between two printed pieces, by rule."""
+    a, b = out[-1], text[:1]
+    if a in ",;:!?" and b not in ")]』」》〉）］〕”":
+        return True
+    if a == "." and b not in ".…)]』」》〉）］〕”":
+        return True
+    if (known := _korean_gap(out, text, words)) is not None:
+        return bool(known)
+    if (words and (tail := _TAIL.search(out)) and (head := _HEAD.match(text)) and (head[1] in words or tail[1] and text[len(head[1]):][:1] in ("(", "（"))
+          and (tail[1] is None or tail[1] in words and tail[1] + head[1] not in words)
+          and len(re.findall(rf"[{_CJK})）] +(?=[{_CJK}])", out + "\n" + text)) >= 2):
+        return True
+    if re.match(rf"[{_CJK}]이$", out[-2:]) and re.match(rf"[가-힣{_CJK}]", b) and not _PARTICLE.match(text) and not re.match(r"[라며고다면니]", text):
+        return True
+    if a == "지" and not re.match(r"(?:않|못|말|아니|마)", text):
+        return False
+    if re.match(r"[A-Za-z0-9]", a) and re.match(r"[A-Za-z0-9(]", b) or a in ")）" and re.match(r"[A-Za-z]", b):
+        return True
+    if re.match(r"[가-힣]", a) and re.match(r"(?:있|없|않|못하|것|수\s|때|바\s|및\s|또는\s|그리고\s|등\s)", text) or _WORD.search(out[-5:]) and not _PARTICLE.match(text) and not re.match(r"씩|자리", text):
+        return True
+    if re.match(r"[가-힣]", a) and re.match(rf"[가-힣{_CJK}(（『「A-Za-z0-9]", b) and a in _ENDING and not _PARTICLE.match(text):
+        return True
+    return False
+
+
 def join_lines(texts, words=None):
     """One paragraph out of printed lines: words of Latin script and Korean keep their space.
 
@@ -388,32 +417,13 @@ def join_lines(texts, words=None):
     out = ""
     for text in texts:
         text = text.strip()
-        if not out:
-            out = text
+        if not out or not text:
+            out += text
             continue
-        a, b = out[-1], text[:1]
-        gap = ""
-        if a in ",;:!?" and b not in ")]』」》〉）］〕”":
-            gap = " "
-        elif a == "." and b not in ".…)]』」》〉）］〕”":
-            gap = " "
-        elif (known := _korean_gap(out, text, words)) is not None:
-            gap = known
-        elif (words and (tail := _TAIL.search(out)) and (head := _HEAD.match(text)) and (head[1] in words or tail[1] and text[len(head[1]):][:1] in ("(", "（"))
-              and (tail[1] is None or tail[1] in words and tail[1] + head[1] not in words)
-              and len(re.findall(rf"[{_CJK})）] +(?=[{_CJK}])", out + "\n" + text)) >= 2):
-            gap = " "
-        elif re.match(rf"[{_CJK}]이$", out[-2:]) and re.match(rf"[가-힣{_CJK}]", b) and not _PARTICLE.match(text) and not re.match(r"[라며고다면니]", text):
-            gap = " "
-        elif a == "지" and not re.match(r"(?:않|못|말|아니|마)", text):
-            gap = ""
-        elif re.match(r"[A-Za-z0-9]", a) and re.match(r"[A-Za-z0-9(]", b) or a in ")）" and re.match(r"[A-Za-z]", b):
-            gap = " "
-        elif re.match(r"[가-힣]", a) and re.match(r"(?:있|없|않|못하|것|수\s|때|바\s|및\s|또는\s|그리고\s|등\s)", text) or _WORD.search(out[-5:]) and not _PARTICLE.match(text) and not re.match(r"씩|자리", text):
-            gap = " "
-        elif re.match(r"[가-힣]", a) and re.match(rf"[가-힣{_CJK}(（『「A-Za-z0-9]", b) and a in _ENDING and not _PARTICLE.match(text):
-            gap = " "
-        out += gap + text
+        gap = plain_gap(out, text, words)
+        if isinstance(words, Words) and (learnt := words.spaced(out, text, gap)) is not None:
+            gap = learnt
+        out += " " * gap + text
     return out
 
 
@@ -446,6 +456,14 @@ def _edges(part):
                     ended[level].append(bool(STOP.search(before.text)))
         share = {k: sum(v) / len(v) if v else 0 for k, v in ended.items()}
         left = high if share[low] > share[high] + 0.3 else low
+    else:
+        # Paragraphs of two lines: their short last lines alone stand at the edge, each after an unfinished one.
+        pairs = [(before, line) for before, line in zip(part, part[1:]) if 0.6 < left - line.x0 < 2.5]
+        level = median(line.x0 for _b, line in pairs) if pairs else left
+        pairs = [(before, line) for before, line in pairs if abs(line.x0 - level) < 0.35]
+        going = sum(not STOP.search(before.text) and before.x1 - before.x0 > 0.8 * (max(l.x1 for l in part) - level) for before, _l in pairs)
+        if len(pairs) >= 2 and going >= 0.7 * len(pairs):
+            left = level
     ends = sorted(l.x1 for l in long)
     right = ends[min(len(ends) - 1, int(0.8 * len(ends)))]
     if sum(abs(e - right) < 1.6 for e in ends) >= 0.45 * len(ends):
@@ -536,6 +554,27 @@ def _body_groups(lines, big, words=None):
     return groups
 
 
+def _plain_groups(lines, words):
+    """Paragraphs by their sentences alone, for a vertical page whose places give no clear answer:
+    without them its columns would stand in the document one by one."""
+    groups, before = [], None
+    for line in lines:
+        far = [l.x1 for l in lines if l.placed and l.part == line.part]
+        short = before is not None and before.placed and far and max(far) - before.x1 > 2.2
+        if before is None or MARK.match(line.text) or NUMBERED.match(line.text) and len(line.flat) <= 24 or len(before.flat) <= 24 and NUMBERED.match(before.text) or (
+                short and END.search(before.text)):
+            groups.append(Group("본문", [line]))
+        else:
+            groups[-1].lines.append(line)
+        before = line
+    for k, group in enumerate(groups):
+        group.text = join_lines([l.text for l in group.lines], words)
+        flat = "".join(group.text.split())
+        if len(group.lines) == 1 and len(flat) <= 24 and k + 1 < len(groups) and not END.search(flat) and (NUMBERED.match(group.text) or SECTION.match(flat) or CHAPTER.match(flat)):
+            group.role = "장제목" if CHAPTER.match(flat) else "분류" if SECTION.match(flat) else "소제목"
+    return groups
+
+
 _LEAN = "『「《〈〔［[(（“‘·'\"□■◇◆"
 
 
@@ -559,6 +598,8 @@ def _starts(line, before, edges, pitch, context, fine=None):
     ended = bool(STOP.search(before.text) or END.search(before.text))
     if line.text[0] in _LEAN:
         indent -= 0.45                                    # the blank half of an opening bracket
+    if ended and is_original(context) != is_original(line.text) and (is_korean(context) or is_korean(line.text)) and (indent >= 0.36 or short > 1.2):
+        return True                                       # a passage of classical Chinese and its translation
     half = fine is not None and indent - fine >= 0.3 and line.text[0] not in _LEAN and before.part == line.part
     if _open(context) and not (half and ended) and not (indent > 0.75 and short > 2) and not (indent >= 0.36 and ended and short > 2.2) and len(context) < 1500:
         return bool(SYMBOL.match(line.text)) or line.size >= 1.3 * before.size
@@ -653,17 +694,18 @@ def _headings(groups, edges, big, pitch):
             elif (after is not None and len(after.text) > len(text) and not re.search(r"[,，、]", text[3:])
                   and (numbered or not re.search(r"[다요]$", flat) and (_apart(groups, k, pitch) or len(flat) <= 12 and not re.search(r"[()（）]", flat)) and (k == 0 and not group.joins or k and (
                       STOP.search(groups[k - 1].text) or groups[k - 1].role != "본문" or not _punctuated(groups) and _apart(groups, k, pitch))))
-                  or numbered and after is not None and not re.search(r"[,，、]", text[3:])):
+                  or numbered and (after is not None or k and len(flat) <= 24 and not re.search(r"[다요은는을를이가의에와과]$", flat)) and not re.search(r"[,，、]", text[3:])):
                 group.role = "소제목"
 
 
 # ---------------------------------------------------------------- the whole book
 
-VERSION = "page-structure-v3"
+VERSION = "page-structure-v4"
+_LEVELS = ("약재명", "항목", "소제목")
 RUNNING = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?P<a>\D{2,20})|(?P<b>\D{2,20}?)\s*[-–—]?\s*\d{1,4}\s*[-–—]?)$")
 
 
-def plan(pages, book_title=""):
+def plan(pages, book_title="", vertical=()):
     """{page: (kind, columns, [Group])} for measured pages {page: [Line]}; pages without a clear answer are left out."""
     titles = {}
     for number, lines in pages.items():
@@ -697,6 +739,8 @@ def plan(pages, book_title=""):
         else:
             big = max((l.size for l in lines if l.placed and len(l.flat) > 1), default=1)
             groups, kind = _body_groups(lines, big, words), "본문"
+            if not groups and number in vertical:
+                groups = _plain_groups(lines, words)
             if not groups:
                 continue
             columns = _text_columns(lines)
@@ -710,11 +754,12 @@ def plan(pages, book_title=""):
                 if a.role == c.role and {a.role, b.role} <= {"본문", "작은 본문", "큰 본문"}:
                     b.role = a.role
             earlier = out.get(number - 1)
-            if groups[0].joins and (not earlier or earlier[0] != "본문" or _finished(earlier[2][-1], pages[number - 1])):
+            if groups[0].joins and (not earlier or earlier[2][-1].role in _LEVELS or earlier[0] != "본문" or _finished(earlier[2][-1], pages[number - 1])):
                 groups[0].joins = False
         groups = [Group("쪽머리", heads, " ".join(h.text for h in heads))] * bool(heads) + groups
         out[number] = (kind, columns, groups)
     _agree(out)
+    _levels(out)
     return out
 
 
@@ -724,9 +769,6 @@ def _finished(group, lines):
     rights = sorted(l.x1 for l in lines if l.placed and l.part == line.part)
     short = line.placed and rights and rights[int(0.8 * (len(rights) - 1))] - line.x1 > 2.2
     return "본문" not in group.role or bool(short and STOP.search(line.text))
-
-
-_LEVELS = ("약재명", "항목", "소제목")
 
 
 def _agree(out):
@@ -749,6 +791,70 @@ def _agree(out):
         if sign and len(heads) >= 3 and roles.count(usual) >= 0.6 * len(heads):
             for head in heads:
                 head.role = usual
+
+
+_KOREAN, _CHINESE, _STEMS = "가나다라마바사아자차카타파하", "一二三四五六七八九", "甲乙丙丁戊己庚辛壬癸"
+_SYSTEMS = (("korean", re.compile(rf"^([{_KOREAN}])[.),]")), ("chinese", re.compile(r"^([一二三四五六七八九十]{1,3})[.,，、．]")),
+            ("decimals", re.compile(r"^(\d{1,3}(?:[.]\d{1,2})+)[.)、．]?\s")), ("digits", re.compile(r"^(\d{1,3})[.)、．]")), ("stems", re.compile(rf"^([{_STEMS}])[.、．]")),
+            ("bracketed", re.compile(r"^[(（](\d{1,2}|[一二三四五六七八九十]{1,3})[)）]")))
+
+
+def _system(text):
+    """(kind of numbering, number) of a heading, or ("", 0)."""
+    for name, pattern in _SYSTEMS:
+        if match := pattern.match(text.strip()):
+            sign = match[1]
+            if name == "decimals":
+                return f"decimals{sign.count('.')}", int(sign.rsplit(".", 1)[1])
+            if sign.isdecimal():
+                return name, int(sign)
+            if name == "korean":
+                return name, _KOREAN.index(sign) + 1
+            if name == "stems":
+                return name, _STEMS.index(sign) + 1
+            tens, ten, ones = sign.rpartition("十")
+            return name, ((_CHINESE.find(tens) + 1 or 1) * 10 if ten else 0) + _CHINESE.find(ones[-1:] or "?") + 1
+    return "", 0
+
+
+def _levels(out):
+    """Numbered headings that stand under other numbered headings are set smaller than those.
+
+    The book itself shows the order: a numbering that starts from one between two neighbouring numbers of another
+    belongs under it, and so does one that starts after the first number of another. Anything less is no evidence:
+    the pages read may begin in the middle of a chapter."""
+    heads, chapter, votes = [], [], {}
+
+    def count():
+        for a, (system, number) in enumerate(chapter):
+            follows = next((b for b in range(a + 1, len(chapter)) if chapter[b][0] == system), None)
+            if follows is not None and chapter[follows][1] != number + 1 or follows is None and number != 1:
+                continue
+            for other in {s for s, n in chapter[a + 1:follows] if n == 1 and s != system}:
+                votes[system, other] = votes.get((system, other), 0) + 1
+        chapter.clear()
+
+    for number in sorted(out):
+        if out[number][0] != "본문":
+            continue
+        for group in out[number][2]:
+            if group.role in ("장제목", "권제목", "분류"):
+                count()
+            elif group.role in ("소제목", "왼 제목", "항목") and (found := _system(group.text))[0]:
+                chapter.append(found)
+                heads.append((group, found[0]))
+    count()
+    above = {}
+    for (upper, lower), n in votes.items():
+        if n > votes.get((lower, upper), 0):
+            above.setdefault(lower, set()).add(upper)
+
+    def depth(system, seen=()):
+        return max((depth(u, (*seen, system)) + 1 for u in above.get(system, ()) if u not in seen), default=0)
+
+    if above:
+        for group, system in heads:
+            group.role = ("소제목", "작은 제목", "세부 제목")[min(2, depth(system))]
 
 
 def _opening(text):
@@ -787,8 +893,62 @@ def _texts(record):
 
 
 def eligible(record):
-    return bool(((record.get("local_first") or {}).get("ai_page") or {}).get("used")
+    return bool((((record.get("local_first") or {}).get("ai_page") or {}).get("used") or engine_columns(record))
                 and not record.get("_output_repairs") and record.get("source_row_layout") != "measured")
+
+
+def engine_columns(record):
+    """A vertical page read by a local engine alone: its regions are the printed columns, with their places."""
+    if record.get("mode") != "vertical" or ((record.get("local_first") or {}).get("ai_page") or {}).get("used"):
+        return False
+    regions = [r for r in (record.get("merged") or {}).get("regions") or () if r.get("paragraphs")]
+    return bool(regions) and all(str(r.get("id", "")).startswith("local-line-") and len(r.get("bbox") or ()) == 4 for r in regions)
+
+
+def unspaced(text):
+    """The text of an engine that sets a space after every glyph, without those spaces."""
+    tokens = text.split()
+    glyph = re.compile(rf"[{_CJK}가-힣]")
+    single = [len(t) == 1 and bool(glyph.match(t)) for t in tokens]
+    if len(tokens) < 4 or sum(single) < 0.4 * len(tokens):
+        return text
+    out = tokens[0]
+    for k in range(1, len(tokens)):
+        a, b = tokens[k - 1], tokens[k]
+        korean = "가" <= a[-1] <= "힣" and "가" <= b[0] <= "힣"
+        near = glyph.match(a[-1]) and glyph.match(b[0]) and (single[k - 1] and single[k] if korean else single[k - 1] or single[k])
+        out += ("" if near or b[0] in ".,。，、)）" else " ") + b
+    return out
+
+
+def _placed(record, lines, size):
+    """[Line] of the columns of a vertical page at the places its engine gives, running from right to left."""
+    width, height = size
+    boxes = {}
+    for i, region in enumerate(record["merged"]["regions"]):
+        y0, x0, y1, x1 = region.get("bbox") or (0, 0, 0, 0)
+        boxes[i] = y0 * height / 1000, (1000 - x1) * width / 1000, y1 * height / 1000, (1000 - x0) * width / 1000
+    # Whether the engine sets every glyph apart shows on the page, not in one line: "이 두 산 사이" is a phrase.
+    glyph = re.compile(rf"[{_CJK}가-힣]")
+    tokens = [t for _i, text in lines for t in text.split()]
+    spread = sum(len(t) == 1 and bool(glyph.match(t)) for t in tokens) >= max(8, 0.4 * len(tokens))
+    found = [(Line(unspaced(text.strip()) if spread else text.strip(), k), boxes[i]) for k, (i, text) in enumerate(lines) if text.strip()]
+    found = [(line, box) for line, box in found if box[2] > box[0] and box[3] > box[1]]
+    if not found:
+        return []
+    tall = median(b[3] - b[1] for _l, b in found)
+    ratios = [(b[2] - b[0]) / _length(l.text) for l, b in found if _length(l.text) >= 6]
+    em = median(ratios) if len(ratios) >= 3 else tall
+    em = min(max(em, 0.6 * tall), 1.6 * tall)
+    for line, box in found:
+        _place(line, box, em, lambda b: b)
+        line.page_box = tuple(round(v) for v in record["merged"]["regions"][lines[line.index][0]]["bbox"])
+        if _length(line.text) >= 2:
+            line.size = _size(box, _length(line.text), em, tall)
+        line.type = line.size * em / max(size)
+    found = [line for line, _box in found]
+    _parts(found)
+    return found
 
 
 def _measured(record, texts, load_image, cache, words=()):
@@ -797,12 +957,16 @@ def _measured(record, texts, load_image, cache, words=()):
     import json
     from dataclasses import asdict, fields
     number, vertical = record["pdf_page"], record.get("mode") == "vertical"
+    if engine_columns(record):
+        with load_image(number) as image:
+            return _placed(record, texts, image.size), [], 0
     lines = [t for _i, t in texts]
-    key = hashlib.sha256(json.dumps([VERSION, vertical, lines, words], ensure_ascii=False).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([VERSION, vertical, lines], ensure_ascii=False).encode()).hexdigest()
+    joined = hashlib.sha256(json.dumps([sorted(words), getattr(words, "digest", "")], ensure_ascii=False).encode()).hexdigest()
     path = cache / f"p{number:03d}.json" if cache else None
     try:
         saved = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
-        if saved and saved["key"] == key:
+        if saved and saved["key"] == key and (not saved["tables"] or saved["words"] == joined):      # only the cells of a table are joined here
             return [Line(**{f.name: tuple(v) if f.name == "page_box" and v else v for f in fields(Line) for v in [row[f.name]]})
                     for row in saved["lines"]], saved["tables"], saved["photo"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -812,7 +976,7 @@ def _measured(record, texts, load_image, cache, words=()):
         tables, photo = [], round(_photo(image), 3)
         if not vertical:
             from .page_tables import tables_of
-            tables, image = tables_of(image, lines, set(words))
+            tables, image = tables_of(image, lines, words)
         inside = {i for first, last, _table in tables for i in range(first, last)}
         found = measure(_photoless(image) if photo else image, ["" if i in inside else line for i, line in enumerate(lines)], "vertical" if vertical else "horizontal")
     for line in found:
@@ -825,39 +989,50 @@ def _measured(record, texts, load_image, cache, words=()):
         from .state import write_atomic
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_atomic(path, json.dumps({"key": key, "lines": [asdict(l) for l in found], "tables": tables, "photo": photo}, ensure_ascii=False))
+            write_atomic(path, json.dumps({"key": key, "words": joined, "lines": [asdict(l) for l in found], "tables": tables, "photo": photo}, ensure_ascii=False))
         except OSError:
             pass
     return found, tables, photo
 
 
-def structure_records(records, load_image, *, cache=None, title="", stop=lambda: False, progress=lambda _k, _n: None):
+def structure_records(records, load_image, *, cache=None, title="", keep=None, stop=lambda: False, progress=lambda _k, _n: None):
     """Rewrite the output view of AI-read pages as paragraphs, headings and list entries with their roles.
 
     record["_page_structure"] = {"kind", "columns", "groups": [[role, columns, joins, letters]]}.
     Returns {page: kind}; a page whose picture gives no clear answer is left as it was."""
     texts, pages, tables, photos = {}, {}, {}, {}
     chosen = [r for r in records if eligible(r)]
-    words = sorted(words_of(t for r in chosen for _i, t in _texts(r) or ()))
-    for k, record in enumerate(chosen):
+    words = words_of(t for r in chosen for _i, t in _texts(r) or ())
+    if keep is not None:
+        keep["words"] = words
+    readings = [(record, lines) for record in chosen if (lines := _texts(record))]
+
+    def look(item):
         if stop():
-            raise InterruptedError
-        progress(k, len(chosen))
-        lines = _texts(record)
-        if not lines:
-            continue
-        number = record["pdf_page"]
+            return None
         try:
-            pages[number], tables[number], photos[number] = _measured(record, lines, load_image, cache, words)
+            return _measured(*item, load_image, cache, words)
         except Exception:                                # one odd picture never keeps the book from being written
-            continue
-        texts[number] = lines
-    plans = plan({n: lines for n, lines in pages.items() if lines}, title)
+            return None
+
+    from concurrent.futures import ThreadPoolExecutor
+    from .automatic_ocr import memory_status
+    from .engine_pool import pages_at_once
+    with ThreadPoolExecutor(min(4, pages_at_once(memory=memory_status()))) as pool:                # a page is looked at on its own
+        for k, ((record, lines), found) in enumerate(zip(readings, pool.map(look, readings))):
+            if stop():
+                raise InterruptedError
+            progress(k, len(readings))
+            if found:
+                number = record["pdf_page"]
+                pages[number], tables[number], photos[number] = found
+                texts[number] = lines
+    plans = plan({n: lines for n, lines in pages.items() if lines}, title, {r["pdf_page"] for r in chosen if r.get("mode") == "vertical"})
     for record in chosen:
         number = record["pdf_page"]
         if grids := tables.get(number):
             try:
-                plans[number] = _around(plans.get(number), pages[number], grids, set(words))
+                plans[number] = _around(plans.get(number), pages[number], grids, words)
             except Exception:                            # the page keeps its text without the tables' places
                 plans.pop(number, None)
                 continue

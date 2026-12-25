@@ -1874,20 +1874,23 @@ def _chem_output_records(doc, records, args):
 
 
 def _structured_records(work, doc, records, args):
-    """Paragraphs, headings, contents and index entries of the AI-read pages, from the printed lines' places."""
+    """Paragraphs, headings, contents and index entries of the AI-read pages and the vertical ones, from the printed lines' places."""
     from .page_structure import eligible, structure_records
-    if not any(map(eligible, records)):
+    chosen = sum(map(eligible, records))
+    if not chosen:
         return True
     log("쪽 짜임 분석 · 인쇄된 줄의 위치로 목차·색인·제목·문단을 구분합니다.")
+    kept = {}
     try:
         kinds = structure_records(records, lambda n: _load_page_image(work, doc, n, args.dpi)[0],
-                                  cache=work.dir / "page-structure", title=Path(args.pdf).stem, stop=CANCEL.is_set)
+                                  cache=work.dir / "page-structure", title=Path(args.pdf).stem, stop=CANCEL.is_set, keep=kept)
+        args._book_words = kept.get("words")
     except InterruptedError:
         return False
     from collections import Counter
     counts = Counter(kinds.values())
     log("쪽 짜임 · " + (" · ".join(f"{kind} {count}쪽" for kind, count in counts.items()) or "판단한 쪽 없음")
-        + f" · 기존 방식으로 정리할 쪽 {sum(map(eligible, records)) - len(kinds)}")
+        + f" · 기존 방식으로 정리할 쪽 {chosen - len(kinds)}")
     return True
 
 
@@ -1964,6 +1967,22 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, BadZipFile, ParseError, HwpxPackageError) as exc:
         log(f"원본 배치 HWPX 생성 실패: {exc}")
         return False
+
+
+def _hard_to_edit(layout):
+    """Did the new typesetting leave half of the pages or more as they were? (blank and joined pages and a layout the user chose do not count)"""
+    failed = [n for n, why in (layout.get("held") or {}).items() if not str(why).startswith(("빈 쪽", "세로쓰기 또는 사용자가"))]
+    return len(failed) >= 2 and len(failed) >= len(layout.get("pages") or {})
+
+
+def _source_look(work, doc, records, args, stem, reviewed):
+    """The same pages in the look of the PDF, for a book the new typesetting does not suit. Its path, or None."""
+    if any(record.get("mode") == "vertical" for record in records):
+        log("원본 모양 HWPX는 가로쓰기에만 만들 수 있어 편집본만 남깁니다.")
+        return None
+    log("편집이 잘 맞지 않는 책이어서 원본 모양 그대로의 HWPX를 만듭니다.")
+    name = f"{stem}_원본 모양"
+    return work.out_dir / f"{name}.hwpx" if _build_source_output(work, doc, records, args, name, None, reviewed) else None
 
 
 def _save_edited_hwpx(target, blocks, args, *, template, preset, simple, edited, source_records,
@@ -2094,6 +2113,7 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     if not interim and getattr(args, "layout", None) == "source":
         return _build_source_output(work, doc, records, args, document_stem, source_pdf_out, note_evidence is not None)
     import copy
+    as_read, hard = records, False
     try:
         records = copy.deepcopy(records) if interim or note_evidence is not None else _output_records(work, records, args.pdf)
     except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
@@ -2120,9 +2140,9 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         return False
     if not interim and getattr(args, "mode", None) == "vertical" and getattr(args, "hwpx_auto_layout", False):
         from .page_structure import eligible
-        if not any(map(eligible, records)):                    # columns read by an engine alone keep their own output
+        if not any(map(eligible, records)):                    # pages without the places of their columns
             args.hwpx_auto_layout = args.hwpx_publication = False
-            log("세로쓰기 · AI가 읽은 쪽이 없어 편집 정교화 없이 만듭니다.")
+            log("세로쓰기 · 줄의 위치를 아는 쪽이 없어 편집 정교화 없이 만듭니다.")
     if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
             and getattr(args, 'hwpx_auto_layout', False)):
         from .automatic_output import applicable
@@ -2391,6 +2411,7 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                                               if automatic_records is not None else None))
             if st.get("editing_layout") is not None:
                 quality["editing_layout"] = st["editing_layout"]
+                hard = hard or getattr(args, "hwpx_publication", False) and _hard_to_edit(st["editing_layout"])
         except Exception as exc:
             if getattr(args,"_publication_progress",None):
                 args._publication_progress.close()
@@ -2400,6 +2421,11 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                 return False
             template_name = f" (양식 {Path(template).name})" if template and not interim else ""
             log(f"오류: HWPX 저장·검증 실패: {out_h.name}{template_name} · {type(exc).__name__}: {exc}")
+            from ab_ocr.ocr import OCRCancelled
+            # A stop is a stop, and a good document made before stays the result of this name.
+            if (not interim and automatic_records is not None and getattr(args, "hwpx_publication", False)
+                    and not isinstance(exc, (OCRCancelled, InterruptedError)) and not out_h.exists()):
+                return _source_look(work, doc, as_read, args, document_stem, note_evidence is not None) is not None
             return False
         if template and not interim:
             log(f"양식 {Path(template).name}: " + " · ".join(f"{k}→{v}" for k, v in st["styles"].items())
@@ -2449,6 +2475,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             + (" — 검수 등급과 미확정 한자 선택은 본문 색상으로 표시" if not args.no_highlight else " — 검수 색상 끔"))
     if not interim:
         review_counts['missing_styles'] = len(missing_styles)
+        if hard and (look := _source_look(work, doc, as_read, args, document_stem, note_evidence is not None)):
+            written.append(look)
         try:
             work.record_document_build((rec["pdf_page"] for rec in records), layout='auto' if auto_layout else layout,
                                        outputs=written, template=template or "", preset=preset.ref if preset else "",
@@ -3544,8 +3572,8 @@ def build_parser():
                    help="로그인된 구독 계정 여럿(Claude·ChatGPT·Gemini)에 쪽을 나눠 보냄(기본 켬, 끄려면 --no-local-ai-split): 엔진이 다음 쪽을 읽는 동안 "
                         "계정마다 맡은 쪽의 AI 쪽 판독·검증을 함께 진행. 한 쪽은 한 계정이 끝까지 검증. 한도를 나눠 쓰고 빨라지지만 "
                         "쪽마다 검증한 모델이 다를 수 있음(ChatGPT·Gemini의 정확도는 아직 재지 않음)")
-    p.add_argument("--local-ai-pages", type=int, choices=range(1, 5), metavar="1-4", default=4,
-                   help="구독 계정 하나가 AI 판독·검증을 함께 맡는 쪽 수(기본 4, 1 = 한 쪽씩). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 "
+    p.add_argument("--local-ai-pages", type=int, choices=range(1, 9), metavar="1-8", default=8,
+                   help="구독 계정 하나가 AI 판독·검증을 함께 맡는 쪽 수(기본 8, 1 = 한 쪽씩). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 "
                         "계속 읽고, 엔진을 마친 쪽은 차례대로 계정에 넘어감. 쪽 수만큼 빨라지며 총 사용량은 같고 한도가 그만큼 빨리 참")
     p.add_argument("--local-gemini-model", help="Antigravity 구독 모델 ID(agy models); API 모델과 별도")
     p.add_argument('--local-reference-hwpx', help='이 책의 기존 OCR HWPX를 읽기 전용 참고 문맥으로 대조. 정답으로 덮어쓰거나 원본 이미지 검증을 생략하지 않음')
@@ -3601,7 +3629,7 @@ def build_parser():
     p.add_argument("--local-easyocr-batch", type=int, choices=range(1, 65), metavar="1-64", default=1,
                    help="(시험) EasyOCR가 한 번에 읽는 줄 수(기본 1). 늘리면 빨라질 수 있으나 글자가 조금 달라질 수 있음")
     p.add_argument("--local-engine-parallel", type=int, choices=range(0, 9), metavar="0-8", default=0,
-                   help="로컬 우선 인식에서 한 쪽을 동시에 읽을 엔진 수(0=코어·메모리로 자동, 1=차례로)")
+                   help="로컬 우선 인식에서 한 쪽을 동시에 읽을 엔진 수(0=코어·메모리로 자동, 1=차례로). Tesseract만 쓸 때는 함께 읽는 쪽 수의 상한")
     p.add_argument("--local-ai-max-calls", type=int, choices=range(1, 101), metavar="1-100", default=20,
                    help="이번 실행 유료 API 호출 상한(기본20, --max-calls도 함께 적용). 구독에서 API로 넘어간 쪽 판독도 포함; 구독 한도와 별도")
     p.add_argument("--pdf-only", action="store_true", help="판독·3차 판별 뒤 검색 가능한 PDF만 만듦(문서 조립·자동 교정·HWPX 중간 저장 생략)")

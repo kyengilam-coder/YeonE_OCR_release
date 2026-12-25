@@ -109,9 +109,10 @@ def _exercise(tmp_path, monkeypatch):
                     assert window.b_run_pdf.grid_info()["row"] == window.b_hwpx_export.grid_info()["row"]
                     assert window.b_run_pdf.winfo_rootx() > window.b_hwpx_export.winfo_rootx()
                 assert window.v_layout_active.get()
-                assert window.b_layout_check.cget("text") == "편집 정교화"
+                assert window.b_look_edition.cget("text") == "새 책처럼 편집" and window.v_layout_look.get() == "edition"
                 visible = loaded or not simple
-                assert bool(window.b_layout_check.winfo_viewable()) == visible
+                assert bool(window.b_look_edition.winfo_viewable()) == visible
+                assert bool(window.b_look_source.winfo_viewable()) == visible
                 assert bool(window.b_layout_tools.winfo_viewable()) == visible
                 if loaded and simple:
                     assert not window.b_layout_ai.winfo_viewable()
@@ -218,9 +219,14 @@ def _local_and_export(app):
         "--hwpx-body-pt", "--hwpx-line-percent", "--no-highlight"))
     app.v_layout.set(gui.LAYOUT_LABELS["source"])
     app._sync_run_card()
-    assert "원본 배치" in app.b_hwpx_export.cget("text") and not app.v_layout_active.get()
+    assert "원본 모양" in app.b_hwpx_export.cget("text") and not app.v_layout_active.get()
     app.b_layout_check.invoke()
     assert app.layout_key() == "flow" and "--hwpx-auto-layout" in app._build_opts()
+    assert app.v_layout_look.get() == "edition"
+    app.b_look_source.invoke()
+    assert app.layout_key() == "source" and "--hwpx-auto-layout" not in app._build_opts() and not app.v_layout_active.get()
+    app.b_look_edition.invoke()
+    assert app.layout_key() == "flow" and "--hwpx-publication" in app._build_opts() and app.v_layout_active.get()
     app._hwpx_output_rules = {"hwpx_original_text": True}
     app._sync_run_card()
     assert app.b_layout_check.instate(["disabled"])

@@ -79,6 +79,18 @@ def test_failed_final_verification_does_not_publish_plain_draft(tmp_path):
     assert result(work)["resumed"]==2
 
 
+def test_a_book_that_cannot_be_typeset_gets_the_look_of_its_pdf(tmp_path):
+    records,args = source(tmp_path)
+    work = Work(args.pdf,str(tmp_path/"작업자료"))
+    with patch("yeone_ocr.publication.apply",side_effect=ValueError("verification failed")), \
+            patch("yeone_ocr.cli._build_source_output",return_value=True) as look:
+        assert export(work,records,args)
+        assert look.call_args.args[4].endswith("_원본 모양")
+    with patch("yeone_ocr.publication.apply",side_effect=InterruptedError), patch("yeone_ocr.cli._build_source_output") as look:
+        assert not export(work,records,args)
+        look.assert_not_called()
+
+
 @pytest.mark.parametrize("scope", ["", " ", "3", "0", "1-4", "1,2"])
 def test_repair_fails_closed_for_blank_or_unselected_pages(tmp_path,scope):
     _,args = source(tmp_path)
@@ -212,6 +224,7 @@ def test_previous_ai_design_survives_failed_replacement(tmp_path, failure):
     ("1.2.82", "1.2.85"), ("1.2.83", "1.2.85"), ("1.2.84", "1.2.85"),
     ("1.2.82", "1.2.86"), ("1.2.83", "1.2.86"), ("1.2.84", "1.2.86"), ("1.2.85", "1.2.86"),
     ("1.2.82", "1.2.87"), ("1.2.83", "1.2.87"), ("1.2.84", "1.2.87"), ("1.2.85", "1.2.87"), ("1.2.86", "1.2.87"),
+    ("1.2.82", "1.2.88"), ("1.2.83", "1.2.88"), ("1.2.84", "1.2.88"), ("1.2.85", "1.2.88"), ("1.2.86", "1.2.88"), ("1.2.87", "1.2.88"),
 ])
 def test_upgrade_reuses_only_matching_legacy_rows_without_changing_them(tmp_path, previous, current):
     from test_publication import Mock

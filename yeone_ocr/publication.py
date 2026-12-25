@@ -14,8 +14,9 @@ from .pdf_reflow import _bold_ref
 from .publication_design import Design, request
 from .publication_styles import Styles, STARTS, CHAPTERS, LEADERS
 
-_CONTINUE = {"본문", "인용", "소문", "약성 개요", "계속"}
-MARKED = CHAPTERS | {"책 제목","분류","항목","약재명","부록 소제목","왼 제목","소제목"}
+_CONTINUE = {"본문", "번역문", "인용", "소문", "약성 개요", "계속"}
+FRONT = {"총서","책 제목","표제 저자","발행처","발행지","저자","판권 제목","판권","명단 제목","명단"}
+MARKED = CHAPTERS | {"책 제목","분류","항목","약재명","부록 소제목","왼 제목","소제목","작은 제목","세부 제목"}
 _LIST_TITLES = {"차례 제목","서목 제목","색인 제목"}
 _CITE = re.compile(r"^([㐀-鿿豈-﫿]{1,7}(?:曰|云|按)[:：])")
 _END = re.compile(r"[。.!?！？;；][』」”’）)]*$")
@@ -231,7 +232,7 @@ def _control(node, kind, **kwargs):
 
 
 def _join(plans, n, selected, rows):
-    if not plans or len(rows)<2 or rows[0].get("_role")!="계속" or rows[0]["page_break"]!="flow":
+    if not plans or len(rows)<2 or (rows[0].get("_role")!="계속" and not rows[0].get("_goes_on")) or rows[0]["page_break"]!="flow":
         return False
     prev, plan = plans[-1]
     edit = plan["edits"][0]
@@ -240,7 +241,8 @@ def _join(plans, n, selected, rows):
     # even after a period. Never fuse two consecutive numbered items.
     citation = last.get("_role")=="참고문헌" and rows[1].get("_role") in ("참고문헌","부록 소제목")
     if (prev != n-1 or edit["end"]+1 != selected[0].id
-            or not citation and (last.get("_role") not in _CONTINUE or _END.search(last["pieces"][0]["text"]))
+            or (last.get("_role")=="원문") != (rows[0]["_role"]=="원문")
+            or not citation and (last.get("_role") not in _CONTINUE | {"원문"} or _END.search(last["pieces"][0]["text"]))
             or re.match(r"^\d{1,4}[.．、]\s*[^\d\s]",rows[0]["pieces"][0]["text"])):
         return False
     text = last["pieces"][0]["text"]
@@ -320,6 +322,28 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         absorbed = {}                                    # pages that only go on with a paragraph begun before
         prior_art = False
         info = {}
+        # Classical Chinese with its translation: decided once for the book, then page by page.
+        from .bilingual import is_edition, set_apart
+        paired = is_edition(t for n in sorted(pages) for t in pages[n][0])
+        if paired:
+            log("편집 정교화 · 한문 원문과 번역문을 서로 다른 문단 스타일로 구별합니다.")
+        # Lists: one or two columns, whichever reads better at this page and type size.
+        from .list_columns import choose, runs
+        from .publication_structure import groups_of
+        reset = {}
+        for run in runs({n:pages[n][1]["_page_structure"]["kind"] for n in pages if pages[n][1].get("_page_structure") and n not in parted}):
+            try:
+                reset.update(choose(styles,[(n,None,groups_of(all_records[n],selected[n])) for n in run]))
+            except ERRORS:
+                continue
+        if reset:
+            log(f"편집 정교화 · 목차·색인 {len(reset)}쪽의 단 수를 항목 길이에 맞춰 보기 좋게 바꿉니다.")
+        def apart(*plans_of_page):
+            role = plans[-1][1]["edits"][0]["rows"][-1].get("_role") if plans and plans[-1][1]["edits"][0]["rows"] else None
+            for item in plans_of_page if paired else ():
+                edit = item["edits"][0]
+                edit["rows"] = set_apart(styles,edit["rows"],before=role)
+                role = edit["rows"][-1].get("_role") if edit["rows"] else role
         for n,ids in indices.items():
             if stop():
                 raise InterruptedError
@@ -334,10 +358,10 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             sel,record = selected[n],all_records[n]
             key = str(n)
             if record.get("_page_structure"):
-                from .publication_structure import groups_of, join_pages, rows_of
+                from .publication_structure import join_pages, rows_of
                 try:
                     pieces = parted.get(n) or [(sel,record)]
-                    measured = groups_of(pieces[0][1],sel)
+                    measured = reset.get(n) or groups_of(pieces[0][1],sel)
                     kind = record["_page_structure"]["kind"]
                     before = all_records.get(n-1,{}).get("_page_structure",{}).get("kind")
                     plan = rows_of(styles,sel,measured,breaks=breaks,first=ids[0]==first_id,new_kind=prior_art or before!=kind and (before is not None or kind!="본문"))
@@ -345,11 +369,12 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 except ERRORS as exc:
                     held[key] = str(exc)[:155] or type(exc).__name__
                     continue
+                apart(plan,*rest)
                 if review:
                     preserve_marks(doc,sel,plan)
                     for (part,_piece),p in zip(pieces[1:],rest):
                         preserve_marks(doc,part,p)
-                elif not getattr(args,"no_join_pages",False) and join_pages(doc,plans,sel,plan["edits"][0]["rows"]):
+                elif not getattr(args,"no_join_pages",False) and join_pages(doc,plans,sel,plan["edits"][0]["rows"],getattr(args,"_book_words",None)):
                     collapsed.add(n)
                     if not plan["edits"][0]["rows"]:
                         absorbed[n] = plans[-1][0]
@@ -386,6 +411,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 plan = materialize(decision,doc,sel,styles,args,ids[0]==first_id,prior_art,breaks,rules)
                 if decision.get("legacy") and styles.overrides:
                     styles.apply_specialized(plan["edits"][0]["rows"], decision["groups"])
+                apart(plan)
                 checks = list(decision.get("warnings",[]))
                 if decision.get("partial"):
                     checks.append("그림 설명 분리 후 본문 확인 · "+decision["partial"])
@@ -437,6 +463,23 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     bookmarks = {node.get("name") for root in doc.archive.roots.values() for node in root.iter(HP+"bookmark")}
     initial = len(bookmarks)
     page_number = breaks and not any(root.find(".//"+HP+"pageNum") is not None for root in doc.archive.roots.values())
+    from .document_format import TITLE
+    from .running_heads import Heads, title_of
+    wanted = getattr(args,"hwpx_document_format",None) or {}
+    heads = Heads(styles, wanted.get(TITLE) or title_of(args.pdf)) if breaks and wanted.get("running",True) else None
+    placed = {}                                          # role of each paragraph set so far
+
+    def above(id_):
+        """Ids of the headings over this one on its page, or None when running text stands there."""
+        found = []
+        while nodes[id_-1].get("pageBreak")!="1" and id_>1:
+            id_ -= 1
+            if placed.get(id_) in FRONT | CHAPTERS:
+                found.append(id_)
+            elif "".join(nodes[id_-1].itertext()).strip():
+                return None
+        return found
+
     offsets = {}
     for (n,plan),change in zip(plans,changes):
         final = change.after
@@ -449,12 +492,19 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             if not role:
                 continue
             roles[role] += 1
-            if role not in MARKED and not page_number:
+            placed[p.id] = role
+            if heads is not None and heads.started and role in FRONT and nodes[p.id-1].get("pageBreak")=="1":
+                heads.hide(nodes[p.id-1])
+            opening = heads is not None and role not in FRONT and (role in CHAPTERS or not heads.started)
+            if role not in MARKED and not page_number and not opening:
                 continue
             node = nodes[p.id-1]
             if node.tag!=HP+"p" or node.get("styleIDRef")!=doc.styles[row["style"]].get("id"):
                 raise ValueError("생성한 제목 위치 불일치")
-            if page_number and role not in ("총서","책 제목","표제 저자","발행처","발행지","저자","판권 제목","판권","명단 제목","명단"):
+            if opening:
+                over = above(p.id)
+                heads.paragraph(node,role,p.text,over is not None,[nodes[k-1] for k in over or ()])
+            if page_number and role not in FRONT:
                 _control(node,"pageNum",pos="BOTTOM_CENTER",formatType="DIGIT",sideChar="-")
                 page_number = False
             if (role in MARKED and getattr(args,"hwpx_bookmarks","legacy")!="none"

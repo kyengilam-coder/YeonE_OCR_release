@@ -136,7 +136,7 @@ class FormatEditor(tk.Toplevel):
         name = self.choice.get()
         values = (fmt.PRESETS | self.presets).get(name)
         if values is not None:
-            self.fields.set_values(values, self.base)
+            self.fields.set_values(values | self._title(), self.base)
             self.changed(name)
 
     def _store_presets(self, presets):
@@ -167,6 +167,7 @@ class FormatEditor(tk.Toplevel):
             return
         if self.source:
             values = fmt.common(self.app.cfg) | values
+            values.pop(fmt.TITLE, None)
         if self._store_presets(self.presets | {name: values}):
             self.changed(name)
 
@@ -177,8 +178,15 @@ class FormatEditor(tk.Toplevel):
             if self._store_presets({k: v for k, v in self.presets.items() if k != name}):
                 self.changed()
 
+    def _title(self):
+        """The title of this book is not a matter of format: it outlives a change of formats."""
+        try:
+            return {k: v for k, v in self.fields.get_values().items() if k == fmt.TITLE}
+        except ValueError:
+            return {}
+
     def reset(self):
-        self.fields.set_values({}, self.base)
+        self.fields.set_values(self._title(), self.base)
         self.changed()
 
     def save(self):

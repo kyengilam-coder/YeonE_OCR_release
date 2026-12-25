@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 
 DEPTH = 2                       # pages read before their turn: one is read while another waits, ready
+PAGE_ENGINES = frozenset({"tesseract"})      # a program of its own per page on about one core: pages side by side
 
 
 class ReadAhead:
@@ -21,14 +22,15 @@ class ReadAhead:
         self._pages, self._place = list(pages), {number: at for at, number in enumerate(pages)}
         self._depth = depth
         self.workers = 1                       # engines at once, as engine_parallelism decided for the last page
+        self.lanes = 1                         # pages at once, where every engine is one of PAGE_ENGINES
         self._lock = threading.Lock()
         self._slot, self._active = threading.Condition(), 0      # engines at work, for this page and ahead of it
         self._ready = {}                       # request key -> Future
         self._asked = {}                       # engine -> (path, arguments) of the current page
         self._usual = {}                       # the same for the last page whose engines were all done
         self._current, self._running = None, 0
-        self._next, self._busy, self._closed = 0, False, False
-        self._thread = None
+        self._next, self._busy, self._closed = 0, 0, False       # _busy: threads reading ahead
+        self._threads, self._looked = [], {}
 
     @staticmethod
     def _key(path, page_number, engine, arguments):
@@ -61,7 +63,7 @@ class ReadAhead:
     def _engine(self, path, **arguments):
         """One engine at work, never more at once than the memory and cores of this PC allow (workers)."""
         with self._slot:
-            while self._active >= max(1, self.workers):
+            while self._active >= max(1, self.workers, self._side_by_side()):
                 self._slot.wait()
             self._active += 1
         try:
@@ -71,31 +73,35 @@ class ReadAhead:
                 self._active -= 1
                 self._slot.notify_all()
 
+    def _side_by_side(self):
+        """Pages that may be read at the same time with the engines of the last page."""
+        return max(1, self.lanes) if self._usual and set(self._usual) <= PAGE_ENGINES else 1
+
     def page_read(self):
         """The engines are done with the current page: let them go on while it is compared and saved."""
         with self._lock:
             if self._closed or self._running or not self._asked or self._stopped():
                 return
             self._usual = dict(self._asked)
-            if self._busy:
-                return
-            self._busy = True
-            self._thread = threading.Thread(target=self._work, daemon=True, name="yeone-read-ahead")
-            self._thread.start()
+            self._threads = [thread for thread in self._threads if thread.is_alive()]
+            for _ in range(self._side_by_side() - self._busy):
+                self._busy += 1
+                self._threads.append(threading.Thread(target=self._work, daemon=True, name="yeone-read-ahead"))
+                self._threads[-1].start()
 
     def _work(self):
-        looked = {}                                            # number -> wanted(), asked while the page before is read
+        looked = self._looked                                  # number -> wanted(), asked while the page before is read
         while True:
             with self._lock:
                 waiting = {key[1] for key in self._ready}
-                if (self._closed or self._stopped() or self._next >= len(self._pages) or len(waiting) >= self._depth
+                if (self._closed or self._stopped() or self._next >= len(self._pages) or len(waiting) >= max(self._depth, self._side_by_side() + 1)
                         or not self._usual):
-                    self._busy = False
+                    self._busy -= 1
                     return
                 number, self._next = self._pages[self._next], self._next + 1
-                asked = dict(self._usual)
+                asked, known = dict(self._usual), looked.pop(number, None)
             try:
-                if not (looked.pop(number).result() if number in looked else self._wanted(number)):
+                if not (known.result() if known is not None else self._wanted(number)):
                     continue
             except Exception:
                 continue                                       # the page's own turn reports what is wrong
@@ -107,8 +113,8 @@ class ReadAhead:
                         self._ready[self._key(path, number, engine, arguments)] = pool.submit(
                             self._engine, path, engine=engine, page_number=number, **arguments)
                     following = self._pages[self._next] if self._next < len(self._pages) else None
-                if following is not None:
-                    looked[following] = pool.submit(self._wanted, following)
+                    if following is not None and following not in looked:
+                        looked[following] = pool.submit(self._wanted, following)
 
     def close(self):
         """Drop what was not used and wait for a request already in an engine."""
@@ -117,6 +123,7 @@ class ReadAhead:
             for future in self._ready.values():
                 future.cancel()
             self._ready.clear()
-            thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join()
+            threads = list(self._threads)
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join()

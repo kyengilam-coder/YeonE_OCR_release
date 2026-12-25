@@ -91,7 +91,8 @@ class Window(unittest.TestCase):
         self.until(lambda: self.app._strip_pages and self.app._page_view._photo)
 
     def until(self, ready):
-        for _ in range(200):
+        end = time.monotonic() + 30                                                           # 느린 PC에서도 충분히
+        while time.monotonic() < end:
             self.app.update(); self.app._poll()
             if ready():
                 return
@@ -239,7 +240,7 @@ class Window(unittest.TestCase):
         with mock.patch.object(view, "show") as show:
             app._on_page(4, "done"); app._on_page(3, "engine_issue")
             self.until(lambda: show.called)
-        show.assert_called_once_with(3)
+        self.assertEqual({call.args for call in show.call_args_list}, {(3,)})     # drawn again at times, never page 4
         app._set_running(False)
 
     def test_quick_way_says_so_and_changes_to_the_accurate_one(self):

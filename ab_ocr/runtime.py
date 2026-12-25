@@ -123,6 +123,20 @@ def without_api_keys(environment) -> dict[str, str]:
     return {key: value for key, value in environment.items() if not key.upper().endswith("_API_KEY")}
 
 
+_ENGINE_THREADS = threading.local()
+
+
+@contextmanager
+def engine_threads(count: int):
+    """Engines started by this thread use at most ``count`` threads each. Several Tesseract programs side by side
+    with a thread per core each wait for one another and take many times longer than one after another."""
+    before, _ENGINE_THREADS.limit = getattr(_ENGINE_THREADS, "limit", None), count
+    try:
+        yield
+    finally:
+        _ENGINE_THREADS.limit = before
+
+
 def subprocess_environment() -> dict[str, str]:
     """Keep native DLL discovery while isolating user Python/module settings."""
     environment = without_api_keys(os.environ)
@@ -139,7 +153,7 @@ def subprocess_environment() -> dict[str, str]:
             thread_limit = min(thread_limit, configured_limit)
     except ValueError:
         pass
-    environment["OMP_THREAD_LIMIT"] = str(thread_limit)
+    environment["OMP_THREAD_LIMIT"] = str(min(thread_limit, getattr(_ENGINE_THREADS, "limit", None) or thread_limit))
     if getattr(sys, "frozen", False):
         bundled = resource_root()
         environment["PATH"] = os.pathsep.join(

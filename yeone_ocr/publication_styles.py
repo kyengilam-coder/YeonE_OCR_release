@@ -9,11 +9,11 @@ from .pdf_reflow import _add, _text_width, _bold_ref
 from .pdf_sheets import _tab, GAP
 
 # Roles measured on the page picture (page_structure), beside those read from the text.
-LEFT_HEADS = {"왼 제목", "소제목"}
+LEFT_HEADS = {"왼 제목", "소제목", "작은 제목", "세부 제목"}
 WIDE = {"차례 한 단", "차례 부류", "차례 하위", "색인 한 단", "서목 한 단"}
 CHAPTERS = {"부록 제목", "장제목", "권제목", "차례 제목", "서목 제목", "색인 제목", "명단 제목", "판권 제목"}
 STARTS = CHAPTERS | {"총서", "책 제목"}
-LEADERS = WIDE | {"차례 상위", "차례 항목", "색인 항목", "서목 항목"}
+LEADERS = WIDE | {"차례 상위", "차례 하위 항목", "차례 항목", "색인 항목", "서목 항목"}
 SUBHEADS = {"부록 소제목", "약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "차례 부류", "주석 표제", "차례 표제", "차례 분류", "색인 분류"} | LEFT_HEADS
 STRONG = CHAPTERS | SUBHEADS | {"책 제목"}
 CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "차례 표제"}
@@ -24,11 +24,13 @@ COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서�
 _GROUPS = {
     **dict.fromkeys(CHAPTERS, "chapter"),
     "책 제목": "title", "분류": "section", "부록 소제목": "section",
-    "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "주석": "note", "소문": "note",
+    "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "작은 제목": "item", "세부 제목": "item", "주석": "note", "소문": "note",
     "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "표 제목": "caption", "인용": "quote",
-    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 한 단", "색인 한 단", "서목 한 단"), "toc"),
+    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 하위 항목", "차례 한 단", "색인 한 단", "서목 한 단"), "toc"),
 }
-_BODY = {"본문", "계속", "해설"}
+_BODY = {"본문", "계속", "해설", "원문", "번역문"}
+# Running text fills its lines on both sides, as print does.
+EVEN = _BODY | {"작은 본문", "큰 본문", "주석", "소문", "인용", "약성 개요"}
 PAPER_MM = {"A4": (210, 297), "B5": (176, 250), "A5": (148, 210)}
 _SIDES = ("left", "right", "top", "bottom")
 
@@ -83,7 +85,7 @@ class Appearance:
 
     def align(self, role):
         fallback = ("CENTER" if role in CENTER or role == "발행지" else
-                    "RIGHT" if role in ("서명", "날짜") else "LEFT")
+                    "RIGHT" if role in ("서명", "날짜") else self.overrides.get("align", "JUSTIFY") if role in EVEN else "LEFT")
         return self.option(role, "align", fallback)
 
     def bold(self, role):
@@ -135,8 +137,14 @@ class Appearance:
             "중앙 개요": (b, 158, 0, 460),
             "약성 개요": (max(b-100,small), 155, 0, 390),
             "왼 제목": (item+100, 150, 800, 200),
-            "소제목": (b+50, 150, 600, 120),
+            "소제목": (item, 150, 900, 260),
+            "작은 제목": (b+100, 150, 700, 180),
+            "세부 제목": (b, 150, 500, 120),
+            "원문": (b+30, max(self.leading-5, 150), 520, 160),
+            "번역문": (b, self.leading, 0, 480),
+            "해설": (b, self.leading, 0, 260),
             "출전": (small, 150, 0, 160),
+            **dict.fromkeys(("머리말 왼쪽", "머리말 오른쪽"), (max(850, small-100), 130, 0, 0)),
             "작은 본문": (max(small, b-150), self.leading, 0, 180),
             "큰 본문": (b+150, self.leading, 0, 240),
             "소문": (small, 155, 0, 200),
@@ -185,6 +193,21 @@ class Styles(Appearance):
                 value.attrib.update(dict.fromkeys(SCRIPTS, str(round(self.overrides[key]))))
         if self.option(role,"bold") is False and (bold := char.find(HH+"bold")) is not None:
             char.remove(bold)
+
+    def _sideline(self, prop):
+        """A rule down the left side and a pale ground: the original text stands out from its translation."""
+        fills = self.doc.header.find(".//"+HH+"borderFills")
+        if fills is None or (border := prop.find(HH+"border")) is None:
+            return
+        fill = _add(fills, fills[0])
+        for node in list(fill):
+            if node.tag == HC+"fillBrush":
+                fill.remove(node)
+        fill.find(HH+"leftBorder").attrib.update({"type":"SOLID","width":"0.7 mm","color":"#7A8CA8"})
+        brush = etree.SubElement(fill, HC+"fillBrush")
+        etree.SubElement(brush, HC+"winBrush", faceColor="#F4F6FA", hatchColor="#999999", alpha="0")
+        border.attrib.update({"borderFillIDRef":fill.get("id"),"offsetLeft":"567","offsetRight":"283",
+                              "offsetTop":"142","offsetBottom":"142","connect":"1","ignoreMargin":"0"})
 
     @staticmethod
     def _paragraph(prop, spacing, **dimensions):
@@ -257,8 +280,14 @@ class Styles(Appearance):
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
         indent = (round(self.indent*b) if role in ("본문","해설","작은 본문","큰 본문") else
                   -2*height if role=="참고문헌" else
-                  -height if role in ("주석","차례 항목","서목 항목","색인 항목") or role in WIDE else 0)
-        self._paragraph(prop,spacing,intent=indent,left=height*2 if role=="차례 하위" else inset,right=inset,prev=before,next=after)
+                  -height if role in ("주석","차례 항목","차례 하위 항목","서목 항목","색인 항목") or role in WIDE else 0)
+        if role in ("원문", "번역문"):
+            inset, indent = b, 0
+        self._paragraph(prop,spacing,intent=indent,left=height*2 if role in ("차례 하위","차례 하위 항목") else inset,right=inset,prev=before,next=after)
+        if role == "원문":
+            self._sideline(prop)
+            for br in prop.iter(HH+"breakSetting"):
+                br.set("keepWithNext","1")               # never parted from the translation below
         if role in LEADERS:
             _tab(doc, prop, self.width if role in WIDE else (self.width-GAP)//2)
         doc.properties[prop.get("id")] = prop

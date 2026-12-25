@@ -57,7 +57,8 @@ def refine(image_path, text, tsv, words, *, vertical=False, check=lambda: None):
         grouped.append((region, index, indices, native))
     if sorted(i for _,_,indices,_ in grouped for i in indices) != list(range(len(words))):
         return text, words, {**metadata, "status": "unassigned or duplicate word geometry"}
-    verifier = glyph.GlyphVerifier(sources)
+    from .glyph_bank import SharedVerifier
+    verifier = SharedVerifier(sources, check)
     replacements = {}
     for region, index, indices, native in grouped:
         check()

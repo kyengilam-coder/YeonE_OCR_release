@@ -947,6 +947,9 @@ class _Side:
         return self._value
 
 
+AI_PAGES, MAX_AI_PAGES = 8, 8            # pages one account reads at a time: the default and the most
+
+
 class _AiWorkers:
     """The AI part of pages (ai_stage) on worker threads, so the engines read on without waiting for an
     answer: pages wait in one queue, in page order, and every connection takes --local-ai-pages pages
@@ -998,14 +1001,20 @@ class _AiWorkers:
     def start(cls, args, session, api, project, work, cli, stage, failed_page, review_enabled, *, api_parallel=False, **hooks):
         if not review_enabled:
             return None
-        per = min(4, max(1, int(getattr(args, "local_ai_pages", 4) or 1)))
+        per = min(MAX_AI_PAGES, max(1, int(getattr(args, "local_ai_pages", AI_PAGES) or 1)))
         from .automatic_ocr import memory_status
-        if per > 2 and (memory_status() or {}).get("available_physical_mb", 1 << 20) < 5000:
-            per = 2                                     # each page runs a program of its own, beside the engines
-            cli.log("  메모리 여유가 적어 AI가 함께 맡는 쪽을 2쪽으로 줄입니다.")
+        memory = memory_status() or {}
+        free = min(memory.get("available_physical_mb", 1 << 20), memory.get("available_commit_mb", 1 << 20))
+
+        def fitted(accounts):                           # each page runs a program of its own, beside the engines
+            room = max(1, int(free - 3000) // 500 // accounts) if free >= 5000 else 2 if accounts == 1 else 1
+            if per > room:
+                cli.log(f"  메모리 여유가 적어 AI가 함께 맡는 쪽을 {'계정마다 ' if accounts > 1 else ''}{room}쪽으로 줄입니다.")
+            return min(per, room)
         if session is None:
             if not api_parallel:
                 return None
+            per = fitted(1)
             cli.log(f"  로컬 OCR과 선택 구간 API 검증을 병행합니다. API 검증은 {per}쪽씩 진행합니다.")
             return cls([{"plan": "api", "session": None, "reader": None, "pages": per}], stage,
                        failed_page, cli.log, should_stop=cli.CANCEL.is_set, **hooks)
@@ -1015,6 +1024,7 @@ class _AiWorkers:
             plans += [plan for plan in subscriptions.order(getattr(args, "local_ai_plan", None))
                       if plan != session.plan and plan not in subscriptions.exhausted()
                       and subscriptions.status(plan)["usable"]]
+        per = fitted(len(plans))
         crews = []
         for plan in plans:
             plan_session = session if plan == session.plan else subscriptions.Session(
@@ -1161,7 +1171,8 @@ def _engine_options(args, pool, quick, skip):
     if pool is None:
         return {}
     from .automatic_ocr import gpu_engines_enabled, memory_status
-    from .engine_pool import engine_parallelism
+    from .engine_pool import engine_parallelism, pages_at_once
+    from .read_ahead import PAGE_ENGINES
 
     resident = pool.resident()
     requested = getattr(args, 'local_engine_parallel', 0) or 0
@@ -1175,9 +1186,11 @@ def _engine_options(args, pool, quick, skip):
     ahead = getattr(pool, 'ahead', None)
 
     def parallel(engines):
-        count = engine_parallelism(engines, requested, resident=resident, memory=memory_status())
+        memory = memory_status()
+        count = engine_parallelism(engines, requested, resident=resident, memory=memory)
         if ahead is not None:
             ahead.workers = count
+            ahead.lanes = pages_at_once(requested, memory=memory) if set(engines) <= PAGE_ENGINES else 1
         return count
     options = {"recognizer": pool.recognize if ahead is None else ahead.recognize, "resident": resident,
                "gpu_engines": gpu_engines_enabled() if gpu is None else bool(gpu),
@@ -1379,7 +1392,7 @@ def _run_command(args, *, work=None, doc=None):
     fast = getattr(args, "ocr_strategy", None) in FAST_STRATEGIES and not getattr(args, "local_review_only", False)
     # Pages wait for the AI while the engines read on: keep their renders for the AI stage too
     # (3 for the engines plus about two per AI page slot) instead of rasterizing them again.
-    ai_pages = max(1, min(4, int(getattr(args, "local_ai_pages", 4) or 4)))
+    ai_pages = max(1, min(MAX_AI_PAGES, int(getattr(args, "local_ai_pages", AI_PAGES) or AI_PAGES)))
     with render_cache(pages=3 + 2 * ai_pages), input_enhancement(enhancement), line_verification(verify), fast_horizontal_ocr(fast and not verify), \
             easyocr_runtime(getattr(args, "local_easyocr_threads", 2) or 2, getattr(args, "local_easyocr_batch", 1) or 1), \
             EnginePool(should_stop=cli.CANCEL.is_set, log=cli.log) as pool, ExitStack() as writes:

@@ -63,7 +63,7 @@ def fmt_clock(end: float, now: float) -> str:
 
 
 WINDOW = 40              # 최근 이만큼의 쪽으로 속도를 잰다
-QUICK, QUICK_RUN = 0.3, 9      # 이만큼 이어서 쪽당 0.3초 안에 끝나면 이미 읽은 쪽을 지나가는 것(AI가 함께 맡는 쪽이 한꺼번에 끝나는 것보다 많음)
+QUICK, QUICK_RUN = 0.3, 9      # 이만큼 이어서 쪽당 0.3초 안에 끝나면 이미 읽은 쪽을 지나가는 것(계정 하나가 함께 맡는 쪽이 한꺼번에 끝나는 것보다 많음)
 
 
 class Tracker:

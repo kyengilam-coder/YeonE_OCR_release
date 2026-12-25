@@ -7,7 +7,7 @@ from .ai_document_edit import HP
 from .page_structure import _entry, join_lines, letters
 from .publication_styles import LEADERS, STARTS, SUBHEADS
 
-BODY = {"본문", "계속", "작은 본문", "큰 본문"}
+BODY = {"본문", "계속", "작은 본문", "큰 본문", "원문", "번역문"}
 
 
 def groups_of(record, selected):
@@ -87,7 +87,7 @@ def rows_of(styles, selected, groups, *, breaks, first, new_kind):
     return dict(edits=[dict(start=selected[0].id, end=selected[-1].id, rows=rows)])
 
 
-def join_pages(doc, plans, selected, rows):
+def join_pages(doc, plans, selected, rows, words=None):
     """The first paragraph of a page goes on from the last one of the page before.
 
     A page that holds nothing else becomes part of that page's plan: its rows end up empty."""
@@ -98,12 +98,14 @@ def join_pages(doc, plans, selected, rows):
     last = edit["rows"][-1]
     if edit["end"] + 1 != selected[0].id or last.get("_role") not in BODY or "_flow" not in last:
         return False
+    if (last["_role"] == "원문") != (rows[0].get("_role") == "원문"):
+        return False
     if len(rows) < 2:
         if doc.paragraphs[edit["end"] - 1].section != selected[-1].section:
             return False
         edit["end"] = selected[-1].id
     piece = last["pieces"][0]
-    piece["text"] = join_lines([piece["text"], rows.pop(0)["pieces"][0]["text"]])
+    piece["text"] = join_lines([piece["text"], rows.pop(0)["pieces"][0]["text"]], words)
     return True
 
 

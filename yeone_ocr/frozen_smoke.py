@@ -120,6 +120,8 @@ def comparison_resources_probe() -> dict:
 def engine_manager_probe() -> dict:
     """The engine manager can find every installer and, in an installed build, a base Python. Nothing is installed."""
     import importlib.util
+    from yeone_ocr.word_gaps import usual
+    assert usual().any(), "Missing word spacing data"
     from ab_ocr.runtime import resource_root
     from . import engine_manager as manager
     assert importlib.util.find_spec("yeone_ocr.gui_engines") is not None, "Missing engine manager window"

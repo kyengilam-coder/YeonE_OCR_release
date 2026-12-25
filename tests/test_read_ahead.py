@@ -2,9 +2,11 @@
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from ab_ocr import ocr
-from yeone_ocr.engine_pool import EnginePool
+from ab_ocr.runtime import subprocess_environment
+from yeone_ocr.engine_pool import EnginePool, pages_at_once
 from yeone_ocr.read_ahead import ReadAhead
 
 
@@ -88,6 +90,50 @@ class Ahead(unittest.TestCase):
         ahead.workers = 2
         self.read(ahead, 1); ahead.page_read(); settle(ahead)
         self.assertEqual(engines.most, 2)
+
+    def test_tesseract_alone_reads_several_pages_side_by_side_and_each_once(self):
+        engines = Engines()
+        ahead = self.ahead(engines, pages=range(1, 13))
+        ahead.lanes = 3
+        for number in range(1, 13):
+            self.assertEqual(self.read(ahead, number, engines=("tesseract",)), [(number, "tesseract", "chi_tra")])
+            ahead.page_read()
+            with ahead._lock:
+                self.assertLessEqual(len(ahead._ready), 3 + 1 + 2)       # the depth, and a page each other lane had begun
+        settle(ahead)
+        self.assertEqual(sorted(call[0] for call in engines.calls), list(range(1, 13)))
+        self.assertTrue(1 < engines.most <= 3)
+
+    def test_other_engines_never_read_two_pages_at_once(self):
+        engines = Engines()
+        ahead = self.ahead(engines)
+        ahead.lanes = 3
+        for number in range(1, 7):
+            self.read(ahead, number); ahead.page_read()
+        settle(ahead)
+        self.assertEqual(engines.most, 1)
+
+    def test_an_error_beside_other_pages_stays_with_its_page(self):
+        ahead = self.ahead(Engines(fail=[3]))
+        ahead.lanes = 3
+        for number in (1, 2, 4, 5):
+            if number == 4:
+                with self.assertRaisesRegex(ocr.OCRError, "page 3"):
+                    self.read(ahead, 3, engines=("tesseract",))
+            self.assertEqual(self.read(ahead, number, engines=("tesseract",))[0][0], number); ahead.page_read()
+
+    def test_how_many_pages_fit_the_pc(self):
+        self.assertEqual([pages_at_once(cpu_count=n) for n in (1, 2, 4, 8, 16)], [1, 2, 3, 5, 6])
+        self.assertEqual(pages_at_once(1, cpu_count=16), 1)              # "in turn" chosen in the settings
+        self.assertEqual(pages_at_once(cpu_count=16, memory={"available_commit_mb": 9000, "available_physical_mb": 700}), 1)
+
+    def test_tesseract_beside_other_pages_uses_one_thread(self):
+        seen, pool = [], EnginePool()
+        pool.ahead = self.ahead(Engines())
+        with patch.object(ocr, "recognize_file", lambda *a, **k: seen.append(int(subprocess_environment()["OMP_THREAD_LIMIT"]))):
+            for pool.ahead.lanes in (3, 1):
+                pool.recognize("book.pdf", engine="tesseract", page_number=1, languages="chi_tra")
+        self.assertEqual(seen, [1, int(subprocess_environment()["OMP_THREAD_LIMIT"])])
 
     def test_nothing_is_begun_after_stop_or_close(self):
         engines, stop = Engines(), [False]

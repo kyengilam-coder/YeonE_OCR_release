@@ -894,7 +894,9 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
     measured_rows = {p for p, tag in source_nodes.items() if tag and tag[0] in measured_pages} if measured_pages else set()
     if source_pdf:
         from .source_lists import pdf_lists, apply_source_lists
-        evidence = pdf_lists(source_pdf, [r for r in source_records or () if r.get("pdf_page") not in measured_pages])
+        left = [r for r in source_records or () if r.get("pdf_page") not in measured_pages]
+        # No page left to look at is not "every page of the PDF", which is what an empty list means there.
+        evidence = pdf_lists(source_pdf, left) if left or not measured_pages else []
         stats.update(apply_source_lists(doc, evidence, excluded=set(index_rows) | contents_rows | measured_rows))
     if index_rows:
         from .index_layout import apply_index_columns

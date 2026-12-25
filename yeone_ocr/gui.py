@@ -43,7 +43,7 @@ DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini",
             "local_gpu_engines": None,                              # None: YEONE_OCR_GPU_ENGINES 를 따름(기본 켬)
             "local_engine_parallel": 0,
             "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": False, "gemini_subscription_model": "", "local_resume": "unfinished",
-            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 4, "book_queue": [], "local_ai_level": "economy", "local_ai_limit": "provisional",
+            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 8, "book_queue": [], "local_ai_level": "economy", "local_ai_limit": "provisional",
             "simple_view": True}                                    # 간단히 보기(원본 → 인식 → 결과만) — 명령 띠의 '자세히'로 끈다
 OCR_STRATEGY_LABELS = {"local-first": "로컬 먼저 · 설정에 따라 AI 판독·검증",
                        "local-fast": "빠른 로컬 OCR · AI 사용 안 함",
@@ -108,7 +108,7 @@ PDF에서 편집용 HWPX와 문자 PDF 만들기
 """
 
 
-SPEED_DEFAULTS_VERSION = 7  # 2: 0.4.1 동시 6(자동 조절)·2차 모델 auto·2차 생각 줄이기 / 3: 0.4.4 쪽 끝 확인 목록 없음 / 4: 0.6.0 조각 8줄 묶음·2차 조각 고해상 / 5: 0.6.2 조각 해상도 3단(media_res) / 6: 0.6.8 동시 8·책갈피 교정 정책 '확실한 것만'
+SPEED_DEFAULTS_VERSION = 8  # 2: 0.4.1 동시 6(자동 조절)·2차 모델 auto·2차 생각 줄이기 / 3: 0.4.4 쪽 끝 확인 목록 없음 / 4: 0.6.0 조각 8줄 묶음·2차 조각 고해상 / 5: 0.6.2 조각 해상도 3단(media_res) / 6: 0.6.8 동시 8·책갈피 교정 정책 '확실한 것만' / 7: 1.2.87 AI가 함께 맡는 쪽 4 / 8: 1.2.88 함께 맡는 쪽 8
 CLOSE_WAIT_SEC = 15.0       # 저장 대기가 길어지면 안내를 바꾸는 시점
 PENDING_MAX = 30            # 결과 폴더가 아직 없는 책의 설정을 기억해 두는 책 수(전체 설정의 book_pending)
 
@@ -143,7 +143,8 @@ def upgrade_config(cfg: dict, raw: dict | None = None) -> dict:
             cfg["workers"] = DEFAULTS["workers"]
         if cfg.get("collate_policy", "all") == "all":
             cfg["collate_policy"] = DEFAULTS["collate_policy"]
-    if ver < 7 and str(raw.get("local_ai_pages", 2)) == "2":   # 엔진이 쉬지 않게 된 뒤로는 AI 두 쪽이 전체를 늦춘다 — 옛 기본값만 올린다
+    # 엔진이 쉬지 않고 여러 쪽을 함께 읽게 된 뒤로는 AI 쪽 수가 전체를 늦춘다 — 옛 기본값(2, 그다음 4)만 올린다
+    if ver < 8 and str(raw.get("local_ai_pages", 2 if ver < 7 else 4)) == ("2" if ver < 7 else "4"):
         cfg["local_ai_pages"] = DEFAULTS["local_ai_pages"]
     if "media_high" in cfg:                                   # 0.6.0~0.6.1 의 켬/끔 → 3단 선택 (load_config 가 DEFAULTS 를 먼저 섞으므로 setdefault 가 아니라 대입)
         cfg["media_res"] = "high" if cfg.pop("media_high") else "default"
@@ -2466,7 +2467,7 @@ class App(ResultNavigation, tk.Tk):
                     "엔진과 메모리에 따라 소요 시간이 달라집니다. 이어서 읽을 때는 필요한 엔진의 판독을 채웁니다.", self)
             return cb
         R["local_gpu_engines"] = row(b, "GPU 엔진", "설치된 CUDA 엔진 하나를 CPU 엔진과 함께 사용", local_gpu_engines)
-        R['local_engine_parallel'] = row(b, '동시 OCR 엔진', '0은 CPU·메모리에 맞춰 자동 선택, 1은 순서대로 실행',
+        R['local_engine_parallel'] = row(b, '동시 OCR 엔진', '0은 CPU·메모리에 맞춰 자동 선택, 1은 순서대로 실행 · Tesseract만 쓸 때는 함께 읽는 쪽 수의 상한',
             lambda p: ttk.Spinbox(p, from_=0, to=8, width=3, textvariable=self.v_local_engine_parallel, state='readonly'))
 
         def engines(parent):
@@ -2557,14 +2558,14 @@ class App(ResultNavigation, tk.Tk):
 
         def ai_pages(parent):
             f = boxed(parent)
-            sp = ttk.Spinbox(f, from_=1, to=4, width=3, textvariable=self.v_local_ai_pages, state="readonly")
+            sp = ttk.Spinbox(f, from_=1, to=8, width=3, textvariable=self.v_local_ai_pages, state="readonly")
             sp.pack(side="left")
             L(f, "쪽씩 함께").pack(side="left", padx=(P(4), 0))
-            Tip(sp, "구독 계정 하나가 AI 쪽 판독·검증을 함께 맡는 쪽 수입니다(기본 2). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 계속 읽고, "
+            Tip(sp, "구독 계정 하나가 AI 쪽 판독·검증을 함께 맡는 쪽 수입니다(기본 8). 엔진은 AI의 답을 기다리지 않고 다음 쪽을 계속 읽고, "
                     "엔진을 마친 쪽은 차례대로 계정에 넘어갑니다. 쪽 수만큼 빨라지며 총 사용량은 같고 한도(5시간·주간·하루)가 그만큼 "
                     "빨리 찹니다. 한 쪽 안에서는 쪽 판독과 검증 요청(「동시 AI 요청」)을 함께 보냅니다. 1 = 계정마다 한 쪽씩.", self)
             return f
-        R["ai_pages"] = row(b, "계정이 함께 맡는 쪽", "구독 계정 하나가 AI 판독·검증을 함께 진행하는 쪽 수(1~4, 기본 4) · 빠르지만 한도가 빨리 참", ai_pages)
+        R["ai_pages"] = row(b, "계정이 함께 맡는 쪽", "구독 계정 하나가 AI 판독·검증을 함께 진행하는 쪽 수(1~8, 기본 8) · 빠르지만 한도가 빨리 참", ai_pages)
         # 상태 글(계정마다 ● 사용 가능 …)은 설명 줄 자리에 — 칸 너비에 맞춰 줄바꿈되고, 단추 둘만 오른쪽(좁은 두 열에서 [연결 시험]이 잘리던 것)
         R["plans"] = row(b, "로그인 상태", "설정 탭을 열면 확인합니다", plans_status)
         self.l_plans = R["plans"]["desc"]
@@ -6870,7 +6871,7 @@ class App(ResultNavigation, tk.Tk):
             together = int(variable.get() if variable is not None else cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"]))
         except (TypeError, ValueError):
             together = DEFAULTS["local_ai_pages"]
-        if 1 <= together <= 4 and together != DEFAULTS["local_ai_pages"]:
+        if 1 <= together <= 8 and together != DEFAULTS["local_ai_pages"]:
             options += ["--local-ai-pages", str(together)]
         variable = vars(self).get("v_local_ai_subscription")
         if not (bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_subscription", True))):
@@ -8066,8 +8067,8 @@ class App(ResultNavigation, tk.Tk):
                 try:
                     value = int(self.v_local_ai_pages.get())
                 except ValueError:
-                    value = 2
-                self.cfg["local_ai_pages"] = value if 1 <= value <= 4 else DEFAULTS["local_ai_pages"]
+                    value = 0
+                self.cfg["local_ai_pages"] = value if 1 <= value <= 8 else DEFAULTS["local_ai_pages"]
             if vars(self).get("v_local_resume") is not None:
                 self.cfg["local_resume"] = _label_key(RESUME_LABELS, self.v_local_resume.get()) or "unfinished"
             cap = max_calls_value(self.v_local_ai_max_calls.get())

@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
-from .document_format import DEFAULTS, FONTS, GROUPS, clean
+from .document_format import DEFAULTS, FONTS, GROUPS, TITLE, clean
 from .publication_styles import Appearance, PAPER_MM
 
 _ALIGN = {"LEFT": "왼쪽", "CENTER": "가운데", "RIGHT": "오른쪽", "JUSTIFY": "양쪽"}
@@ -89,6 +89,10 @@ class FormatFields(ttk.Frame):
             ("before", "문단 위 (pt)", range(51)), ("after", "문단 아래 (pt)", [0, 1, 2, 2.2, *range(3, 51)]),
             ("review", "검수 색", {False: "숨기기", True: "표시하기"}),
         ))
+        heads = ttk.Frame(self.body.panel, style="Panel.TFrame")
+        heads.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self._grid(self.body, heads, "", (("running", "머리말 (책 제목·장 제목)", {True: "넣기", False: "넣지 않기"}),
+                                          *([(TITLE, "머리말에 넣을 책 제목", ())] if inherited == "공통" else [])))
         families = sorted({name for name in tkfont.families(self) if not name.startswith("@")}, key=str.casefold)
         self._installed = {name.casefold() for name in families}
         for row, (key, title) in enumerate(_FONT_NAMES.items()):
@@ -218,6 +222,8 @@ class FormatFields(ttk.Frame):
         var, _, _, labels, _ = self._fields[key]
         raw = var.get().strip()
         same = raw == self._display(key, self._base)
+        if key == TITLE and not raw:
+            same = True
         if not same and key in self._base and key not in FONTS and not labels:
             try:
                 same = float(raw) == self._base[key]
@@ -253,7 +259,7 @@ class FormatFields(ttk.Frame):
             try:
                 if labels:
                     value = next(k for k, text in labels.items() if raw == text)
-                elif key in FONTS and raw:
+                elif key == TITLE or key in FONTS and raw:
                     value = raw
                 else:
                     value = float(raw)
@@ -261,7 +267,7 @@ class FormatFields(ttk.Frame):
             except (ValueError, StopIteration):
                 group = GROUPS.get(key.partition("_")[0], "")
                 name = f"{group} {label['text']}".strip()
-                if labels or key in FONTS:
+                if labels or key in FONTS or key == TITLE:
                     raise ValueError(f"‘{name}’ 값을 확인하세요.") from None
                 choices = entry["values"]
                 step = "0.5 단위로 " if key in ("body", "indent") else ""

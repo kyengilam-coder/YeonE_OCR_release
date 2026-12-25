@@ -535,6 +535,47 @@ def _render_uncached(source: Path, destination: Path, page_number: int, dpi: int
         return image.width, image.height
 
 
+def _calm(path: Path, details: dict) -> bool:
+    """Smooth a page whose paper is grainy, in Tesseract's own copy only.
+
+    Tesseract takes the grain of a noisy scan for glyphs: ten times the text, a minute and a half for a page.
+    Clean print measures 0 or 1 (levels away from the median of the neighbours), grainy scans 6 to 8."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    with Image.open(path) as opened:
+        page, dpi = opened.convert("L"), opened.info.get("dpi")
+    grain = []
+    for row in (0.2, 0.5, 0.8):
+        for column in (0.3, 0.7):
+            x, y = round(page.width * column), round(page.height * row)
+            patch = page.crop((max(0, x - 200), max(0, y - 200), min(page.width, x + 200), min(page.height, y + 200)))
+            smooth = np.asarray(patch.filter(ImageFilter.MedianFilter(9)), np.int16)
+            paper = smooth >= np.median(smooth) - 10
+            grain.append(float(np.median(np.abs(np.asarray(patch, np.int16) - smooth)[paper])))      # thin strokes are few
+    grain = sorted(grain)[len(grain) // 2]
+    if grain < 4:
+        return False
+    smooth = page.filter(ImageFilter.GaussianBlur(1.5))
+    values = np.asarray(smooth)
+    paper = float(np.percentile(values, 60))
+    # The ink is measured square by square: a black edge of the scan or a picture must not pass for the print.
+    side = 32
+    squares = values[:values.shape[0] // side * side, :values.shape[1] // side * side]
+    squares = squares.reshape(squares.shape[0] // side, side, -1, side).swapaxes(1, 2).reshape(-1, side * side)
+    darkest, middle = squares.min(axis=1), np.median(squares, axis=1)
+    written = darkest[(darkest < paper - 25) & (middle > paper - 25)]
+    if len(written) < 8:
+        return False
+    ink = float(np.median(written))
+    if paper - ink < 40:
+        return False
+    low, high = ink + 0.15 * (paper - ink), paper - 0.25 * (paper - ink)
+    table = [round(min(255, max(0, (value - low) * 255 / (high - low)))) for value in range(256)]
+    smooth.point(table).convert("RGB").save(path, **({"dpi": dpi} if dpi else {}))
+    details["grain"] = {"level": round(grain, 2), "treatment": "gaussian 1.5, levels"}
+    return True
+
+
 def parse_tsv(content: str, width: int, height: int, *, strict=True, warnings=None) -> list[dict]:
     """Read word geometry, optionally preserving OCR when a few boxes are bad.
 
@@ -630,6 +671,7 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
         image_path, output_base = temporary / "input.png", temporary / "reading"
         preprocessing = {}
         width, height = _render(source, image_path, page_number, dpi, details=preprocessing)
+        calmed = _calm(image_path, preprocessing)
         _cancelled(should_stop)
         argv = [info["executable"], str(image_path), str(output_base), *_data_options(tessdata_dir, info["executable"]),
                 "-l", languages, "--oem", "1", "--psm", str(psm),
@@ -640,6 +682,12 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
             tsv = output_base.with_suffix(".tsv").read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
             raise OCRError("인식 결과 텍스트/영역 파일이 없거나 UTF-8이 아닙니다.") from exc
+        if calmed and len("".join(text.split())) < 10:      # smoothing must never cost the page its text
+            preprocessing.clear()
+            _render(source, image_path, page_number, dpi, details=preprocessing)
+            _run(argv, timeout=timeout, should_stop=should_stop)
+            text = output_base.with_suffix(".txt").read_bytes().decode("utf-8")
+            tsv = output_base.with_suffix(".tsv").read_bytes().decode("utf-8")
         coordinate_warnings = []
         words = parse_tsv(tsv, width, height, strict=False, warnings=coordinate_warnings)
         if coordinate_warnings:

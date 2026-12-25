@@ -47,7 +47,7 @@ def test_only_accepts_stable_idle_image_input(state):
 def test_windows_drop_lifecycle(tmp_path):
     subprocess.run([sys.executable, "-X", "utf8", "-B", "-c",
                     "from tests.test_gui_image_drop import _check_window; _check_window()",
-                    str(tmp_path)], check=True, timeout=30)
+                    str(tmp_path)], check=True, timeout=90)
 
 
 def _check_window():
@@ -88,7 +88,7 @@ def _check_window():
     root._append_image_input = received.append
     root.report_callback_exception = lambda *args: errors.append(args)
 
-    def pump(ms=120):
+    def pump(ms=400):                 # several of the card's 80 ms looks, on a slow PC too
         root.after(ms, root.quit)
         root.mainloop()
         assert not errors

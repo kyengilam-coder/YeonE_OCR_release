@@ -301,6 +301,10 @@ def run(output, modules, timeout, *, workers=1, fail_fast=False, prioritize=()):
         state = "PASS" if passed else "CHECK"
         print(f"[{len(results)}/{len(modules)}] {Path(entry['module']).stem}: "
               f"{state} {entry['counts']} exit={entry['exit_code']}", flush=True)
+        if not passed:                     # the reason belongs in the run's own output, not only in its artifact
+            log = output / (entry.get("log") or "")
+            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:] if log.is_file() else []
+            print("\n".join("    " + line for line in tail), flush=True)
 
     checkpoint()
     for parallel, batch in batches:

@@ -221,3 +221,17 @@ def test_visible_solid_rule_is_not_mistaken_for_dots():
     assert visible_gap_shape(page,(.15,.2,.35,.23)) is None
     assert visible_gap_shape(page,(.15,.3,.35,.33))=='NONE'
     pdf.close()
+
+
+def test_a_document_of_measured_pages_does_not_scan_the_whole_pdf(tmp_path,monkeypatch):
+    seen=[]
+    monkeypatch.setattr('yeone_ocr.source_lists.pdf_lists',lambda path,records=None:seen.append([r['pdf_page'] for r in records or ()]) or [])
+    pdf=pymupdf.open();pdf.new_page();pdf.new_page();source=tmp_path/'book.pdf';pdf.save(source);pdf.close()
+    def build(name,records):
+        seen.clear()
+        build_hwpx([Block('para',text='본문입니다.')],str(tmp_path/name),source_pdf=str(source),source_records=records)
+        return list(seen)
+    measured={'groups':[]}
+    assert build('a.hwpx',[dict(pdf_page=1,_page_structure=measured)])==[]
+    assert build('b.hwpx',[dict(pdf_page=1,_page_structure=measured),dict(pdf_page=2)])==[[2]]
+    assert build('c.hwpx',None)==[[]]

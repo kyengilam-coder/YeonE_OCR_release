@@ -144,7 +144,11 @@ def sync_controls(app):
         app.b_edit_resume.configure(state="disabled" if locked or not active else "normal")
         app.b_edit_repair.configure(state=app.b_layout_ai.cget("state"))
         app.b_edit_quality.configure(state="disabled" if locked else "normal")
-    status = {"source": "원본 배치", "page": "쪽별 대조"}.get(layout, "기본 서식")
+    if "v_layout_look" in vars(app):
+        app.v_layout_look.set("source" if layout == "source" else "edition" if active else "")
+        app.b_look_edition.configure(state="disabled" if locked or blocked else "normal")
+        app.b_look_source.configure(state="disabled" if locked or blocked == "PDF 전용" or app.mode_key() == "vertical" else "normal")
+    status = {"source": "원본 모양", "page": "쪽별 대조"}.get(layout, "기본 서식")
     if blocked:
         status = blocked
     app.b_hwpx_export.configure(text="HWPX로 출력" if active or not app.pdf() or blocked == "PDF 전용" else f"HWPX로 출력 · {status}")
@@ -163,19 +167,35 @@ def add_controls(app, parent):
 
     from .gui_workspace import disclosure
 
+    def look():
+        if app.v_layout_look.get() == "source":
+            app.v_layout.set(LAYOUT_LABELS["source"])
+            sync_controls(app)
+            app._schedule_cards()
+        else:
+            app.v_layout_active.set(True)
+            toggle()
+
     frame = app._layout_row = tk.Frame(parent, bg=app.colors["PANEL"])
     frame.pack(fill="x", pady=(app.px(6), 0))
     app.v_layout_active = tk.BooleanVar(app)
-    app.b_layout_check = ttk.Checkbutton(frame, text="편집 정교화", variable=app.v_layout_active,
-                                         command=toggle)
-    app.b_layout_check.pack(side="left")
-    app.buttons.append(app.b_layout_check)
-    Tip(app.b_layout_check, "OCR 시작과 HWPX 출력에 함께 적용합니다. 이 PC에서 제목·본문·목차·단을 원본에 맞춰 "
-        "한글에서 편집할 수 있는 문단으로 정리합니다. [편집 도구] → [문서 서식]에서 글꼴·문단·용지와 검수 색을 정합니다. "
-        "원본 배치나 쪽별 대조에서 켜면 편집용 HWPX로 바뀝니다. 양식·책별 규칙과 원문 유지가 우선입니다.", app)
+    app.v_layout_look = tk.StringVar(app)
+    app.b_look_edition = ttk.Radiobutton(frame, text="새 책처럼 편집", value="edition", variable=app.v_layout_look, command=look)
+    app.b_look_edition.pack(side="left")
+    app.b_look_source = ttk.Radiobutton(frame, text="원본 모양 그대로", value="source", variable=app.v_layout_look, command=look)
+    app.b_look_source.pack(side="left", padx=(app.px(10), 0))
+    app.buttons.extend((app.b_look_edition, app.b_look_source))
+    Tip(app.b_look_edition, "기본값입니다. 원본의 줄과 쪽에 매이지 않고 제목·문단·차례·색인·표를 한글 기능으로 새로 짭니다. "
+        "짧은 차례와 색인은 원본이 한 단이어도 두 단으로 만듭니다. 편집이 잘 맞지 않는 책은 원본 모양 HWPX도 함께 만듭니다.", app)
+    Tip(app.b_look_source, "PDF의 쪽·줄·단 자리를 그대로 흉내 냅니다. 원본과 나란히 대조할 때 알맞습니다. 가로쓰기 PDF에만 쓸 수 있습니다.", app)
     app.b_layout_tools = disclosure(app, frame, "편집 도구", "layout")
     app.b_layout_tools.pack(side="right")
     extra = app._layout_extra = tk.Frame(parent, bg=app.colors["PANEL"])
+    app.b_layout_check = ttk.Checkbutton(extra, text="편집 정교화", variable=app.v_layout_active, command=toggle)
+    app.b_layout_check.pack(anchor="w", pady=(app.px(6), 0))
+    app.buttons.append(app.b_layout_check)
+    Tip(app.b_layout_check, "‘새 책처럼 편집’과 같은 설정입니다. 끄면 제목·문단만 간단히 나눈 HWPX를 만듭니다. "
+        "[문서 서식]에서 글꼴·문단·용지와 검수 색을 정합니다. 양식·책별 규칙과 원문 유지가 우선입니다.", app)
     first = tk.Frame(extra, bg=app.colors["PANEL"])
     first.pack(fill="x", pady=(app.px(6), app.px(2)))
     app.b_layout_format = app._btn(first, "문서 서식…", lambda: edit_publication(app), style="Link.TButton",

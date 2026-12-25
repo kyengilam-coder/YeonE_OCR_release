@@ -259,10 +259,11 @@ class LocalFirstGuiTests(unittest.TestCase):
         gui = self.gui
         app = self.app()
         self.assertNotIn("--local-ai-pages", gui.App._strategy_opts(app))
-        self.assertEqual(gui.DEFAULTS["local_ai_pages"], 4)
-        old = {"local_ai_pages": 2, "speed_defaults": 6}                                # the former default moves up once
-        self.assertEqual(gui.upgrade_config(dict(old), old)["local_ai_pages"], 4)
-        for kept in ({"local_ai_pages": 1, "speed_defaults": 6}, {"local_ai_pages": 2, "speed_defaults": 7}):
+        self.assertEqual(gui.DEFAULTS["local_ai_pages"], 8)
+        for old in ({"local_ai_pages": 2, "speed_defaults": 6}, {"local_ai_pages": 4, "speed_defaults": 7}):
+            self.assertEqual(gui.upgrade_config(dict(old), old)["local_ai_pages"], 8)   # a former default moves up once
+        for kept in ({"local_ai_pages": 1, "speed_defaults": 6}, {"local_ai_pages": 2, "speed_defaults": 7},
+                     {"local_ai_pages": 4, "speed_defaults": 8}, {"local_ai_pages": 4, "speed_defaults": 6}):
             self.assertEqual(gui.upgrade_config(dict(kept), kept)["local_ai_pages"], kept["local_ai_pages"])
         app.v_local_ai_pages = Var("3")
         flags = gui.App._strategy_opts(app)

@@ -305,11 +305,14 @@ class LocalFirstTests(unittest.TestCase):
                 patch.object(claude_subscription, 'status', return_value={'usable': True, 'plan': 'max', 'reason': None}):
             self.assertEqual(command(self.args(*args, '--local-ai-subscription-calls', '1')), 4)
             self.assertEqual(len(seen), 1)
-            first = self.record(1)
-            self.assertIn('상한 1회', self.record(2)['local_first']['review']['reason'])
+            # Pages are read side by side: either one may take the only call, and the other says why it waits.
+            waiting = [n for n in (1, 2) if '상한 1회' in self.record(n)['local_first']['review'].get('reason', '')]
+            self.assertEqual(len(waiting), 1)
+            done = 3 - waiting[0]
+            first = self.record(done)
             self.assertEqual(command(self.args(*args)), 0)
             self.assertEqual(len(seen), 2)
-            self.assertEqual(self.record(1), first)
+            self.assertEqual(self.record(done), first)
             self.assertEqual(command(self.args(*args)), 0)
             self.assertEqual(len(seen), 2)
 

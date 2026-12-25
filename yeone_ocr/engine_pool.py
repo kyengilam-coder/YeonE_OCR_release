@@ -39,11 +39,7 @@ def engine_parallelism(engines, requested=0, *, resident=(), memory=None, cpu_co
     if not engines:
         return 1
     gpu = [e for e in engines if e in GPU_SESSION_ENGINES]
-    if not requested:
-        try:
-            requested = int(os.environ.get(PARALLEL_ENV, "0") or 0)
-        except ValueError:
-            requested = 0
+    requested = _requested(requested)
     cores = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
     # GPU engines need no CPU slot (one GPU lease at a time serializes them on the GPU).
     cpu_engines = len(engines) - len(gpu)
@@ -55,6 +51,34 @@ def engine_parallelism(engines, requested=0, *, resident=(), memory=None, cpu_co
         while count > 1 and sum(budgets[:count]) > free:
             count -= 1
     return count
+
+
+MAX_PAGES_AT_ONCE = 6
+PAGE_MB = 400                   # one Tesseract program with a 300 dpi page (measured 240 MB) and its render
+
+
+def _requested(requested):
+    """The number chosen in the settings, else in YEONE_OCR_ENGINE_PARALLEL, else 0 (decide here)."""
+    if not requested:
+        try:
+            requested = int(os.environ.get(PARALLEL_ENV, "0") or 0)
+        except ValueError:
+            requested = 0
+    return requested
+
+
+def pages_at_once(requested=0, *, memory=None, cpu_count=None) -> int:
+    """How many pages Tesseract may read side by side, one thread each: about half the logical cores (a core of
+    its own per page, the rest for the window and the AI programs), less where memory is short. An explicit choice of engines at once is also the most pages at once."""
+    requested = _requested(requested)
+    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    count = max(1, min(MAX_PAGES_AT_ONCE, (cores + 2) // 2))
+    if requested > 0:
+        count = min(count, requested)
+    if memory:
+        free = min(memory["available_commit_mb"], memory["available_physical_mb"]) * MEMORY_HEADROOM
+        count = min(count, int(free // PAGE_MB))
+    return max(1, count)
 
 
 def resident_enabled() -> bool:
@@ -115,6 +139,12 @@ class EnginePool:
 
     def recognize(self, path, *, engine, page_number=1, languages="chi_tra", psm=None, dpi=300, timeout=300.0,
                   should_stop=None, engine_root=None, direction=None, **options):
+        if engine == "tesseract" and getattr(self.ahead, "lanes", 1) > 1:
+            from ab_ocr.runtime import engine_threads
+            with engine_threads(1):
+                return ocr.recognize_file(path, engine=engine, page_number=page_number, languages=languages, psm=psm, dpi=dpi,
+                                          timeout=timeout, should_stop=should_stop, engine_root=engine_root,
+                                          **options, **({} if direction is None else {"direction": direction}))
         if engine in GPU_SESSION_ENGINES:
             return self._recognize_gpu(path, engine=engine, page_number=page_number, languages=languages, psm=psm,
                                        dpi=dpi, timeout=timeout, should_stop=should_stop, engine_root=engine_root)
@@ -227,6 +257,8 @@ class EnginePool:
         ahead, self.ahead = self.ahead, None
         if ahead is not None:
             ahead.close()
+        from ab_ocr import glyph_bank
+        glyph_bank.release()
         with self._guard:
             sessions, self._sessions, self._locks = list(self._sessions.items()), {}, {}
         failures = 0

@@ -11,11 +11,12 @@ GROUPS = {
 SCRIPTS = ("hangul", "hanja", "latin", "other", "symbol", "japanese", "user")
 FONTS = (*SCRIPTS, "heading_hangul", "heading_hanja")
 DEFAULTS = {
-    "body": 11.5, "line": 165, "review": False, "tracking": 0, "ratio": 100,
-    "indent": 1, "before": 0, "after": 2.2, "align": "LEFT",
+    "body": 11.5, "line": 165, "review": False, "running": True, "tracking": 0, "ratio": 100,
+    "indent": 1, "before": 0, "after": 2.2, "align": "JUSTIFY",
     **dict.fromkeys(SCRIPTS, "함초롬바탕"),
     "paper": "A4", "margin_left": 25, "margin_right": 25, "margin_top": 22, "margin_bottom": 20,
 }
+TITLE = "book_title"          # one book's own, never a common setting
 KEY = "hwpx_document_format"
 PRESET_KEY = "document_format_presets"
 LEGACY = {"body": "hwpx_body_pt", "line": "hwpx_line_percent", "review": "hwpx_publication_review_colors"}
@@ -58,7 +59,9 @@ def _check(key, value):
     role = group in GROUPS and bool(separator)
     if key in FONTS and valid_name(value):
         return value.strip()
-    if key == "review" or (role and field == "bold"):
+    if key == TITLE and valid_name(value, 40):
+        return value.strip()
+    if key in ("review", "running") or (role and field == "bold"):
         if type(value) is bool:
             return value
     if key == "align" or (role and field == "align"):
