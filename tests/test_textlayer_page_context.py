@@ -78,7 +78,8 @@ class PageContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path,_,page_data=self._overlapping_book(Path(folder))
             out=Path(folder)/'out.pdf'
-            with open_pdf(path) as doc, patch.object(tl,'_without_places',lambda pr,only=None:pr):
+            with open_pdf(path) as doc, patch.object(tl,'_without_places',lambda pr,only=None:pr), \
+                    patch.object(tl,'_spread',lambda pr,vertical:pr):
                 stats=tl.searchable_pdf(doc,[1],page_data(doc),out)
             self.assertEqual((list(stats['collided']),stats['pages'],list(stats['skipped'])),([1],0,[1]))
 

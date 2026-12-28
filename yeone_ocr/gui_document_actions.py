@@ -223,7 +223,7 @@ def _gemini_import(app, *, clipboard=False):
     messagebox.showinfo(APP_NAME, info, parent=app)
 
 
-def export_records(app, pdf_only=False, folder=None, *, precise=False, ai_layout=None, resume=False):
+def export_records(app, pdf_only=False, folder=None, *, precise=False, ai_layout=None, resume=False, with_pdf=False):
     """Format selected readings using the same options as the main HWPX action."""
     from .gui import APP_NAME, App, template_ok, preset_ok
     if app.running or not app._need_pdf() or not App._result_editors_ready(app, app.pdf()):
@@ -250,7 +250,7 @@ def export_records(app, pdf_only=False, folder=None, *, precise=False, ai_layout
         return
     app._env_need_key = False
     if app._prepare_env() and (precise or (template_ok(app) and preset_ok(app))):
-        options = ['--layout', 'source'] + precision_option if precise else [opt for opt in app._build_opts() if opt != '--textlayer-pdf']
+        options = ['--layout', 'source'] + precision_option if precise else [opt for opt in app._build_opts() if with_pdf or opt != '--textlayer-pdf']
         if resume:
             options = [item for item in options if item != "--source-review"]
             options.append("--hwpx-resume")

@@ -29,7 +29,7 @@ def tiny_png(path) -> str:
 
 
 def make_template(path: Path) -> None:
-    """양식 흉내: '제목-절'(가운데)·'주석' 스타일과 본문 글·그림이 든 HWPX. '본문'은 줄 나눔이 어절 단위(KEEP_WORD)."""
+    """양식 흉내: '제목-절'(가운데)·'주석' 스타일과 본문 글·그림이 든 HWPX. '본문'은 줄 나눔이 라틴 단어 단위."""
     import pymupdf
     from hwpx import HwpxDocument
     doc = HwpxDocument.new()

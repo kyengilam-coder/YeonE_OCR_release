@@ -60,9 +60,18 @@ class Reading(_Base):
         self.assertEqual(self._body(self.record()), "天地咸黃宇宙洪荒")
 
     def test_a_page_the_ai_twice_finds_empty_is_not_asked_every_run(self):
-        self.level, self.recognized_text = "precise", "一二"
-        asked = [len(self._double([""] * 4)[1]) for _ in range(4)]
-        self.assertEqual(asked, [2, 2, 0, 0])
+        self.level, self.recognized_text = "precise", "天地咸黃宇宙洪荒"
+        runs = [self._double([""] * 4) for _ in range(4)]
+        self.assertEqual([len(asked) for _rc, asked in runs], [2, 2, 0, 0])
+        self.assertEqual(runs[-1][0], 0)
+        self.assertEqual(self._body(self.record()), "")
+
+    def test_a_picture_the_engine_made_strokes_of_is_done_in_the_first_run(self):
+        for level in ("precise", "economy"):
+            self.level, self.recognized_text, self.confidence = level, "一二丿乀卜人口", 30
+            self.assertEqual([(rc, len(asked)) for rc, asked in (self._double([""] * 4) for _ in range(2))][0][0], 0)
+            self.assertEqual(self._body(self.record()), "")
+            self.assertEqual(self.record()["local_first"]["review"]["status"], "reviewed")
 
     def test_taking_back_one_automatic_edit_keeps_the_rest_of_the_ai_text(self):
         from yeone_ocr.local_first import _person_text

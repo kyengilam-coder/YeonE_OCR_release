@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import re
 
+from .output_names import result_folder
 from .ai_document_edit import _normalized
 
 HEADING = r"(?:[一二三四五六七八九十百零〇]+|\d{1,2})[畫画劃划획]"
@@ -34,7 +35,7 @@ def _entries(text):
 
 def _locations(page, record=None):
     path = Path(page.parent.name).resolve()
-    folder = path.with_name(path.stem+"_YeonE_OCR")/"작업자료"
+    folder = result_folder(path)/"작업자료"
     number = page.number+1
     data = record if record is not None else json.loads((folder/"readings"/f"p{number:03d}.json").read_text(encoding="utf8"))
     if data["file"] != path.name or data["pdf_page"] != number:

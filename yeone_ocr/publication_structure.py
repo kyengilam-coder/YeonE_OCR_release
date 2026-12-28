@@ -61,7 +61,7 @@ def _cut(texts, counts):
     return out
 
 
-def rows_of(styles, selected, groups, *, breaks, first, new_kind):
+def rows_of(styles, selected, groups, *, breaks, first, new_kind, edited=False):
     """The paragraphs of one page. ``new_kind``: the page before was of another kind (list, running text)."""
     from .publication import _CITE
     from .pdf_reflow import _bold_ref
@@ -72,10 +72,10 @@ def rows_of(styles, selected, groups, *, breaks, first, new_kind):
             text = label + "\t" + ref if ref else label
         elif role in SUBHEADS | STARTS:
             text = " ".join(text.split())
-        if role in BODY and joins:
+        if role in BODY and joins and not edited:
             role = "계속"
         name = styles.get(role)
-        opens = role in STARTS and (not i or groups[i - 1][0] not in STARTS) or not i and new_kind
+        opens = role in STARTS and (not i or groups[i - 1][0] not in STARTS) or not i and new_kind and not edited
         row = dict(base=selected[0].id, alignment="keep", style=name,
                    page_break="start" if breaks and opens and (i or not first) else "flow",
                    pieces=[dict(id=0, text=text)], _role=role, _flow=columns, _list=role[:2] in ("차례", "색인", "서목"), _joins=bool(joins))

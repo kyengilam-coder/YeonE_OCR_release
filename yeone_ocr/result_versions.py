@@ -29,7 +29,8 @@ def _source_stems(source, work):
 
 def documents(source, work):
     """Recognize completed current, dated, split and legacy output names only."""
-    stems = '|'.join(re.escape(stem) for stem in _source_stems(source, work))
+    from .output_names import names_pattern
+    stems = '|'.join(names_pattern(stem) for stem in _source_stems(source, work))
     dated = r' - (?:\d{6}(?:_\d{6})?|\d{8}(?:_\d{6})?)(?: - v[1-9]\d*)?(?:_\d{2,})?'
     name = re.compile(rf'(?:{stems})(?:{dated}|_p\d+-\d+)?\.hwpx|(?:{stems})(?:{dated}|_글자층)\.pdf', re.I)
     folder = public_root(work) / 'out'

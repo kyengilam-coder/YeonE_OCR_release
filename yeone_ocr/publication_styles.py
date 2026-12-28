@@ -4,30 +4,35 @@ from __future__ import annotations
 from lxml import etree
 
 from .ai_document_edit import HH, HP, HC
+from .book_font import FACE, FALLBACK
 from .document_format import DEFAULTS, SCRIPTS
 from .pdf_reflow import _add, _text_width, _bold_ref
 from .pdf_sheets import _tab, GAP
 
 # Roles measured on the page picture (page_structure), beside those read from the text.
 LEFT_HEADS = {"왼 제목", "소제목", "작은 제목", "세부 제목"}
-WIDE = {"차례 한 단", "차례 부류", "차례 하위", "색인 한 단", "서목 한 단"}
+WIDE = {"차례 한 단", "차례 부류", "차례 하위", "색인 한 단", "서목 한 단", "새 차례 권", "새 차례 장", "새 차례 절"}
 CHAPTERS = {"부록 제목", "장제목", "권제목", "차례 제목", "서목 제목", "색인 제목", "명단 제목", "판권 제목"}
 STARTS = CHAPTERS | {"총서", "책 제목"}
 LEADERS = WIDE | {"차례 상위", "차례 하위 항목", "차례 항목", "색인 항목", "서목 항목"}
 SUBHEADS = {"부록 소제목", "약재명", "분류", "항목", "서목 분류", "색인 표제", "차례 상위", "차례 부류", "주석 표제", "차례 표제", "차례 분류", "색인 분류"} | LEFT_HEADS
-STRONG = CHAPTERS | SUBHEADS | {"책 제목"}
+STRONG = CHAPTERS | SUBHEADS | {"책 제목", "표지 제목", "새 차례 권"}
 CENTER = STARTS | {"부록 소제목", "그림 설명", "그림 속 글자", "중앙 개요", "약재명", "분류", "표제 저자", "저자", "발행처", "서목 분류", "차례 표제"}
-CENTER |= {"표 제목"}
-COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "차례 표제", "차례 분류", "색인 분류", "명단", "판권"}
+CENTER |= {"표 제목", "표지 제목", "표지 원제", "표지 발행처"}
+COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서목 항목", "서목 분류", "색인 표제", "차례 표제", "차례 분류", "색인 분류", "명단", "판권", "어휘"}
 
 
 _GROUPS = {
     **dict.fromkeys(CHAPTERS, "chapter"),
     "책 제목": "title", "분류": "section", "부록 소제목": "section",
-    "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "작은 제목": "item", "세부 제목": "item", "주석": "note", "소문": "note",
+    "어휘": "note", "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "작은 제목": "item", "세부 제목": "item", "주석": "note", "소문": "note",
     "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "표 제목": "caption", "인용": "quote",
-    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 하위 항목", "차례 한 단", "색인 한 단", "서목 한 단"), "toc"),
+    **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 하위 항목", "차례 한 단", "색인 한 단", "서목 한 단",
+                     "새 차례 권", "새 차례 장", "새 차례 절"), "toc"),
 }
+# Hancom's own meaning, the reverse of what the names say: BREAK_WORD moves whole words (어절) to the next line and
+# stretches the justified line before, KEEP_WORD fills the line letter by letter (글자), as its own documents have it.
+LETTERS, WORDS = "KEEP_WORD", "BREAK_WORD"
 _BODY = {"본문", "계속", "해설", "원문", "번역문"}
 # Running text fills its lines on both sides, as print does.
 EVEN = _BODY | {"작은 본문", "큰 본문", "주석", "소문", "인용", "약성 개요"}
@@ -84,6 +89,8 @@ class Appearance:
         return self.overrides.get(language, fallback)
 
     def align(self, role):
+        if role == "원문":
+            return self.option(role, "align", "LEFT")          # verses: whole phrases, no stretched line
         fallback = ("CENTER" if role in CENTER or role == "발행지" else
                     "RIGHT" if role in ("서명", "날짜") else self.overrides.get("align", "JUSTIFY") if role in EVEN else "LEFT")
         return self.option(role, "align", fallback)
@@ -119,6 +126,8 @@ class Appearance:
             return b, self.leading, 0, 200
         if role in ("차례 항목","색인 항목","서목 항목"):
             return min(1100,max(950,b-50)), 172, 0, 90
+        if role in ("새 차례 권", "새 차례 장", "새 차례 절"):
+            return {"새 차례 권": (b+50, 150, 700, 120), "새 차례 장": (b, 150, 0, 60), "새 차례 절": (max(900, b-100), 145, 0, 30)}[role]
         if role in COMPACT:
             if role in SUBHEADS:
                 return min(1200,b), 145, 360, 160
@@ -127,6 +136,9 @@ class Appearance:
         return {
             "총서": (item, 150, 0, round(9500*self.title_scale)),
             "책 제목": (max(2800,chapter+1200), 155, 1500, round(4100*self.title_scale)),
+            "표지 제목": (max(3000, chapter+1400), 150, 0, 900),
+            "표지 원제": (item+200, 150, 400, 0),
+            "표지 발행처": (item, 150, 0, 0),
             "표제 저자": (item, 165, 0, 250),
             "저자": (b, 155, 150, 450),
             "발행처": (item, 165, round(23300*self.title_scale), 120),
@@ -140,7 +152,7 @@ class Appearance:
             "소제목": (item, 150, 900, 260),
             "작은 제목": (b+100, 150, 700, 180),
             "세부 제목": (b, 150, 500, 120),
-            "원문": (b+30, max(self.leading-5, 150), 520, 160),
+            "원문": (b+30, max(self.leading-5, 150), 520, 420),
             "번역문": (b, self.leading, 0, 480),
             "해설": (b, self.leading, 0, 260),
             "출전": (small, 150, 0, 160),
@@ -152,6 +164,7 @@ class Appearance:
             "주석": (max(850,small-50), 145, 180, 100),
             "주석 표제": (small, 145, 400, 200),
             "인용": (max(b-60,small), 158, 180, 290),
+            "어휘": (max(b-150,small), 150, 0, 60),
             "서명": (b, 155, 550, 0),
             "날짜": (b, 155, 100, 200),
         }.get(role, (b, self.leading, 0, 220))
@@ -168,7 +181,18 @@ class Styles(Appearance):
         self.width = _text_width(doc, doc.paragraphs)
         self.names = {}
         self._fonts = {node.get("lang").lower(): node for node in doc.header.iter(HH+"fontface")}
+        for lang, group in self._fonts.items():          # tables and notes in the typeface of the text
+            for font in group.iter(HH+"font"):
+                if font.get("face") == FALLBACK and lang not in self.overrides:
+                    self._name(font, DEFAULTS.get(lang, FACE))
         self.get("본문")
+
+    @staticmethod
+    def _name(font, face):
+        """With the typeface to show instead on a computer that does not have this one."""
+        font.set("face", face)
+        if face == FACE and font.find(HH+"substFont") is None:
+            font.insert(0, etree.Element(HH+"substFont", face=FALLBACK, type="TTF", isEmbedded="0", binaryItemIDRef=""))
 
     def _font_ref(self, lang, face):
         # IDs are local to each language table, even for the same typeface.
@@ -177,7 +201,7 @@ class Styles(Appearance):
             if font.get("face")==face:
                 return font.get("id")
         new_id = str(1+max((int(f.get("id")) for f in group.iter(HH+"font")), default=-1))
-        etree.SubElement(group, HH+"font", id=new_id, face=face, type="TTF", isEmbedded="0")
+        self._name(etree.SubElement(group, HH+"font", id=new_id, face=face, type="TTF", isEmbedded="0"), face)
         group.set("fontCnt", str(len(group.findall(HH+"font"))))
         return new_id
 
@@ -276,14 +300,17 @@ class Styles(Appearance):
             br.attrib.update({"keepWithNext": str(int(intro or role == "표 제목")),
                               "keepLines": str(int(intro or role in COMPACT or role in ("서명","날짜"))),
                               "widowOrphan": str(int(not intro and role not in COMPACT)),
-                              "pageBreakBefore": "0", "breakNonLatinWord": "BREAK_WORD", "breakLatinWord": "BREAK_WORD"})
+                              "pageBreakBefore": "0", "breakNonLatinWord": WORDS if self.align(role) == "CENTER" or role == "원문" and self.align(role) != "JUSTIFY" else LETTERS, "breakLatinWord": "BREAK_WORD"})
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
         indent = (round(self.indent*b) if role in ("본문","해설","작은 본문","큰 본문") else
                   -2*height if role=="참고문헌" else
+                  -2*height if role == "어휘" else
                   -height if role in ("주석","차례 항목","차례 하위 항목","서목 항목","색인 항목") or role in WIDE else 0)
         if role in ("원문", "번역문"):
-            inset, indent = b, 0
-        self._paragraph(prop,spacing,intent=indent,left=height*2 if role in ("차례 하위","차례 하위 항목") else inset,right=inset,prev=before,next=after)
+            inset, indent = b if role == "원문" else 0, 0
+        if role == "어휘":
+            inset = 0
+        self._paragraph(prop,spacing,intent=indent,left={"새 차례 장": b, "새 차례 절": 5*b//2}.get(role, height*2 if role in ("차례 하위","차례 하위 항목","어휘") else inset),right=inset,prev=before,next=after)
         if role == "원문":
             self._sideline(prop)
             for br in prop.iter(HH+"breakSetting"):
@@ -294,7 +321,7 @@ class Styles(Appearance):
         chars = doc.header.find(".//"+HH+"charProperties")
         char = _add(chars, next(c for c in chars if c.get("id")==base.get("charPrIDRef")))
         char.attrib.update({"height":str(height),"textColor":"#000000","shadeColor":"none"})
-        if role == "책 제목":
+        if role in ("책 제목", "표지 제목", "표지 원제"):
             tracking = char.find(HH+"spacing")
             if tracking is not None:
                 for language in ("hangul","hanja","japanese"):

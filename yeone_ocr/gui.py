@@ -33,7 +33,7 @@ CONFIG_PATH = Path.home() / ".yeone_ocr" / "config.json"
 PACKAGES = [("pymupdf", "pymupdf>=1.24,<2"), ("PIL", "pillow"), ("numpy", "numpy"), ("cv2", "opencv-python-headless"),
             ("pydantic", "pydantic"), ("google.genai", "google-genai"), ("openai", "openai"), ("anthropic", "anthropic"), ("hwpx", "python-hwpx>=6.6,<7"), ("docx", "python-docx"), ("opencc", "opencc-python-reimplemented"), ("hanja", "hanja")]
 DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini", "model": "gemini-3.1-pro-preview",
-            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "flow", "hwpx_auto_layout": True, "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
+            "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "flow", "hwpx_auto_layout": True, "hwpx_editor_ai": True, "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
             "hwpx_body_pt": 11.5, "hwpx_line_percent": 165, "hwpx_publication_review_colors": False,
             "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, "collate_vertical": False,
             "chunk_lines": 8, "media_res": "high", "mode": "auto", "image_mode": "auto", "advanced_open": False, "details_open": False, "auto_update": True,
@@ -424,13 +424,14 @@ def missing_packages() -> list[str]:
 def result_dir_for(pdf: str) -> Path:
     """결과 폴더(사람이 여는 곳): PDF 옆 '<이름>_YeonE_OCR'. 이미지는 '<이름>_<확장자>_YeonE_OCR', 이미지 폴더는 '<폴더>_이미지_YeonE_OCR'
     (같은 이름의 PDF·이미지·폴더가 한곳에 있어도 판독 기록이 섞이지 않게). 맨 위에는 out · review.html · report.md 와 작업자료/ 만 둔다."""
+    from .output_names import result_folder
     p = Path(pdf)
     if p.is_dir():
-        out = p.with_name(p.name + "_이미지_YeonE_OCR")
+        out = result_folder(p, "_이미지_YeonE_OCR", name=p.name)
     elif p.suffix.lower() not in ("", ".pdf"):
-        out = p.with_name(f"{p.stem}_{p.suffix.lower().lstrip('.')}_YeonE_OCR")
+        out = result_folder(p, f"_{p.suffix.lower().lstrip('.')}_YeonE_OCR")
     else:
-        out = p.with_name(p.stem + "_YeonE_OCR")
+        out = result_folder(p)
     return safe_output_path(out, p)
 
 
@@ -2298,6 +2299,7 @@ class App(ResultNavigation, tk.Tk):
         self.v_second = tk.BooleanVar(value=self.cfg["second_pass"]); self.v_docx = tk.BooleanVar(value=self.cfg["docx"])
         self.v_tlpdf = tk.BooleanVar(value=bool(self.cfg.get("textlayer_pdf", False)))
         self.v_hwpx_auto_layout = tk.BooleanVar(value=bool(self.cfg.get("hwpx_auto_layout", True)))
+        self.v_hwpx_editor_ai = tk.BooleanVar(value=bool(self.cfg.get("hwpx_editor_ai", True)))
         self.v_layout = tk.StringVar(value=LAYOUT_LABELS.get(self.cfg.get("layout"), LAYOUT_LABELS[DEFAULTS["layout"]]))
         self.v_template = tk.StringVar(value=self.cfg.get("template", "") or "")
         self.v_reference_hwpx = tk.StringVar(value="")
@@ -2356,7 +2358,7 @@ class App(ResultNavigation, tk.Tk):
         self._cards_ready = True                                            # 이제부터 칸이 바뀌면 책 카드·실행 카드·장부·진행 카드를 다시 그린다(_schedule_cards)
         watched = [v for t in self._input_vars.values() for v in t.values()] + list(self._mode_vars.values()) + [
             self.v_force, self.v_layout, self.v_template, self.v_preset, self.v_bold, self.v_provider, self.v_model, self.v_reader, self.v_model2,
-            self.v_traditional, self.v_yun, self.v_punctuation, self.v_punctuation_rules, self.v_hanja_rules, self.v_docx, self.v_tlpdf, self.v_hwpx_auto_layout, self.v_ctxmodel, self.v_status,
+            self.v_traditional, self.v_yun, self.v_punctuation, self.v_punctuation_rules, self.v_hanja_rules, self.v_docx, self.v_tlpdf, self.v_hwpx_auto_layout, self.v_hwpx_editor_ai, self.v_ctxmodel, self.v_status,
             self.v_second, self.v_suspects, self.v_blind, self.v_skipany, self.v_up, self.v_cache, self.v_join, self.v_policy, self.v_cmemo]
         watched += [self.v_ocr_strategy, self.v_local_profile, self.v_local_ai_review, self.v_local_ai_max_calls]
         for variable in watched:
@@ -6973,6 +6975,10 @@ class App(ResultNavigation, tk.Tk):
         if enabled(self, rules=rules, mode=values.get("mode"), layout=layout, requested=values.get("hwpx_auto_layout")):
             form = Publication.read(self, draft)
             form.apply(o)
+            from .gui_hwpx_layout import editor_choice
+            editor = editor_choice(self, values.get("hwpx_editor_ai"))
+            if editor != "off":
+                o += ["--hwpx-editor-ai", editor]
         o += ["--check-list", self.check_list_mode(), "--memo", self.memo_mode()]
         return o
 
@@ -7672,6 +7678,8 @@ class App(ResultNavigation, tk.Tk):
             if pdf_selected(self):
                 options = {**vars(self).get("_book_overrides", {}), **book_settings(vars(self).get("_book_format", {})),
                            "hwpx_auto_layout": bool(self.v_hwpx_auto_layout.get())}
+                if "v_hwpx_editor_ai" in vars(self):
+                    options["hwpx_editor_ai"] = bool(self.v_hwpx_editor_ai.get())
         return {**options, "layout": self.layout_key(), "template": self.v_template.get().strip(), "preset": self.preset_ref(),
                 **({"reference_hwpx": self.v_reference_hwpx.get().strip()} if vars(self).get("v_reference_hwpx") is not None else {}),
                 **({'yu_policy':_label_key(YU_POLICY_LABELS,self.v_yu_policy.get()) or 'classical'} if vars(self).get('v_yu_policy') is not None else {}),
@@ -7695,6 +7703,8 @@ class App(ResultNavigation, tk.Tk):
                 self._book_overrides = {key: d[key] for key in (*BOOK_OCR, *BOOK_DOCUMENT) if key in d}
                 self._book_format = book(d)
                 self.v_hwpx_auto_layout.set(d.get("hwpx_auto_layout", self.cfg.get("hwpx_auto_layout", True)))
+                if "v_hwpx_editor_ai" in vars(self):
+                    self.v_hwpx_editor_ai.set(d.get("hwpx_editor_ai", self.cfg.get("hwpx_editor_ai", True)))
         rules = {key:d[key] for key in RULES if key in d}
         if rules:
             self._hwpx_output_rules = {**vars(self).get('_hwpx_output_rules', {}), **rules}
@@ -7781,6 +7791,8 @@ class App(ResultNavigation, tk.Tk):
             self._book_format = {}
             if "v_hwpx_auto_layout" in vars(self):
                 self.v_hwpx_auto_layout.set(self.cfg.get("hwpx_auto_layout", True))
+            if "v_hwpx_editor_ai" in vars(self):
+                self.v_hwpx_editor_ai.set(self.cfg.get("hwpx_editor_ai", True))
         if clear_if_missing and not unread and 'preset' not in (data or pend) and d is not None:
             try:
                 previous_rule = resolve_preset(self._preset_ref)
@@ -8021,6 +8033,8 @@ class App(ResultNavigation, tk.Tk):
             from .gui_hwpx_layout import pdf_selected
             if not pdf_selected(self):
                 self.cfg["hwpx_auto_layout"] = self.v_hwpx_auto_layout.get()
+                if "v_hwpx_editor_ai" in vars(self):
+                    self.cfg["hwpx_editor_ai"] = self.v_hwpx_editor_ai.get()
         for key, name in (("normalize_traditional", "v_traditional"), ("normalize_yun", "v_yun"), ("normalize_korean_forms", "v_korean_forms"),
                           ("normalize_punctuation", "v_punctuation"), ("punctuation_rules", "v_punctuation_rules"), ('hanja_rules', 'v_hanja_rules')):
             variable = getattr(self, name, None)

@@ -334,7 +334,7 @@ def _list_tab_format(doc,p,width,cache,leader,tab_fraction):
             if local in ('intent','left','right','prev','next'):n.set('value','0')
             if local=='breakSetting':
                 n.set('keepWithNext','0');n.set('keepLines','1');n.set('pageBreakBefore','0')
-                n.set('breakLatinWord','BREAK_WORD');n.set('breakNonLatinWord','BREAK_WORD')
+                n.set('breakLatinWord','BREAK_WORD');n.set('breakNonLatinWord','KEEP_WORD')
         props.append(new);props.set('itemCnt',str(len(props)));tabs.set('itemCnt',str(len(tabs)))
         cache[ident]=pid;header.mark_dirty()
     p.set('paraPrIDRef',cache[ident])

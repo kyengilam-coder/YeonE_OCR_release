@@ -394,6 +394,21 @@ def check_page(image, first, second, raw, *, direction, client, model, cache_dir
             **({"check_failure": failure} if failure else {})}
 
 
+def textless(readings, raw, log=lambda _message: None):
+    """A page both readings found no text on, a picture or an empty page: what an engine made of its strokes is not text.
+    Where the engine is sure of what it read, the page is asked again in the next run before it is believed."""
+    raw = raw or {}
+    engine = raw.get("text") or ""
+    words = raw.get("words") or ([{"text": engine}] if engine else [])
+    def read(least):
+        return sum(len(_squeeze(str(w.get("text") or ""))) for w in words if w.get("confidence") is None or w["confidence"] >= least)
+    if any(_squeeze(r["text"]) for r in readings) or (read(60) >= 4 or read(45) >= 30) and not all(r.get("blank_confirmed") for r in readings):
+        return {**readings[0], "calls": len(readings)}
+    if noise := len(_squeeze(engine)):
+        log(f"AI가 두 번 모두 글자가 없는 쪽으로 읽어, 로컬 엔진이 읽은 {noise}자를 문서에 넣지 않습니다.")
+    return {**readings[0], "verified": True, "textless": True, "open": [], "checks": [], "calls": len(readings)}
+
+
 def read_checked(image, *, raw, direction, profile, client, model, cache_dir=None, on_request=None,
                  retry_invalid=None, should_stop=lambda: False, log=lambda _message: None, effort=None, second=None):
     """The page read twice independently (a third time when the two do not agree as a whole) and its
@@ -422,8 +437,10 @@ def read_checked(image, *, raw, direction, profile, client, model, cache_dir=Non
     first = readings[0]
     if len(readings) < 2:
         return {**first, "calls": 1, "single_reading": True}
-    if should_stop() or not any(_squeeze(r["text"]) for r in readings):
+    if should_stop():
         return {**first, "calls": len(readings)}
+    if not any(_squeeze(r["text"]) for r in readings):
+        return textless(readings, raw, log)
 
     def pair_of(a, b):
         return _agree(a["text"], b["text"], agreement(a["text"], b["text"]),

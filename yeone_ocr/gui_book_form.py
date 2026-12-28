@@ -174,6 +174,11 @@ class BookForm:
             text = "제목과 문단, 목차를 한글에서 고치기 쉽게 정리합니다."
         self.hint.configure(text=text)
 
+    def _editor_choice(self):
+        """The main window's own check box; this form has none, and must not lose it."""
+        flag = vars(self.owner.app).get("v_hwpx_editor_ai")
+        return {} if flag is None else {"hwpx_editor_ai": bool(flag.get())}
+
     def values(self):
         from .gui import MODE_LABELS, YU_POLICY_LABELS, _label_key
 
@@ -185,6 +190,7 @@ class BookForm:
             yu_policy=_label_key(YU_POLICY_LABELS, self.yu.get()),
             bold_split=self.bold.get(),
             hwpx_auto_layout=self.refine.get(),
+            **self._editor_choice(),
             **book_settings(self.typography.overrides()),
             **self.ocr.values(),
             **self.documents.values(),

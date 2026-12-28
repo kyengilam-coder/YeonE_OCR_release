@@ -87,7 +87,7 @@ def open_places(text, uncertain, engine) -> tuple:
 def read_economy(image, *, raw, direction, profile, client, cache_dir=None, on_request=None, retry_invalid=None,
                  log=lambda _message: None):
     """The page read once; None when the answer cannot stand alone (the caller then reads precisely)."""
-    from .ai_check import _squeeze
+    from .ai_check import _squeeze, textless
     from .ai_page import SECOND_STRIP, read_page
     engine = (raw or {}).get("text") or ""
     model, effort = READER
@@ -102,6 +102,9 @@ def read_economy(image, *, raw, direction, profile, client, cache_dir=None, on_r
         log("AI 글이 로컬 엔진 글보다 크게 짧아 두 번 읽기로 확인합니다.")
         return None
     places, unused = open_places(first["text"], first.get("uncertain"), engine)
+    if not mine:
+        return textless([first, read_page(image, direction=direction, profile=profile, client=client, model=model, effort=effort,
+                                          cache_dir=cache_dir, on_request=on_request, retry_invalid=retry_invalid)], raw, log)
     return {**first, "verified": bool(mine), "economy": ECONOMY_VERSION, "quality": page_quality(image),
             "open": places, "engine_unused": unused, "checks": [], "calls": 1}
 

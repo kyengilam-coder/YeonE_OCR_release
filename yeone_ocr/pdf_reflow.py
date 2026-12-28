@@ -8,6 +8,7 @@ import re
 import json
 from pathlib import Path
 
+from .output_names import result_folder
 from .pdf_catalog import catalog_groups, catalog_names, install_tab
 from .pdf_entries import NUMBER, ENTRY_ROLES, numbered_page, entry_groups, format_entry, name_span
 from .ai_document_edit import HH, HP, HC, _normalized, script_fold
@@ -42,7 +43,7 @@ def lines(page, *, use_sidecar=True):
 def _reading_lines(page):
     """Use local horizontal OCR lines if the scan lacks a usable text layer."""
     path = Path(page.parent.name)
-    folder = path.with_name(path.stem+"_YeonE_OCR")/"작업자료"
+    folder = result_folder(path)/"작업자료"
     n = page.number+1
     try:
         meta = json.loads((folder/"source.json").read_text(encoding="utf8"))
@@ -272,7 +273,7 @@ def style_for(doc, role, size, spacing, *, fixed_spaces=False, indent=2):
     # Hancom also uses the Latin word-break setting for mixed CJK runs.
     # Keeping whole runs can stretch just two letters across the entire line.
     for node in prop.iter(HH+"breakSetting"):
-        node.set("breakNonLatinWord", "BREAK_WORD")
+        node.set("breakNonLatinWord", "KEEP_WORD")       # letter by letter (publication_styles.LETTERS)
         node.set("breakLatinWord", "BREAK_WORD")
     for node in prop.iter(HH+"lineSpacing"):
         node.set("type","PERCENT")

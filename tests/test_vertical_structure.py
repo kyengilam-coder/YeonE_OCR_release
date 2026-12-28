@@ -59,6 +59,17 @@ def test_only_grainy_paper_is_smoothed(tmp_path):
     assert details["grain"]["level"] >= 4
 
 
+def test_coarse_grain_is_not_taken_for_print(tmp_path):
+    image, details = tmp_path / "c.png", {}
+    page = np.full((900, 700), 255.0)
+    page[100:800:40, 60:640], page[101:800:40, 60:640], page[102:800:40, 60:640], page[103:800:40, 60:640] = 40, 40, 40, 40
+    noise = np.random.default_rng(1).normal(225, 40, page.shape).clip(90, 255) / 255
+    Image.fromarray((page * noise).astype("uint8")).save(image)
+    _calm(image, details)
+    calm = np.asarray(Image.open(image).convert("L"))
+    assert details["grain"] and np.median(calm[90:97, 100:600]) == 255 and calm[110:135, 100:600].min() > 150 and calm[101, 100:600].max() < 120
+
+
 @pytest.mark.parametrize("texts,roles", [
     ("2. 앞에서 이어짐|나. 둘째|1. 하나|2. 둘|다. 셋째|1. 하나|2. 둘|라. 넷째|1. 하나|2. 둘", "작소작작소작작소작작"),
     ("一. 하나|二. 둘|三. 셋|1. 부록 하나", "소소소소"),

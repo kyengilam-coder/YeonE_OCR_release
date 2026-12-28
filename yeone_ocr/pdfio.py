@@ -22,6 +22,7 @@ _TURN = {3: 180, 6: 270, 8: 90}  # EXIF 방향(순수 회전) → insert_image �
 PAGE_LABEL_RE = re.compile(r"^\s*[-–—ー一]\s*(\d{1,4})\s*[-–—ー一]\s*$")
 OWN_LAYER_FONT = "YeonEOCR-Glyphless"   # 연어OCR 이 넣은 글자층(textlayer)의 글꼴. 이 글자는 자기 판독이므로 기존 OCR(증인)로 읽지 않는다
 OWN_LAYER_PREFIX = "YEOOCR+"
+Image.MAX_IMAGE_PIXELS = 400_000_000      # a map or a newspaper scanned at 1200 dpi; Pillow refuses twice this
 _LAYER_LOCK = RLock()
 
 
@@ -81,7 +82,10 @@ def parse_pages(spec: str | None, n: int) -> list[int]:
     if not spec:
         return list(range(1, n + 1))
     out: list[int] = []
-    for part in spec.split(","):
+    spec = re.sub(r"\s*[–—−~〜～－]\s*", "-", spec).translate(str.maketrans("，、；;·", ",,,,,"))
+    if not re.fullmatch(r"[\s,]*\d+(\s*-\s*\d*)?(\s*쪽)?([\s,]+\d+(\s*-\s*\d*)?(\s*쪽)?)*[\s,]*", spec):
+        raise UnreadablePDF(f"쪽 범위를 알 수 없습니다: {spec} — 「1-5, 8」처럼 적으세요.")
+    for part in re.sub(r"\s*-\s*", "-", spec.replace("쪽", "")).replace(",", " ").split():
         part = part.strip()
         if not part:
             continue
@@ -147,7 +151,16 @@ def insert_images(out, paths, default_dpi=300, progress=None):
         raise ValueError("이미지가 없습니다")
     for i, path in enumerate(paths):
         raw = Path(path).read_bytes()
-        with Image.open(io.BytesIO(raw)) as im:
+        try:
+            picture = Image.open(io.BytesIO(raw))
+            if picture.format not in ("JPEG", "MPO") or b"\xff\xd9" not in raw[-65536:]:
+                picture.load()                                           # a JPEG goes in as it is: one without its end is cut off
+        except (Image.DecompressionBombError, MemoryError) as exc:
+            raise UnreadablePDF(f"그림이 너무 큽니다: {Path(path).name} — 그림 프로그램에서 크기를 줄여 저장한 뒤 여세요.") from exc
+        except (OSError, SyntaxError, ValueError, EOFError) as exc:
+            raise UnreadablePDF(f"읽을 수 없는 그림입니다: {Path(path).name} — 파일이 깨졌거나 잘렸거나 그림이 아닙니다. "
+                                "다시 복사하거나 내려받으세요. 여러 장이면 이 파일을 빼고 여세요.") from exc
+        with picture as im:
             n = image_frame_count(im)
             for k in range(n):
                 im.seek(k)
@@ -227,13 +240,68 @@ def save_images_as_pdf(paths: list[str | os.PathLike], out_path: str | os.PathLi
     return str(out_path)
 
 
+class UnreadablePDF(ValueError):
+    """The file cannot be opened as a PDF; the message is for the user."""
+
+
+def rebuilt(doc: pymupdf.Document) -> tuple[pymupdf.Document, list[int]]:
+    """A PDF that had to be repaired on opening (cut short in a download, a broken table of objects) and cannot be saved as it is,
+    copied into a new one: (the copy, the pages that could not be copied and are empty in it)."""
+    clean, lost = pymupdf.open(), []
+    try:
+        clean.insert_pdf(doc)
+    except Exception:
+        pass
+    if len(clean) != len(doc):                                # one page at a time: only the broken ones are lost
+        clean.close()
+        clean = pymupdf.open()
+        for number in range(len(doc)):
+            try:
+                clean.insert_pdf(doc, from_page=number, to_page=number)
+            except Exception:
+                pass
+            if len(clean) == number:
+                try:
+                    box = doc[number].rect
+                except Exception:
+                    box = pymupdf.paper_rect("a4")
+                clean.new_page(width=max(1, box.width), height=max(1, box.height))
+                lost.append(number + 1)
+            elif len(clean) != number + 1:
+                raise ValueError("고친 PDF의 쪽 수가 맞지 않습니다.")
+    try:
+        clean.set_toc(doc.get_toc())
+    except Exception:
+        pass
+    return clean, lost
+
+
 def open_pdf(path: str) -> pymupdf.Document:
     """PDF 를 연다. 이미지 파일·이미지 폴더면 이미지로 만든 PDF 를 메모리에서 연다."""
     srcs = image_sources(path)
     if not srcs:
         if Path(path).is_dir():
-            raise ValueError(f"폴더에 이미지가 없습니다: {path} (읽는 형식: {', '.join(IMAGE_EXTS)})")
-        return pymupdf.open(path)
+            raise UnreadablePDF(f"폴더에 이미지가 없습니다: {path} (읽는 형식: {', '.join(IMAGE_EXTS)})")
+        try:
+            doc = pymupdf.open(path)
+            if doc.needs_pass:
+                doc.close()
+                raise UnreadablePDF(f"암호가 걸린 PDF입니다: {Path(path).name} — PDF 프로그램에서 암호를 푼 사본을 만들어 그 파일을 여세요.")
+            if not doc.is_pdf:                       # a photograph or a book of another kind under a PDF's name: MuPDF opens it, and
+                kind = (doc.metadata or {}).get("format") or "다른 형식"        # its PDF functions then end the whole program
+                doc.close()
+                raise UnreadablePDF(f"이름은 PDF이지만 내용이 PDF가 아닙니다({'그림' if kind == 'Image' else kind}): {Path(path).name} — "
+                                    "그림이면 파일 이름의 끝을 .jpg나 .png로 바꾸고, 다른 형식이면 PDF로 저장해서 여세요.")
+            if not len(doc):
+                raise UnreadablePDF(f"쪽이 없는 PDF입니다: {Path(path).name}")
+        except UnreadablePDF:
+            raise
+        except pymupdf.EmptyFileError as exc:
+            raise UnreadablePDF(f"내용이 없는(0바이트) 파일입니다: {Path(path).name} — 파일을 다시 내려받거나 복사하세요.") from exc
+        except pymupdf.FileDataError as exc:
+            raise UnreadablePDF(f"PDF로 읽을 수 없는 파일입니다: {Path(path).name} — 파일이 깨졌거나 PDF가 아닙니다. 다시 내려받거나 "
+                                "PDF 프로그램에서 「다른 이름으로 저장」한 파일을 여세요.") from exc
+        return doc
     key = tuple((str(p.resolve()), hashlib.sha256(p.read_bytes()).digest()) for p in srcs)
     data = _IMG_CACHE.get(key)
     if data is None:
@@ -259,7 +327,7 @@ def _embedded(page: pymupdf.Page, prefer_embedded: bool = True) -> tuple[int, py
     돌림 각도에는 쪽의 /Rotate 도 넣는다(Acrobat 의 '쪽 돌리기' 로 바로 세운 거꾸로 된 스캔도 화면에 보이는 대로). /Rotate 가 90·270 인 쪽은 렌더하고,
     놓인 사각형은 쪽에 보이는 좌표(렌더하는 쪽의 page.rect 와 같은 틀)로 준다. page_image·page_frame 이 같은 판단을 쓴다(쪽 이미지와 그 틀이 늘 짝이 맞게)."""
     imgs = page.get_images(full=True)
-    if not (prefer_embedded and len(imgs) == 1) or page.rotation % 180 or imgs[0][1]:
+    if not (prefer_embedded and len(imgs) == 1) or page.rotation % 180 or imgs[0][1] or imgs[0][2] * imgs[0][3] > MAX_RENDER_PIXELS:
         return None
     rects = page.get_image_rects(imgs[0][0], transform=True)               # 놓인 행렬은 /Rotate 를 빼고 본 것
     if len(rects) == 1:

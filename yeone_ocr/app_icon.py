@@ -7,8 +7,18 @@ ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 APP_ID = "YeonE.OCR.Desktop"  # 버전이 바뀌어도 작업 표시줄의 같은 앱으로 인식한다.
 
 
+def _portable():
+    """The single program file unpacks itself elsewhere; the installed program keeps its files beside it."""
+    return getattr(sys, "frozen", False) and Path(getattr(sys, "_MEIPASS", ".")).resolve().parent != Path(sys.executable).resolve().parent
+
+
 def set_windows_app_id():
-    if sys.platform == "win32":
+    """From source, where the taskbar would show Python's icon, and installed, where the shortcuts carry the same id.
+
+    The portable file has its own icon and no shortcuts of its own. With an explicit id Windows takes the button's icon from any shortcut of that id,
+    also one left by an earlier copy whose icon file is gone (a blank document), and sets the button apart from the
+    user's pin, which has no id. Without one the button belongs to the program's path, and so to its pin and shortcuts."""
+    if sys.platform == "win32" and not _portable():
         try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
@@ -27,12 +37,43 @@ def apply_window_icon(window):
                        for size in ICON_SIZES)
         window.iconphoto(True, *images)
         window._app_icon_images = images
+        if sys.platform == "win32":
+            def shown(event):                       # the window's frame exists only once it is shown
+                if event.widget is window and not hasattr(window, "_app_icon_handles"):
+                    _set_taskbar_icon(window)
+            window.bind("<Map>", shown, add="+")
     except (tk.TclError, OSError):
         if sys.platform == "win32":
             try:
                 window.iconbitmap(default=str(ASSETS / "YeonE_OCR.ico"))
             except (tk.TclError, OSError):
                 pass  # 아이콘이 누락된 배포에서도 본래 OCR 창은 열 수 있게 한다.
+
+
+def _set_taskbar_icon(window):
+    """Give the main window both of its icons from the ICO itself, as Windows reads them: the taskbar uses the large one."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
+        frame = int(window.wm_frame(), 16)
+        handles = []
+        for kind, metric in ((1, 11), (0, 49)):                    # ICON_BIG at SM_CXICON, ICON_SMALL at SM_CXSMICON
+            size = user32.GetSystemMetrics(metric)
+            handle = user32.LoadImageW(None, str(ASSETS / "YeonE_OCR.ico"), 1, size, size, 0x10)      # LR_LOADFROMFILE
+            if handle:
+                user32.SendMessageW(frame, 0x0080, kind, handle)   # WM_SETICON
+                handles.append(handle)
+        window._app_icon_handles = handles                          # they live as long as the program
+        return len(handles) == 2
+    except Exception:                                               # an icon never keeps the window from opening
+        return False
 
 
 def refresh_shortcut_icons(target=None, folders=None, store=None):
@@ -177,8 +218,12 @@ class _ShellLinks:
         import ntpath
         same = lambda a, b: ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(str(b)))
         found, current, _ = self.read(path)
-        if not found or not same(found, target) or (current and same(current, icon)) or not _own_icon(current, target):
+        if not found or (current and same(current, icon)) or not _own_icon(current, target):
             return False
+        if not same(found, target) and not (current and ntpath.basename(found).lower().startswith("yeone_ocr")
+                                            and "%" not in current and Path(Path(current).anchor).exists()
+                                            and not Path(current).exists()):
+            return False                             # another copy of this program is touched only where its icon file is gone
         link, file = self._open(path, writable=True)
         try:
             self._call(link, 17, str(icon), 0, types=(ctypes.c_wchar_p, ctypes.c_int))

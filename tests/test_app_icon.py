@@ -116,3 +116,79 @@ def test_a_pinned_shortcut_gets_the_current_icon_and_keeps_its_target(tmp_path):
     assert app_icon.Path(icon).read_bytes() == ICO.read_bytes() and app_icon.Path(icon).name != "YeonE_OCR.ico"
     assert theirs.read_bytes() == before
     assert run() == []                               # nothing left to change on the next start
+
+
+def test_only_the_portable_file_takes_no_explicit_id(monkeypatch, tmp_path):
+    import ctypes
+    shell = mock.Mock()
+    monkeypatch.setattr(ctypes, "windll", shell, raising=False)
+    monkeypatch.setattr(app_icon.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "apps" / "YeonE_OCR.exe"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "temp" / "_MEI1"), raising=False)
+    app_icon.set_windows_app_id()
+    shell.shell32.SetCurrentProcessExplicitAppUserModelID.assert_not_called()
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "apps" / "_internal"))      # installed
+    app_icon.set_windows_app_id()
+    shell.shell32.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(app_icon.APP_ID)
+    shell.reset_mock()
+    monkeypatch.delattr(sys, "frozen")
+    app_icon.set_windows_app_id()
+    shell.shell32.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(app_icon.APP_ID)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 창 아이콘")
+def test_the_taskbar_icon_is_the_artwork_and_not_blank():
+    import ctypes
+    import tkinter as tk
+    from ctypes import wintypes
+    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
+    user32.GetDC.restype = gdi32.CreateCompatibleDC.restype = gdi32.CreateCompatibleBitmap.restype = gdi32.SelectObject.restype = ctypes.c_void_p
+    user32.GetDC.argtypes = (ctypes.c_void_p,)
+    gdi32.CreateCompatibleDC.argtypes = (ctypes.c_void_p,)
+    gdi32.CreateCompatibleBitmap.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+    gdi32.SelectObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    gdi32.GetPixel.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+    user32.DrawIconEx.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint)
+    window = tk.Tk()
+    try:
+        app_icon.apply_window_icon(window)
+        window.update()
+        assert len(window._app_icon_handles) == 2
+        icon = user32.SendMessageW(int(window.wm_frame(), 16), 0x007F, 1, 0)       # WM_GETICON, ICON_BIG
+        assert icon
+        screen = user32.GetDC(None)
+        canvas = gdi32.CreateCompatibleDC(screen)
+        gdi32.SelectObject(canvas, gdi32.CreateCompatibleBitmap(screen, 48, 48))
+        assert user32.DrawIconEx(canvas, 0, 0, icon, 48, 48, 0, None, 3)
+        colors = {gdi32.GetPixel(canvas, x, y) for x in range(0, 48, 3) for y in range(0, 48, 3)}
+        green = [c for c in colors if (c >> 8 & 255) > 120 and (c & 255) < 110]
+        assert len(colors) > 5 and green                                          # the turquoise frame of the artwork
+    finally:
+        window.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 바로가기")
+def test_a_shortcut_to_another_copy_is_mended_only_when_its_icon_file_is_gone(tmp_path):
+    links, store = tmp_path / "links", tmp_path / "icons"
+    links.mkdir()
+    program, old = tmp_path / "YeonE_OCR-Windows-x64.exe", tmp_path / "old" / "YeonE_OCR.exe"
+    old.parent.mkdir()
+    for file in (program, old):
+        file.write_bytes(b"MZ")
+    icons = tmp_path / "old" / "YeonE_OCR.ico"
+    icons.write_bytes(ICO.read_bytes())
+    link = links / "연어OCR.lnk"
+    with app_icon._ShellLinks() as shell:
+        shell.create(link, old)
+        assert shell.set_icon(link, old, icons)
+    run = lambda: app_icon.refresh_shortcut_icons(program, [(links, "*.lnk")], store)
+    assert run() == []
+    icons.unlink()
+    assert run() == [link]
+    with app_icon._ShellLinks() as shell:
+        target, icon, _ = shell.read(link)
+    assert target.lower().endswith("yeone_ocr.exe") and app_icon.Path(icon).is_file()

@@ -22,7 +22,7 @@ BODY_POINTS = tuple(n / 2 for n in range(18, 31))
 LINE_PERCENT = tuple(range(140, 201))
 BOOK_OCR = ("local_profile", "local_columns", "local_line_verification")
 BOOK_DOCUMENT = ("join_pages", "page_breaks", "docx")
-BOOK_KEYS.update(hwpx_document_format=dict, hwpx_auto_layout=bool, hwpx_body_pt=BODY_POINTS, hwpx_line_percent=LINE_PERCENT,
+BOOK_KEYS.update(hwpx_document_format=dict, hwpx_auto_layout=bool, hwpx_editor_ai=bool, hwpx_body_pt=BODY_POINTS, hwpx_line_percent=LINE_PERCENT,
                  hwpx_publication_review_colors=bool,
                  local_profile=("default", "traditional", "simplified", "mixed"))
 BOOK_KEYS.update(dict.fromkeys((*BOOK_OCR[1:], *BOOK_DOCUMENT), ("default", "on", "off")))
@@ -369,10 +369,16 @@ def default_work_dir(pdf_path: str) -> Path:
     이미지 폴더는 work/<폴더>_이미지(같은 이름끼리 판독 기록이 섞이지 않게)."""
     p = Path(pdf_path)
     name = p.absolute().name + "_이미지" if p.is_dir() else (f"{p.stem}_{p.suffix.lower().lstrip('.')}" if p.suffix.lower() not in ("", ".pdf") else p.stem)
+    from .output_names import short_name
     from .runtime import is_frozen, user_work_path
     if is_frozen():
-        return user_work_path(name, p)
-    return Path("work") / name
+        whole, short = user_work_path(name, p), user_work_path(short_name(name, 60), p)
+    else:
+        whole, short = Path("work") / name, Path("work") / short_name(name, 120)
+    try:
+        return whole if whole.is_dir() else short             # records made under the whole name stay in use
+    except OSError:
+        return short
 
 
 def legacy_work_dir(pdf_path: str) -> Path | None:

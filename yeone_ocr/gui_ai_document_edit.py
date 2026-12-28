@@ -17,7 +17,7 @@ from .ai_document_edit import QUICK_ALIGN, prepare_preview
 from .reflow_range import numbers_for
 from .ai_document_pages import read_hwpx_pages
 from .gui_preview import preview_image, preview_page_count
-from .output_names import next_document_path
+from .output_names import result_folder, next_document_path
 
 
 PROVIDERS = {"ChatGPT (Codex CLI)": "chatgpt", "Claude (Claude Code)": "claude"}
@@ -34,7 +34,7 @@ def _layout_options(app, pdf):
         settings = {**vars(app).get("_hwpx_output_rules", {}),
                     **vars(app).get("_book_conversion_rules", {})}
     else:
-        settings = load_book_settings(work_dir_in(path.with_name(path.stem + "_YeonE_OCR")))
+        settings = load_book_settings(work_dir_in(result_folder(path)))
     original = settings.get("hwpx_original_text", False)
     enabled = not original and conversion_enabled(app, "v_punctuation", settings)
     variable = vars(app).get("v_punctuation_rules")

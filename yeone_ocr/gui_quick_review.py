@@ -34,6 +34,12 @@ def open_glyph_forms(app):
     return _open(app, GlyphFormsWindow)
 
 
+def _make_document(app, folder):
+    """From the saved readings, as a local-first run makes its document: no model is called, no API key is asked for."""
+    from .gui_document_actions import export_records
+    export_records(app, folder=Path(folder), with_pdf=True)
+
+
 class _BookWindow(tk.Toplevel):
     """Work on one background thread; answers come back on the window's own thread."""
 
@@ -303,9 +309,9 @@ class QuickReviewWindow(_BookWindow):
         return None
 
     def build(self):
-        app = self.app
+        app, folder = self.app, self.work_dir
         self.close()
-        app.do_build()
+        _make_document(app, folder)
 
 
 class GlyphFormsWindow(_BookWindow):
@@ -449,7 +455,7 @@ class GlyphFormsWindow(_BookWindow):
         except (OSError, ValueError) as exc:
             self.fail(exc)
             return
-        app = self.app
+        app, folder = self.app, self.work_dir
         self.close()
         if messagebox.askyesno("이 책의 자형", "저장했습니다. 지금 문서를 다시 만들까요?", parent=app):
-            app.do_build()
+            _make_document(app, folder)

@@ -7,16 +7,21 @@ changes. No legacy third-pass reader or document context model is invoked.
 """
 from __future__ import annotations
 
+from .garbled import read_by_ai
 from .local_options import FAST_STRATEGIES
 
 from contextlib import ExitStack
+import contextlib
 import copy
 import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
+import shutil
 import time
+import uuid
 
 from . import __version__
 from .state import Work, write_atomic
@@ -42,12 +47,77 @@ def _source(work, doc):
     return snapshot.resolve()
 
 
+def _broken_project(path):
+    """Whether the file itself is damaged (a power cut, a full disk): not one of another book, and not one in use."""
+    import sqlite3
+    from contextlib import closing
+    from . import comparison_storage
+    from .comparison import _unpack
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(16)
+        if head != comparison_storage.MAGIC:
+            try:
+                return not isinstance(json.loads(_unpack(path.read_bytes()).decode("utf-8-sig")), dict)
+            except ValueError:
+                return True
+    except OSError:
+        return False
+    try:
+        with closing(sqlite3.connect(comparison_storage.file_uri(path) + "?mode=ro", uri=True)) as database:
+            if database.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                return True
+            for row in database.execute("SELECT payload, raw_size, digest FROM pages"):
+                try:
+                    comparison_storage._decode_page(*row)
+                except ValueError:                          # sound as a database, but a page in it is not what was written
+                    return True
+            return False
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+
+
+def _set_aside(path, work):
+    """Nothing is thrown away: the damaged file and the records of the pages, a person's corrections in them, are kept beside."""
+    from . import cli
+    kept = path.with_name("손상-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4])
+    kept.mkdir()
+    for part in (path, *(path.with_name(path.name + end) for end in ("-wal", "-shm", "-journal"))):
+        if part.exists():
+            os.replace(part, kept / part.name)
+    pages = 0
+    if (work.dir / "readings").is_dir():
+        shutil.copytree(work.dir / "readings", kept / "readings")
+        # The record of a page has its text, a person's corrections in it. The new file knows of none of
+        # them: reading the page again would put the engines' text in their place.
+        for file in sorted((work.dir / "readings").glob("p*.json")):
+            number = re.fullmatch(r"p(\d+)", file.stem)
+            record = work.load_record(int(number[1])) if number else None
+            first = (record or {}).get("local_first") or {}
+            # An unfinished page is read on, unless it has a person's text (or was written before that was noted).
+            if (record or {}).get("merged") and ((first.get("review") or {}).get("status") in RESUME_DONE
+                                                  or first.get("edited", True)):
+                first["kept_as_read"] = True
+                work.save_record(int(number[1]), record)
+                pages += 1
+    cli.log("주의: 엔진 판독을 모아 둔 파일이 손상되어 새로 만듭니다. " + (f"이미 읽은 {pages}쪽은 저장된 글을 그대로 씁니다. " if pages else "") +
+            "비교·교정에서 고친 뒤 다시 읽거나 이어 읽지 않은 글은 빠졌을 수 있으니 확인하세요. "
+            f"손상된 파일과 그때까지의 쪽 기록은 보관했습니다: {kept}")
+
+
 def _project(source, work, *, lazy_pages=False):
     from ab_ocr.ocr import stable_file_sha256
     from .comparison import ComparisonProject
     path = work.dir / "comparison" / ("local-first-" + stable_file_sha256(source)[:24] + ".yeone-compare.json")
     if path.exists():
-        return ComparisonProject.load(path, source_path=source, paged=True, lazy_pages=lazy_pages)
+        try:
+            return ComparisonProject.load(path, source_path=source, paged=True, lazy_pages=lazy_pages)
+        except ValueError:
+            if not _broken_project(path):
+                raise
+            _set_aside(path, work)
     project = ComparisonProject.open(source)
     project._paged_checkpoints = True
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +200,7 @@ def _protected_record(work, number, old):
         return False
     if old.get("pipeline") != POLICY:
         return True
-    if "원본 대조 완료(사람)" in work.statuses(number):
+    if "원본 대조 완료(사람)" in work.statuses(number) or (old.get("local_first") or {}).get("kept_as_read"):
         return True
     return old.get("derived_reading_sha256") != _digest(old.get("merged"))
 
@@ -520,7 +590,7 @@ def _record(project, number, args, work, started, review, extras=None):
         from .ai_check import compose
         current, red, ai_page_summary = compose(raw["text"], page_ai)
         ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached", "checks", "check_failure",
-                                                        "economy", "quality", "provisional")
+                                                        "economy", "quality", "provisional", "textless")
                                 if k in page_ai})
     elif page_ai and page_ai.get("text"):
         from .ai_page import merge
@@ -554,6 +624,10 @@ def _record(project, number, args, work, started, review, extras=None):
     if offset is not None:
         merged.print_page = first.print_page = str(number + offset)
     proposals, reviews = _review_summary(project, number)
+    if checked and page_ai.get("textless") and raw["text"].strip():
+        from .schema import Uncertain
+        merged.uncertain.append(Uncertain(context="AI가 글자가 없는 쪽으로 읽어 로컬 엔진의 글을 넣지 않았습니다. 글자가 있는 쪽이면 쪽 보기의 "
+                                          "「다시 읽기…」로 다시 읽으세요: " + raw["text"].strip()[:60]))
     if checked and ai_page_summary["engine_only"]:
         from .schema import Uncertain
         merged.uncertain.append(Uncertain(context="로컬 엔진에만 있는 글이 있습니다. 빠진 글인지 원본과 대조하세요: "
@@ -627,6 +701,7 @@ def _record(project, number, args, work, started, review, extras=None):
             "textlayer_diff": {}, "merge_stats": {}, "timings": {}, "crops": {}, "local_grades": local_grades,
             "local_first": {"project_path": str(project.project_path), "source_sha256": project.source_sha256,
                             "baseline_run_id": run["id"], "profile": args.local_profile,
+                            "edited": _human_edited(project.page(number)),
                             "review": copy.deepcopy(review), "ai_proposals": proposals,
                             **({"ai_page": ai_page_summary} if ai_page_summary else {}),
                             **({"options": copy.deepcopy(extras["options"])} if extras.get("options") else {}),
@@ -910,6 +985,8 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
                 + (f" · {result['cache_warning']}" if result.get("cache_warning") else ""))
         if result.get("provisional"):
             cli.log(f"  {number}쪽: 임시 판독({' · '.join(result['provisional'])}) · 확인 필요 {len(result['open'])}곳 — Claude 구독이 다시 열리면 새로 읽습니다")
+        elif result.get("textless"):
+            cli.log(f"  {number}쪽: 글자가 없는 쪽(그림·빈 쪽)으로 읽었습니다")
         elif result.get("economy"):
             cli.log(f"  {number}쪽: 절약 읽기 · " + ("흐린 쪽 — 표시를 꼼꼼히 확인하세요" if result["quality"]["hard"] else "깨끗한 쪽")
                     + f" · 모델 {result['model']} · 요청 {result['calls']}회 · 확인 필요 {len(result['open'])}곳")
@@ -1230,6 +1307,7 @@ def _witness_engine(project, number, args, old, reader):
 def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vote, witness=None):
     from . import cli
     from .automatic_ocr import run_automatic_page
+    from .comparison import NoEngineLeft
     from .local_options import FastPlan, apply_votes
 
     def read(only=None, skip=()):
@@ -1258,7 +1336,10 @@ def _recognize_page(project, number, args, pool, saver, *, old, quick, fast, vot
         tried.discard('automatic')
         if tried:
             cli.log(f"  {number}쪽: {', '.join(sorted(tried))} 판독이 비어 다른 로컬 엔진으로 다시 읽습니다.")
-            outcome = read(skip=tried)
+            try:
+                outcome = read(skip=tried)
+            except NoEngineLeft:                       # a picture or a page nearly empty, on a PC with one engine: it stays as read
+                pass
     if getattr(pool, 'ahead', None) is not None and not outcome.get('cancelled'):
         pool.ahead.page_read()
     if only and not outcome.get('cancelled') and FastPlan.needs_fallback(outcome.get('selection')):
@@ -1327,6 +1408,12 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
     if getattr(args, 'local_review_only', False):
         cli.log(f'미완료 검증 끝: 구간 검증 {calls}회 · 상한 {cap or "없음"} · 기존 OCR·교정문·출력 문서 보존')
         return review_rc
+    if getattr(args, "_repair", None) is not None:
+        args._repair.update(work=work, failed=set(failed))
+        found = _pages_to_repair(work, project, completed, len(doc), cli)
+        if found:
+            args._repair["pages"] = found       # read again by the AI first; that round makes the documents
+            return review_rc
     # Local review owns the model budget, so document assembly stays offline.
     build_args = copy.copy(args)
     build_args.no_context_model = True
@@ -1345,7 +1432,99 @@ def _finish_local_run(args, work, doc, project, pool, pages, layout_lines, summa
     return rc or review_rc
 
 
+def _book_records(work, count):
+    return [r for n in range(1, count + 1) if work.record_path(n).is_file() and (r := work.load_record(n))]
+
+
+WHOLE_PAGE_CALLS = 12          # a page asked about in more requests than this is read whole instead: one to three requests
+
+
+def _untouched(project, work, number, record=None):
+    """Nobody has corrected the page: another reading may take the place of its text."""
+    if record is None and work.record_path(number).is_file():
+        record = work.load_record(number)
+    with project.peek(number) as page:
+        return not _human_edited(page) and not (record and _protected_record(work, number, record))
+
+
+def _pages_to_repair(work, project, completed, count, cli):
+    """Pages of a fast run that came out as noise, or that wait for the measured plan, and nobody has corrected."""
+    from .garbled import MOST, garbled_pages, spans, unsettled
+    records = _book_records(work, count)
+    by_page = {r["pdf_page"]: r for r in records}
+
+    def untouched(number):
+        return _untouched(project, work, number, by_page[number])
+    waiting = [n for n in completed if n in by_page and unsettled(by_page[n]) and untouched(n)]
+    many = [n for n in completed if n in by_page and not read_by_ai(by_page[n]) and untouched(n)
+            and ((by_page[n].get("local_first") or {}).get("review") or {}).get("whole_page")]
+    found = [n for n in garbled_pages(records, set(completed)) if n not in many and untouched(n)]
+    if many:
+        cli.log(f"▶ 의심 구간이 많은 {len(many)}쪽({spans(many)}쪽)은 AI가 쪽 전체를 원본 그림에서 읽습니다(구간마다 묻는 것보다 요청이 적습니다). "
+                "문서는 그다음에 만듭니다.")
+    if found and len(records) > 9 and len(found) > MOST * len(records):
+        cli.log(f"주의: 판독이 깨진 쪽이 {len(found)}쪽으로 너무 많아 AI가 다시 읽지 않습니다. "
+                "인식 방식을 「로컬 먼저」로 바꾸고 이어서 할 때를 「남은 쪽 OCR + 보류 검증」으로 두어 책 전체를 다시 읽으세요.")
+        return sorted({*waiting, *many})
+    if found:
+        cli.log(f"▶ 판독이 깨진 {len(found)}쪽({spans(found)}쪽)은 AI가 원본 그림에서 다시 읽습니다(구독 사용량에서 쪽마다 요청 한 번쯤). "
+                "문서는 그다음에 만듭니다.")
+    if waiting:
+        cli.log(f"▶ 임시로 읽었거나 확인을 마치지 못한 {len(waiting)}쪽({spans(waiting)}쪽)도 이어서 읽습니다.")
+    return sorted({*found, *waiting, *many})
+
+
+def _still_garbled(work, count, pages, cli):
+    """After the second round: pages the AI could not read either are left for a person, and said to be."""
+    from .garbled import garbled_pages, spans
+    left = garbled_pages(_book_records(work, count), set(pages))
+    for number in left:
+        record = work.load_record(number)
+        review = record["local_first"].setdefault("review", {})
+        review.update(status="pending", reason="판독이 깨진 쪽을 AI도 읽지 못함 — 원본과 대조해 직접 고치세요")
+        work.save_record(number, record)
+    if left:
+        cli.log(f"주의: {spans(left)}쪽은 AI도 읽지 못해 깨진 글이 그대로 있습니다. 원본과 대조해 비교·교정에서 고치세요. "
+                "AI가 잠시 답하지 못한 것이면 다시 실행할 때 이 쪽만 다시 읽습니다.")
+    return left
+
+
+def _plan_ready(args):
+    """Is a signed-in plan there to read whole pages with?"""
+    from . import subscriptions
+    from .claude_subscription import auth_mode
+    return auth_mode(getattr(args, "local_ai_auth", None)) != "api" and subscriptions.pick(getattr(args, "local_ai_plan", None))[0] is not None
+
+
 def command(args, *, work=None, doc=None):
+    """Run. In the fast way with the AI's help, pages that came out as noise are then read whole by the AI."""
+    from . import cli
+    if (getattr(args, "ocr_strategy", None) != "local-fast-review" or getattr(args, "local_review_only", False)
+            or not getattr(args, "local_ai_review", True) or not _plan_ready(args)):
+        return _command_with_engines(args, work=work, doc=doc)
+    again = copy.copy(args)
+    repair = args._repair = {"pages": [], "failed": set(), "work": None}         # shared by every round
+    rc = _command_with_engines(args, work=work, doc=doc)
+    if not repair["pages"] or rc not in (0, 3, 4):
+        return rc
+    if cli.CANCEL.is_set():
+        return 130                              # stopped between the two: no document was made yet
+    cli.progress("again", 0, 0)
+    again.ocr_strategy, again.local_ai_page, again.local_ai_accept, again.local_skip_blank = "local-first", "auto", None, False
+    again.force, again.local_resume, again._only_pages = False, "unfinished", set(repair["pages"])
+    second = _command_with_engines(again, work=work, doc=doc)
+    if second not in (0, 3, 4) or cli.CANCEL.is_set():
+        return second
+    from .pdfio import open_pdf
+    done = repair["work"]
+    with (contextlib.nullcontext(doc) if doc is not None else open_pdf(args.pdf)) as book:
+        left = _still_garbled(done, len(book), repair["pages"], cli)
+    if any(not done.record_path(n).is_file() for n in repair["failed"]):
+        return 3                                # a page that failed in the first round and was not read in the second
+    return second or (4 if left else 0)
+
+
+def _command_with_engines(args, *, work=None, doc=None):
     """Run; then, for pages one engine read for an AI reading that never came, run the other engines too: without
     the AI their text is the document's."""
     from . import cli
@@ -1440,6 +1619,9 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
         work = work or Work(args.pdf, getattr(args, "work", None))
         work.ensure_source(args.dpi)
         pages = parse_pages(getattr(args, "pages", None), len(doc))
+        if not pages:
+            cli.log(f"오류: 고른 쪽({args.pages})이 이 책에 없습니다. 이 책은 {len(doc)}쪽까지 있습니다.")
+            return 2
         work.ensure_pages(pages, len(doc))
         cli.resolve_mode(args, doc, work)
         source = _source(work, doc)
@@ -1587,6 +1769,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                             cli.log(f"  {number}쪽: 글자 재확인 보류 — 다시 실행하면 저장된 두 판독으로 재확인만 이어 합니다")
                         else:
                             review.update(status="reviewed", reason=(
+                                "AI가 두 번 모두 글자가 없는 쪽(그림·빈 쪽)으로 읽음" if extras["ai_page"].get("textless") else
                                 "절약 읽기: AI가 한 번 읽음. 확신하지 못한 글자와 로컬 엔진이 비슷한 글자·용량·부정사를 다르게 읽은 곳을 표시함"
                                 if extras["ai_page"].get("economy") else
                                 "AI가 따로 두 번 읽은 판독이 일치하고 다른 글자를 확대해 재확인함"))
@@ -1671,6 +1854,12 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                         review["reason"] = "엔진 실패로 남은 판독이 하나뿐이고 의심 구간도 찾지 못함"
                     if (unresolved or weakened) and review_enabled:
                         incomplete.append(number)
+                elif (getattr(args, "_repair", None) is not None and review_enabled and stage_session is not None
+                        and stage_session.available and plan.summary["calls"] > WHOLE_PAGE_CALLS and _untouched(project, work, number)):
+                    review.update(status="pending", whole_page=True, reason="의심 구간이 많아 쪽 전체를 AI가 다시 읽음")
+                    cli.log(f"  {number}쪽: 의심 구간 {plan.summary['targets']}개(요청 {plan.summary['calls']}회)는 하나씩 묻지 않고, "
+                            "뒤에 쪽 전체를 AI가 한 번 읽습니다.")
+                    incomplete.append(number)
                 elif not review_enabled or not key or (
                         stage_session is not None and not stage_session.available):
                     review["status"] = "pending"
@@ -1762,7 +1951,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 cause=cause.__cause__ or cause.__context__
             failed.append(number)
             cli.page_event(number, "fail")
-            cli.log(f"  {number}쪽 오류: {exc}")
+            told = cli.disk_trouble(exc) if isinstance(exc, OSError) else None
+            cli.log(f"  {number}쪽 오류: {told or exc}")
             page_finished()
 
         split = _AiWorkers.start(args, session, api, project, work, cli, ai_stage, page_failed, review_enabled,
@@ -1804,6 +1994,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             extras = {"columns": bool(getattr(args, "local_columns", True)), "options": options or None,
                       "witness": witness_text(number) if options.get("textlayer_witness") else None}
             old = work.load_record(number)
+            if fast_mode and old and read_by_ai(old):
+                page_resume = "continue"        # the fast way has nothing better than the AI's reading of the whole page
             if resume != 'continue' and ((old or {}).get('local_first', {}).get('review') or {}).get('status') == 'completed':
                 cli.log(f'  {number}쪽: 이전 버전의 검증 상태 재확인 — 저장된 응답 재사용 · 교정 이력 보존')
             if getattr(args, 'local_review_only', False):

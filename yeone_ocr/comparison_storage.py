@@ -37,7 +37,13 @@ def storage_failure(path, exc):
     except OSError:pass
     code=detail['sqlite_errorname'] or type(exc).__name__
     suffix=f" · 파일 끝 {detail['missing_bytes']:,}바이트 부족" if detail.get('missing_bytes') else ''
-    error=ProjectStorageError(f'프로젝트 저장소 오류({code}{suffix}). 추가 판독·AI 호출을 중지합니다. 복구본을 확인하세요.')
+    if code=='SQLITE_FULL':
+        text='저장 공간이 모자라 멈췄습니다. 공간을 비운 뒤 다시 실행하면 끝난 쪽부터 이어서 합니다.'
+    elif code in ('SQLITE_BUSY','SQLITE_LOCKED'):
+        text='판독 기록을 다른 창이나 프로그램이 쓰고 있어 멈췄습니다. 그쪽을 닫은 뒤 다시 실행하면 이어서 합니다.'
+    else:
+        text=f'프로젝트 저장소 오류({code}{suffix}). 추가 판독·AI 호출을 중지합니다. 복구본을 확인하세요.'
+    error=ProjectStorageError(text)
     error.storage_detail=detail
     return error
 
@@ -73,6 +79,13 @@ def _commit(connection, timeout=60.0):
             time.sleep(.05)
 
 
+def file_uri(path):
+    """The file for SQLite. On a network drive (\\\\server\\share) the server must not stand where a URI has its authority:
+    SQLite takes none there."""
+    uri = Path(path).as_uri()
+    return uri if uri.startswith("file:///") else "file:////" + uri[len("file://"):]
+
+
 def is_database(path):
     try:
         with Path(path).open("rb") as stream:
@@ -102,7 +115,7 @@ def _connection(path, *, create=False):
     try:
         # rw also permits SQLite to roll back a hot journal left by a killed
         # process. Fall back to ro for genuinely read-only, clean backups.
-        uri = Path(path).as_uri()
+        uri = file_uri(path)
         try:
             connection = sqlite3.connect(uri + ("?mode=rwc" if create else "?mode=rw"), uri=True, timeout=5)
         except sqlite3.OperationalError:

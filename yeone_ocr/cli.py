@@ -65,6 +65,35 @@ DOC_LOCK = threading.Lock()  # PyMuPDF 문서 객체는 스레드 안전하지 �
 LOG_LOCK = threading.Lock()
 
 
+def _from_folder(fn):
+    """While the document is made, a folder of pictures stands as the PDF made of them, under the folder's name:
+    what looks at the original again (headings, sheets, figures) opens a file."""
+    @functools.wraps(fn)
+    def wrapped(args, work=None, doc=None, **kwargs):
+        folder = Path(args.pdf)
+        from .output_names import short_name
+        if not folder.is_dir():
+            return fn(args, work, doc, **kwargs)
+        work = work or Work(args.pdf, args.work)
+        doc = doc or open_pdf(args.pdf)
+        copy = work.dir / "local-input" / f"{short_name(folder.absolute().stem, 40)}.pdf"
+        given = args.pdf
+        try:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            from .local_first import _source
+            try:
+                data = _source(work, doc).read_bytes()        # the very file the readings and corrections belong to
+            except (OSError, ValueError, KeyError):
+                data = doc.tobytes()
+            if not copy.is_file() or copy.read_bytes() != data:
+                write_atomic(copy, data)
+            args.pdf = str(copy)
+            return fn(args, work, doc, **kwargs)
+        finally:
+            args.pdf = given
+    return wrapped
+
+
 def _document_command(fn):
     """명령이 연 PDF만 명령 끝에 닫는다. 호출자가 전달한 문서는 빌려 쓴다."""
     signature = inspect.signature(fn)
@@ -1873,17 +1902,65 @@ def _chem_output_records(doc, records, args):
         return structure_output_records(records, doc, log=log)
 
 
-def _structured_records(work, doc, records, args):
+def _ai_editor(work, args):
+    """The AI that divides the book into paragraphs, headings, originals and translations, or None (ai_editor)."""
+    choice = getattr(args, "hwpx_editor_ai", None) or "off"
+    if choice == "off":
+        return None
+    from . import subscriptions
+    plan, reason = subscriptions.pick(choice, prefer="claude")
+    if not plan:
+        log(f"AI 편집 · 쓸 수 있는 구독 계정이 없어 PC에서만 편집합니다. {reason}")
+        return None
+    client = subscriptions.Session(plan, requested=choice, api=None, should_stop=CANCEL.is_set, log=log)
+    model = "sonnet" if plan == "claude" else subscriptions.model(plan)
+
+    def run(pages, words):
+        from .ai_editor import batches, edit
+        parts = len(batches(pages))
+        if not parts:
+            return {}
+        log(f"AI 편집 · {len(pages)}쪽의 글을 {parts}묶음으로 나눠 {subscriptions.NAMES[plan]} 구독에 보냅니다. "
+            "그림은 보내지 않으며, AI는 문단과 제목만 정하고 글자는 바꾸지 않습니다.")
+        edited, aside, failed, asked = edit(pages, client, model, cache=work.dir / "ai-editor", stop=CANCEL.is_set,
+                                            log=lambda k, n: log(f"AI 편집 · {k}/{n}묶음"), words=words)
+        for first, last, why in failed:
+            log(f"주의: AI 편집 · {first}–{last}쪽은 답을 받지 못해 PC에서 편집합니다. {why}")
+        log(f"AI 편집 · {len(edited)}쪽 적용 · 새로 보낸 요청 {asked}회" + (f" · 저장된 답 {parts - asked - len(failed)}묶음 재사용" if parts - asked - len(failed) else ""))
+        path = work.dir / "AI편집_뺀_글.txt"
+        try:
+            if aside:
+                noise, folios = ([f"[{n}쪽] {t}" for n, t, code in aside if code == kind] for kind in "ZX")
+                path.write_text("HWPX 본문에서 뺀 글입니다. 원본과 대조해 필요한 글이면 비교·교정에서 고치세요.\n\n"
+                                "■ 뜻이 없는 판독으로 본 글\n" + "\n".join(noise or ["없음"])
+                                + "\n\n■ 쪽 번호·머리말로 본 글\n" + "\n".join(folios or ["없음"]) + "\n", encoding="utf-8")
+                where = ", ".join(map(str, sorted({n for n, _t, code in aside if code == "Z"})[:20]))
+                log(f"주의: 본문에서 뜻이 없는 판독 {len(noise)}곳{f'({where}쪽)' if where else ''}과 쪽 번호·머리말 {len(folios)}곳을 뺐습니다. 뺀 글: {path}")
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log(f"주의: 본문에서 뺀 글의 목록을 저장하지 못했습니다({type(exc).__name__}).")
+        return edited
+    return run
+
+
+def _structured_records(work, doc, records, args, *, ask=True):
     """Paragraphs, headings, contents and index entries of the AI-read pages and the vertical ones, from the printed lines' places."""
     from .page_structure import eligible, structure_records
     chosen = sum(map(eligible, records))
     if not chosen:
         return True
+    args._aside_dir = work.dir
+    from .garbled import garbled_pages, spans
+    from .local_first import _book_records
+    if broken := garbled_pages(_book_records(work, len(doc)), {r["pdf_page"] for r in records}):
+        log(f"주의: {spans(broken)}쪽은 판독이 깨진 것으로 보입니다. 편집으로는 고칠 수 없습니다. "
+            "쪽 보기의 「다시 읽기…」를 누르면 이 쪽만 구독 AI가 원본 그림에서 다시 읽습니다.")
     log("쪽 짜임 분석 · 인쇄된 줄의 위치로 목차·색인·제목·문단을 구분합니다.")
     kept = {}
     try:
         kinds = structure_records(records, lambda n: _load_page_image(work, doc, n, args.dpi)[0],
-                                  cache=work.dir / "page-structure", title=Path(args.pdf).stem, stop=CANCEL.is_set, keep=kept)
+                                  cache=work.dir / "page-structure", title=Path(args.pdf).stem, stop=CANCEL.is_set, keep=kept, editor=_ai_editor(work, args) if ask else None)
         args._book_words = kept.get("words")
     except InterruptedError:
         return False
@@ -2146,8 +2223,12 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
             and getattr(args, 'hwpx_auto_layout', False)):
         from .automatic_output import applicable
-        if applicable(args) and not _structured_records(work, doc, records, args):
+        if applicable(args) and not _structured_records(work, doc, records, args, ask=not interim):
             return False
+    if not interim and edit_document and getattr(args, "hwpx_publication", False):
+        from . import book_font, document_format
+        if book_font.FACE in {**document_format.DEFAULTS, **(getattr(args, "hwpx_document_format", None) or {})}.values():
+            book_font.ensure(log)
     if edit_document and output_rules.source_typography:
         for record in records:
             if record.get('_output_repairs') or record.get('source_row_layout') == 'measured':
@@ -2322,7 +2403,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         if not interim and args.append_report and ci == len(chunks) - 1 and not simple_display:
             blocks.append(Block(type="report", text=make_report(work, len(doc))))
         if interim:
-            stem = f"{Path(args.pdf).stem}_진행중"
+            from .output_names import book_stem
+            stem = f"{book_stem(work.out_dir, args.pdf)}_진행중"
         else:
             stem = document_stem + (f"_{ci + 1:02d}" if len(chunks) > 1 else "")
         out_h = work.out_dir / f"{stem}.hwpx"
@@ -2595,6 +2677,7 @@ def _check_document(args) -> str | None:
 
 
 @_document_command
+@_from_folder
 def cmd_build(args, work: Work | None = None, doc=None):
     reuse = getattr(args, "reuse_records", False)
     if reuse:
@@ -2603,6 +2686,13 @@ def cmd_build(args, work: Work | None = None, doc=None):
             log("기존 OCR 재사용 중단: 선택한 PDF가 판독 당시 원본과 일치하지 않습니다. 원본 PDF와 작업자료 폴더를 확인하십시오. 기존 기록은 이동하지 않았습니다.")
             return 2
         args.no_context_model = True
+    if (getattr(args, "layout", None) == "source" and getattr(args, "mode", None) == "vertical"
+            and not getattr(args, "mixed_line_recheck", False)):
+        # The run found out itself that the book is vertical, and has read it: a document it can have, not a refusal.
+        from copy import copy
+        args = copy(args)
+        args.layout = "page"
+        log("세로쓰기 책이라 원본 배치 대신 검수용 쪽 배치로 HWPX를 만듭니다.")
     bad = _check_document(args)
     if bad:
         log(bad); return 2
@@ -2655,7 +2745,8 @@ def cmd_build(args, work: Work | None = None, doc=None):
     source_layout = getattr(args, "layout", None) == "source"
     opts = {"source_pdf_out": work.out_dir / f"{document_stem}.pdf"} if with_pdf and source_layout else {}
     ok = build_outputs(work, doc, records, args, document_stem=document_stem, note_evidence=note_evidence, **opts)
-    interim = work.out_dir / f"{Path(args.pdf).stem}_진행중.hwpx"
+    from .output_names import book_stem
+    interim = work.out_dir / f"{book_stem(work.out_dir, args.pdf)}_진행중.hwpx"
     if not reuse and ok and interim.exists():
         try: interim.unlink(); log("  진행중 파일을 지움(최종 문서가 만들어짐)")
         except OSError: pass
@@ -2729,6 +2820,26 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
     state_mode = work.load_state().get("mode")
     dpi = getattr(args, "dpi", 300)
     doc = open_pdf(args.pdf)                                  # 글자층을 넣을 새 사본: 다른 단계가 쓰는 문서 객체는 건드리지 않는다
+    copied = False
+
+    def original():
+        """An untouched copy of the original; of a damaged one that could not be saved, its pages in a new PDF."""
+        opened = open_pdf(args.pdf)
+        if not copied:
+            return opened
+        from .pdfio import rebuilt
+        try:
+            clean, lost = rebuilt(opened)
+        finally:
+            opened.close()
+        if lost:
+            log(f"  주의: 원본 PDF가 깨져 {', '.join(map(str, lost))}쪽은 문자 PDF에 그림 없이 빈 쪽으로 들어갑니다.")
+        return clean
+
+    def write():
+        return searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
+                              step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set, save_already_searchable=True)
+
     try:
         if precise or output_records is None:
             try:
@@ -2753,9 +2864,19 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         most = max(20, len(todo) // 2)
         while True:
             try:
-                st = searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
-                                    step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set,
-                                    save_already_searchable=not report and getattr(args, 'textlayer_pdf', False))
+                damaged = doc.is_repaired
+                try:
+                    st = write()
+                except (TextlayerCancelled, PermissionError):
+                    raise
+                except Exception as exc:
+                    if not damaged or copied or getattr(exc, "pages", None):
+                        raise
+                    log("  원본 PDF의 구조가 깨져 있어 쪽을 새 PDF로 옮겨 담아 다시 만듭니다.")
+                    copied = True
+                    doc.close()
+                    doc = original()
+                    st = write()
                 break
             except TextlayerCancelled:
                 log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다."); return 130
@@ -2776,7 +2897,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 log(f"  주의: {', '.join(map(str, failed))}쪽은 글자 위치 또는 재추출 검증에 실패해 해당 쪽의 기존 배치를 유지합니다"
                     f"(그 쪽은 원본 그대로 · 쪽별 원인: {report_path}).")
                 doc.close()
-                doc = open_pdf(args.pdf)                      # an untouched copy: page_data reads this one too
+                doc = original()                              # an untouched copy: page_data reads this one too
             except PermissionError:
                 log(f"오류: {out.name} 을(를) 저장하지 못했습니다 — PDF 뷰어에서 열려 있으면 닫고 다시 실행하십시오."); return 1
             except (OSError, RuntimeError) as exc:
@@ -3159,6 +3280,16 @@ def cmd_run(args, work: Work | None = None, doc=None):
         from .recheck import command
         return command(args)
     from .local_options import FAST_STRATEGIES
+    if getattr(args, "reread", False):
+        # The chosen pages only, twice by the AI and with a closer look; the documents are made by the next output.
+        from .local_first import _plan_ready
+        if not getattr(args, "pages", None):
+            log("오류: 다시 읽을 쪽을 --pages 로 정하세요."); return 2
+        if not _plan_ready(args):
+            log("오류: 쪽을 다시 읽으려면 로그인된 구독 AI가 있어야 합니다. 설정 → AI 판독기에서 연결을 확인하세요."); return 2
+        args.ocr_strategy, args.local_ai_page, args.local_ai_level, args.local_ai_review = "local-first", "prefer", "precise", True
+        args.local_resume, args.pdf_only, args.defer_recheck_hwpx, args.force = "unfinished", False, True, False
+        log("▶ 고른 쪽을 AI가 원본 그림에서 정밀하게 다시 읽습니다. 직접 고친 쪽은 그대로 둡니다.")
     strategy = getattr(args, "ocr_strategy", "ai-full")
     if strategy in FAST_STRATEGIES and not getattr(args, "local_review_only", False):
         args.local_ai_review = strategy == "local-fast-review"
@@ -3452,6 +3583,8 @@ def build_parser():
         p.add_argument("--hwpx-repair-ai", choices=("chatgpt","claude"),
                        help="해당 범위에서만 원본 이미지·판독 문구로 미흡한 문단을 AI 자동 보완")
         p.add_argument("--hwpx-repair-pages", default="", help="AI 자동 보완 전송 허용 범위 (예 10,18-20)")
+        p.add_argument("--hwpx-editor-ai", choices=("auto", "claude", "chatgpt", "gemini", "off"), default="off",
+                       help="책 전체의 판독 글을 구독 AI에 보내 문단·제목·원문·번역문을 나눔(그림은 보내지 않고 글자는 바꾸지 않음)")
         p.add_argument("--hwpx-layout-ai", choices=("chatgpt", "claude"),
                        help="지정한 대표 쪽 이미지와 본문을 선택한 외부 AI에 보내 한 번만 서식 설계")
         p.add_argument("--hwpx-layout-pages", default="", help="외부 AI에 보낼 PDF 쪽 번호(편집 범위에서 최대 6쪽, 예 3,9,21)")
@@ -3540,6 +3673,8 @@ def build_parser():
     from .local_options import FAST_STRATEGIES
     p.add_argument("--ocr-strategy", choices=("local-first", *FAST_STRATEGIES, "ai-full"), default="local-first",
                    help="local-first(기본)=기존 로컬 우선; local-fast=빠른 로컬 인식; local-fast-review=빠른 로컬과 AI 선별 검증 병행; ai-full=전체 쪽 AI 판독")
+    p.add_argument("--reread", action="store_true",
+                   help="--pages 로 고른 쪽만 구독 AI가 정밀하게 다시 읽음(문서는 만들지 않음 — 다음 HWPX 출력에 들어감). 직접 고친 쪽은 그대로")
     p.add_argument("--local-engine-root", help="tools 폴더를 포함하는 로컬 엔진 설치 루트")
     p.add_argument("--local-profile", choices=("traditional", "simplified", "mixed"), default="traditional")
     p.add_argument("--local-profile-check", action=argparse.BooleanOptionalAction, default=True,
@@ -3759,6 +3894,24 @@ def plan_test_lines(plans=None, *, gemini_model=None) -> list:
     return lines
 
 
+def disk_trouble(exc) -> str | None:
+    """What a person can do about a drive that is full, gone, or not ours to write to; None for any other fault."""
+    import errno
+    where = f" ({exc.filename2 or exc.filename})" if exc.filename else ""
+    code = getattr(exc, "winerror", None)
+    if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)) or code in (39, 112):
+        return f"저장 공간이 모자라 멈췄습니다{where}. 공간을 비운 뒤 다시 실행하면 끝난 쪽부터 이어서 합니다."
+    if code in (32, 33):
+        return f"다른 프로그램이 파일을 쓰고 있습니다{where}. 그 프로그램에서 닫은 뒤 다시 실행하세요. 끝난 쪽은 저장되어 있습니다."
+    if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS) or code in (5, 19):
+        return f"파일을 쓸 권한이 없습니다{where}. 다른 프로그램에서 열려 있으면 닫고, 아니면 결과 폴더를 쓸 수 있는 곳으로 바꾼 뒤 다시 실행하세요."
+    if code in (21, 53, 59, 64, 67, 1167) or exc.errno in (errno.EIO, errno.ENODEV):
+        return f"드라이브나 네트워크 폴더에 닿지 않습니다{where}. 연결을 확인한 뒤 다시 실행하면 끝난 쪽부터 이어서 합니다."
+    if code in (3, 206):
+        return f"파일 이름이나 폴더 이름이 너무 깁니다{where}. 책을 이름이 짧은 폴더로 옮기거나 책 이름을 줄인 뒤 다시 실행하세요."
+    return None
+
+
 def main(argv=None):
     global LOCAL_API_CALLS, LOCAL_PAGE_CALLS
     LOCAL_API_CALLS = 0
@@ -3766,6 +3919,9 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.cmd in ("compare-engines", "plans", "confusions", "glyph-samples"):
         return args.fn(args)
+    from ab_ocr.ocr import OCRCancelled
+    from .comparison import ComparisonError
+    from .pdfio import UnreadablePDF
     from .reader_gemini import set_call_cap, set_cancel_event
     set_call_cap(getattr(args, "max_calls", 0) or 0)        # 호출 상한은 명령마다 새로 센다(창 프로그램은 한 프로세스에서 명령을 여럿 돌린다)
     if getattr(args, "max_calls", 0):
@@ -3782,6 +3938,20 @@ def main(argv=None):
         if e.kind == "cancelled":
             log(str(e)); return 130
         raise
+    except OCRCancelled:
+        log("중지 — 끝난 쪽까지 저장했습니다. 다시 실행하면 이어서 읽습니다.")
+        return 130
+    except UnreadablePDF as exc:
+        log(f"오류: {exc}")
+        return 2
+    except ComparisonError as exc:
+        log(f"오류: {exc}")
+        return 2
+    except OSError as exc:
+        if (told := disk_trouble(exc)) is None:
+            raise
+        log(f"오류: {told}")
+        return 2
     except KeyboardInterrupt:
         CANCEL.set()
         log("중지 — 끝난 쪽까지 저장했습니다. 다시 실행하면 이어서 읽습니다.")

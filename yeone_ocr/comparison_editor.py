@@ -723,7 +723,8 @@ class ComparisonEditor(tk.Toplevel):
         self._zoom = None
         self._selected_suggestion = None
         self._pending_edit = False
-        base = self.work_dir or (Path(project.project_path).parent if project.project_path else Path(project.source_path).parent / (Path(project.source_path).stem + "_YeonE_OCR"))
+        from .output_names import result_folder
+        base = self.work_dir or (Path(project.project_path).parent if project.project_path else result_folder(project.source_path))
         self._recovery_path = base / "comparison-recovery" / f"{project.source_sha256[:16]}-{uuid.uuid4().hex[:10]}.yeone-compare.json"
         self.document_label.set(f"{Path(project.source_path).name} · {project.page_count}쪽")
         self.page_tree.delete(*self.page_tree.get_children())

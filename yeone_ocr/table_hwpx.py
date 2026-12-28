@@ -24,7 +24,7 @@ class Tables:
         if align not in self.paras:
             self.paras[align] = self.header.ensure_paragraph_format(
                 base_para_pr_id=0, alignment=align, line_spacing_percent=130, heading={"type": "NONE"},
-                break_setting={"breakNonLatinWord": "BREAK_WORD", "breakLatinWord": "KEEP_WORD", "widowOrphan": False})
+                break_setting={"breakNonLatinWord": "KEEP_WORD", "breakLatinWord": "KEEP_WORD", "widowOrphan": False})
         return self.paras[align]
 
     def _holder(self, align, small):

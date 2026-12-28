@@ -567,6 +567,21 @@ def _without_places(pr: PageReading, only=None) -> PageReading:
     return pr
 
 
+def _spread(pr: PageReading, vertical) -> PageReading:
+    """The last resort of a page whose print cannot be told into lines: its lines side by side over the page in reading order,
+    so that it can at least be searched."""
+    pr = pr.model_copy(deep=True)
+    weights = [max(1, len(line_texts(region))) for region in pr.regions]
+    before, total = 0, max(1, sum(weights))
+    for region, weight in zip(pr.regions, weights):
+        a, b = 40 + 920 * before / total, 40 + 920 * (before + weight) / total
+        a, b = min(999, int(a)), min(1000, max(int(a) + 1, int(b)))
+        region.bbox = [a, 60, b, 940] if _direction(region, vertical) == "h" else [60, 1000 - b, 940, 1000 - a]
+        region.note = ""
+        before += weight
+    return pr
+
+
 def _check_line_collisions(lines, number):
     """Reject grossly collapsed placement independently of text round-trip."""
     entries=[]
@@ -965,7 +980,11 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
                             _check_line_collisions(plans[n], n)
                         except TextlayerVerificationError:
                             plans[n] = plan_page(_without_places(pr), img, frame, None, vertical)
-                            _check_line_collisions(plans[n], n)
+                            try:
+                                _check_line_collisions(plans[n], n)
+                            except TextlayerVerificationError:
+                                plans[n] = plan_page(_spread(pr, vertical), np.zeros((img.height, img.width), bool), frame, None, vertical)
+                                _check_line_collisions(plans[n], n)
                     except TextlayerVerificationError as exc:            # this page only: the others still get their layer
                         stats["skipped"][n] = "글자 위치가 겹쳐 넣지 못함"
                         stats.setdefault("collided", {})[n] = exc.details.get(n, [])
@@ -1014,7 +1033,8 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
 
     def save_and_check(tmp):
         check_stop()
-        doc.save(tmp, garbage=3, deflate=True)
+        # 3 also looks for equal objects, each against all others: minutes for a book of many thousand objects, hardly a byte less
+        doc.save(tmp, garbage=3 if doc.xref_length() < 5000 else 2, deflate=True)
         check_stop()
         with pymupdf.open(tmp) as check:                              # 검증·중지가 끝난 뒤에만 최종 이름으로 바꾼다
             if check.is_repaired or len(check) != len(doc):

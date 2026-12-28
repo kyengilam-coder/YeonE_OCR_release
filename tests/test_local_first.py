@@ -844,7 +844,7 @@ class LocalFirstTests(unittest.TestCase):
 
     level = "precise"
 
-    def _double(self, readings, answers=(), *options):
+    def _double(self, readings, answers=(), *options, run=command):
         """Run one page with two AI readings and the enlarged second look answered from `answers`."""
         from yeone_ocr import claude_subscription as subscription
         sent, looks = [], list(answers)
@@ -867,8 +867,8 @@ class LocalFirstTests(unittest.TestCase):
                 return json.dumps(body), True, "end_turn", {"input_tokens": 100, "output_tokens": 50}, "opus"
         with patch.object(subscription, "status", return_value={"usable": True, "plan": "max", "reason": None}), \
                 patch.object(subscription, "SubscriptionClient", return_value=FakeCLI()):
-            code = command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer",
-                                     "--local-ai-level", self.level, *options))
+            code = run(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer",
+                                 "--local-ai-level", self.level, *options))
         return code, sent
 
     def test_a_page_finished_before_the_forms_switch_counted_is_not_read_again(self):
@@ -937,6 +937,79 @@ class LocalFirstTests(unittest.TestCase):
                 self.assertEqual(self._double([])[1], [])             # finished: neither the AI nor another engine
             self.assertFalse([c for c in said.call_args_list if "속도:" in str(c)])      # nothing was read
             self.assertEqual(ran, [(1, "tesseract")])
+
+    def test_the_fast_way_has_the_ai_read_a_garbled_page_and_keeps_that_reading(self):
+        from yeone_ocr import local_first
+        self.level = "economy"
+        fast = ("--ocr-strategy", "local-fast-review", "--local-ai-page", "off")
+        self.recognized_text = "콩뎌퓨 두르커, 냅찬쥬 혹 0 벼믈가 라더니, ; 쿡쳐보늘지 _ 노이 퓹 샌 두 < 흔더지 QX 鯨帆 6 멘처롱지 @ 킷뎌푸의쟁낱"
+        text = "콩을 두르고 냄비에 볶다가 벼를 넣으라 하더니, 국을 보는 이는 솥에서 두 번 흔들어 鯨帆을 메고 가던 것을 보았다 하였다."
+        with patch.object(cli, "make_textlayer", wraps=cli.make_textlayer) as built, patch.object(cli, "log") as said:
+            code, sent = self._double([text], [[]] * 8, *fast)
+        whole = [s for s in sent if "lines" in s["schema"]["properties"]]
+        self.assertEqual((len(whole), built.call_count), (1, 1))          # the documents are made once, after it
+        self.assertEqual(self._body(self.record()), text)
+        self.assertTrue([c for c in said.call_args_list if "판독이 깨진 1쪽(1쪽)" in str(c)])
+        before = self.record()
+        with patch.object(local_first, "_run_command", wraps=local_first._run_command) as rounds:
+            _code, sent = self._double([], (), *fast)
+        self.assertEqual((sent, rounds.call_count), ([], 1))              # the next fast run leaves the AI's reading
+        after = self.record()
+        self.assertEqual([after["local_first"][k] for k in ("ai_page", "review")], [before["local_first"][k] for k in ("ai_page", "review")])
+        self.assertEqual((self._body(after), after["local_grades"]), (text, before["local_grades"]))
+        after["local_first"]["ai_page"]["provisional"] = True             # another plan had read it for now
+        Work(str(self.source), str(self.work), initialize=False).save_record(1, after)
+        with patch.object(local_first, "_run_command", wraps=local_first._run_command) as rounds:
+            self._double([text] * 2, [[]] * 8, *fast)
+        self.assertEqual(rounds.call_count, 2)
+        self.assertFalse(self.record()["local_first"]["ai_page"].get("provisional"))
+
+    def test_a_garbled_page_the_ai_cannot_read_is_said_to_be_left_and_the_documents_are_made(self):
+        self.level = "economy"
+        fast = ("--ocr-strategy", "local-fast-review", "--local-ai-page", "off")
+        self.recognized_text = "콩뎌퓨 두르커, 냅찬쥬 혹 0 벼믈가 라더니, ; 쿡쳐보늘지 _ 노이 퓹 샌 두 < 흔더지 QX 鯨帆 6 멘처롱지 @ 킷뎌푸의쟁낱"
+        with patch.object(cli, "make_textlayer", wraps=cli.make_textlayer) as built, patch.object(cli, "log") as said:
+            code, _sent = self._double([ValueError("unusable")] * 6, [[]] * 8, *fast)
+        self.assertEqual((code, built.call_count), (4, 1))
+        self.assertEqual(self.record()["local_first"]["review"]["status"], "pending")
+        self.assertIn("1쪽은 AI도 읽지 못해", str(said.call_args_list))
+
+    def test_stopping_between_the_two_rounds_is_not_a_success(self):
+        from yeone_ocr import local_first
+        self.recognized_text = "콩뎌퓨 두르커, 냅찬쥬 혹 0 벼믈가 라더니, ; 쿡쳐보늘지 _ 노이 퓹 샌 두 < 흔더지 QX 鯨帆 6 멘처롱지 @ 킷뎌푸의쟁낱"
+        self.level, first = "economy", local_first._command_with_engines
+
+        def stopped(args, **kwargs):
+            rc = first(args, **kwargs)
+            cli.CANCEL.set()
+            return rc
+        try:
+            with patch.object(local_first, "_command_with_engines", side_effect=stopped) as rounds:
+                code, _sent = self._double([], [[]] * 8, "--ocr-strategy", "local-fast-review", "--local-ai-page", "off")
+        finally:
+            cli.CANCEL.clear()
+        self.assertEqual((code, rounds.call_count), (130, 1))
+
+    def test_a_chosen_page_is_read_again_with_care_and_no_document_is_made(self):
+        text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"
+        self.level = "economy"
+        self.recognized_text = text.replace("宇", "字")
+        self._double([text])
+        with patch.object(cli, "make_textlayer") as pdf, patch.object(cli, "cmd_build") as built:
+            sent = self._double([text, text], [[]] * 6, "--ocr-strategy", "local-fast-review", "--pages", "1", "--reread", run=cli.cmd_run)[1]
+            self.assertTrue([s for s in sent if "lines" in s["schema"]["properties"]])
+            self.assertEqual((pdf.called, built.called), (False, False))
+        self.assertNotIn("economy", {k for k, v in self.record()["local_first"]["ai_page"].items() if v})
+        self.assertEqual(self._body(self.record()), text)
+        with patch.object(cli, "log") as said:
+            code = cli.cmd_run(self.args("--reread"))
+        self.assertEqual((code, "--pages" in str(said.call_args_list)), (2, True))
+
+    def test_the_fast_way_reads_a_clean_page_as_before(self):
+        self.level = "economy"
+        self.recognized_text = "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲律呂調陽雲騰致雨露結爲霜金生麗水"
+        _code, sent = self._double([], [[]] * 8, "--ocr-strategy", "local-fast-review", "--local-ai-page", "off")
+        self.assertFalse([s for s in sent if "lines" in s["schema"]["properties"]])
 
     def test_economy_leaves_a_page_other_engines_read_as_it_is(self):
         text = "天地玄黃宇宙洪荒日月盈昃辰宿列張"

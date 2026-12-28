@@ -104,6 +104,10 @@ class PageView:
         self.fit = app._btn(head, "한 쪽 전체", self._zoom, style="Tool.TButton", lock=False,
                             tip="원본을 칸 너비에 맞춰 크게 보거나 한 쪽 전체를 봅니다. 그림을 눌러도 바뀝니다.")
         self.fit.pack(side="right", padx=(0, P(16)))
+        from .gui_reread import open_dialog
+        self.again = app._btn(head, "다시 읽기…", lambda: open_dialog(app, self.page), style="Tool.TButton",
+                              tip="글이 이상한 쪽을 골라 구독 AI가 원본 그림에서 다시 읽게 합니다. 판독이 깨진 쪽은 자동으로 찾아 줍니다.")
+        self.again.pack(side="right", padx=(0, P(8)))
         self.note = app._lab(head, "", "CAP", "WARN"); self.note.pack(side="right", padx=(0, P(12)))
         panes = tk.Frame(body, bg=C["PANEL"]); panes.pack(fill="both", expand=True, pady=(P(10), 0))
         panes.columnconfigure((0, 1), weight=1, uniform="page"); panes.rowconfigure(0, weight=1)

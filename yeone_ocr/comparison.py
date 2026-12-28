@@ -53,6 +53,10 @@ class ComparisonError(ValueError):
     """A rejected operation leaves source and project files unchanged."""
 
 
+class NoEngineLeft(ComparisonError):
+    """No engine of this PC may read the page, or none but those that already did."""
+
+
 class SourceChangedError(ComparisonError):
     pass
 
@@ -581,7 +585,11 @@ class ComparisonProject:
         source = value.get("source")
         if not isinstance(source, dict) or not isinstance(source.get("path"), str):
             raise ComparisonError("원본 정보가 올바르지 않습니다.")
+        if source_path is not None and Path(source_path).is_dir():
+            source_path = None                               # a folder of pictures was read from the PDF made of them (local_first)
         selected = Path(source_path if source_path is not None else source["path"]).expanduser()
+        if source_path is not None and selected.exists():
+            selected = selected.resolve()                    # as given on the command line; only a stored path is beside the project
         if not selected.is_absolute():
             selected = path.parent / selected
         project = cls(selected, source.get("sha256"), source.get("page_count"), source.get("kind", ""))

@@ -1500,6 +1500,9 @@ def run(report_path: Path) -> int:
             image = tk.PhotoImage(master=window, file=str(ASSETS / "app-icon-256.png"))
             assert image.width() == 256 and image.height() == 256
             apply_window_icon(window)
+            if sys.platform == "win32":
+                from .app_icon import _set_taskbar_icon
+                assert _set_taskbar_icon(window), "taskbar icon"
             return {"tcl": window.tk.call("info", "patchlevel"), "tk": tk.TkVersion, "icon": "256x256"}
         finally:
             window.destroy()

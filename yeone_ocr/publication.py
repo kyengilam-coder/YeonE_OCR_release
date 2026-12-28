@@ -14,6 +14,8 @@ from .pdf_reflow import _bold_ref
 from .publication_design import Design, request
 from .publication_styles import Styles, STARTS, CHAPTERS, LEADERS
 
+# The sheet of a printed book (46배판), for a book the AI edited, unless another was chosen.
+BOOK_SHEET = {"paper": "B5", "margin_left": 22, "margin_right": 22, "margin_top": 18, "margin_bottom": 16}
 _CONTINUE = {"본문", "번역문", "인용", "소문", "약성 개요", "계속"}
 FRONT = {"총서","책 제목","표제 저자","발행처","발행지","저자","판권 제목","판권","명단 제목","명단"}
 MARKED = CHAPTERS | {"책 제목","분류","항목","약재명","부록 소제목","왼 제목","소제목","작은 제목","세부 제목"}
@@ -308,6 +310,8 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 raise ValueError("AI 보완 대상의 판독 기록이 없습니다.")
         design = progress.choose_design(lambda: _design(pdf,all_records,args,stop,client,report,log),report)
         progress.design = digest(vars(design))
+        if any((r.get("_page_structure") or {}).get("edited") for r in originals) and not (getattr(args,"hwpx_document_format",None) or {}).get("paper"):
+            args.hwpx_document_format = {**BOOK_SHEET, **(getattr(args,"hwpx_document_format",None) or {})}
         styles = Styles(doc,args,design)
         classified = None
         report["publication"] = dict(
@@ -315,7 +319,10 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             fonts={lang:styles.face("본문",lang) for lang in SCRIPTS},
             heading_face=design.face, heading_fonts={lang:styles.face("장제목",lang) for lang in SCRIPTS},
             chapter=styles.metrics("장제목")[0]/100, item=styles.metrics("항목")[0]/100)
-        report["running"] = {}
+        # What the page's own structure had already taken out of the text (page_structure); the pages below add theirs.
+        report["running"] = {str(r["pdf_page"]): " · ".join(texts) for r in originals if r.get("_page_structure") and (texts := [
+            text for g in (r.get("merged") or {}).get("regions") or () if g.get("kind") in ("머리말", "쪽번호")
+            and (text := " ".join(c.get("text") or "" for p in g.get("paragraphs") or () for c in p.get("columns") or ()).strip())])}
         report["check"] = {}
         first_id = min((x[0] for x in indices.values()),default=0)
         collapsed = set()
@@ -340,7 +347,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             log(f"편집 정교화 · 목차·색인 {len(reset)}쪽의 단 수를 항목 길이에 맞춰 보기 좋게 바꿉니다.")
         def apart(*plans_of_page):
             role = plans[-1][1]["edits"][0]["rows"][-1].get("_role") if plans and plans[-1][1]["edits"][0]["rows"] else None
-            for item in plans_of_page if paired else ():
+            for item in plans_of_page if paired and not all_records[n].get("_page_structure",{}).get("edited") else ():
                 edit = item["edits"][0]
                 edit["rows"] = set_apart(styles,edit["rows"],before=role)
                 role = edit["rows"][-1].get("_role") if edit["rows"] else role
@@ -364,7 +371,8 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                     measured = reset.get(n) or groups_of(pieces[0][1],sel)
                     kind = record["_page_structure"]["kind"]
                     before = all_records.get(n-1,{}).get("_page_structure",{}).get("kind")
-                    plan = rows_of(styles,sel,measured,breaks=breaks,first=ids[0]==first_id,new_kind=prior_art or before!=kind and (before is not None or kind!="본문"))
+                    plan = rows_of(styles,sel,measured,breaks=breaks,first=ids[0]==first_id,new_kind=prior_art or before!=kind and (before is not None or kind!="본문"),
+                                   edited=bool(record["_page_structure"].get("edited")))
                     rest = [rows_of(styles,part,groups_of(piece,part),breaks=breaks,first=False,new_kind=False) for part,piece in pieces[1:]]
                 except ERRORS as exc:
                     held[key] = str(exc)[:155] or type(exc).__name__
@@ -530,7 +538,28 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     embed_figures(doc,args.pdf,all_records,report,stop,cache=progress.cache)
     if stop():
         raise InterruptedError
+    if breaks and any((r.get("_page_structure") or {}).get("edited") for r in originals):
+        from .book_front import add
+        with pymupdf.open(args.pdf) as pdf:
+            spec = str(getattr(args,"pages",None) or "").strip()
+            whole = not spec or set(numbers_for(spec,len(pdf))) >= set(range(1,len(pdf)+1))
+        def front():
+            added, report["front"] = add(styles,args,wanted.get(TITLE) or title_of(args.pdf),log,whole=whole)
+            now = [n for root in doc.archive.roots.values() for n in root if n.tag==HP+"p"]
+            if report["front"]:                          # the page table counts the paragraphs of the finished document
+                places = {id(n):k for k,n in enumerate(now,1)}
+                def place(k,step):
+                    while 1<=k<=len(nodes) and id(nodes[k-1]) not in places:
+                        k += step
+                    return places.get(id(nodes[k-1])) if 1<=k<=len(nodes) else None
+                for entry in finished.values():
+                    entry["first"], entry["last"] = place(entry["first"],-1) or 1, place(entry["last"],-1) or 1
+            report["_front_delta"] = added
+            return added
+        parts.update(name for name in doc.archive.roots if name!=doc.header_name)
+        doc.front = front
     doc.finish(changes,parts,candidate)
+    shift += report.pop("_front_delta",0)
     report.update(paragraph_delta=shift,roles=dict(roles),joined=len(collapsed),
                   bookmarks=len(bookmarks)-initial, page_breaks=sum(p.get("pageBreak")=="1"
                     for k,root in doc.archive.roots.items() if k!=doc.header_name for p in root if p.tag==HP+"p"))

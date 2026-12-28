@@ -111,7 +111,8 @@ def test_alignment_chosen_by_the_user_holds_for_every_kind_of_body_text():
     from yeone_ocr.publication_styles import Appearance
     roles = ("본문", "작은 본문", "큰 본문", "원문", "번역문")
     assert {Appearance(11.5, 180, {"align": "LEFT"}).align(r) for r in roles} == {"LEFT"}
-    assert {Appearance(11.5, 180, {}).align(r) for r in roles} == {"JUSTIFY"}
+    assert {Appearance(11.5, 180, {"align": "JUSTIFY"}).align(r) for r in roles} == {"JUSTIFY"}
+    assert {r: Appearance(11.5, 180, {}).align(r) for r in roles} == {**dict.fromkeys(roles, "JUSTIFY"), "원문": "LEFT"}   # verses keep their phrases
 
 
 def test_every_level_of_heading_gets_a_bookmark():

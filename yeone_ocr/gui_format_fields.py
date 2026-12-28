@@ -91,8 +91,10 @@ class FormatFields(ttk.Frame):
         ))
         heads = ttk.Frame(self.body.panel, style="Panel.TFrame")
         heads.grid(row=9, column=0, columnspan=2, sticky="ew")
-        self._grid(self.body, heads, "", (("running", "머리말 (책 제목·장 제목)", {True: "넣기", False: "넣지 않기"}),
-                                          *([(TITLE, "머리말에 넣을 책 제목", ())] if inherited == "공통" else [])))
+        self._grid(self.body, heads, "", (("running", "머리말 (책·장 제목)", {True: "넣기", False: "넣지 않기"}),
+                                          ("cover", "표지 (AI 편집)", {True: "만들기", False: "만들지 않기"}),
+                                          ("contents", "차례 (AI 편집)", {True: "새 쪽 번호로 만들기", False: "원본 차례 그대로"}),
+                                          *([(TITLE, "책 제목 (표지·머리말)", ())] if inherited == "공통" else [])))
         families = sorted({name for name in tkfont.families(self) if not name.startswith("@")}, key=str.casefold)
         self._installed = {name.casefold() for name in families}
         for row, (key, title) in enumerate(_FONT_NAMES.items()):
@@ -106,7 +108,7 @@ class FormatFields(ttk.Frame):
         self._grid(self.paper, margins, "", (
             (f"margin_{key}", f"{name} 여백 (mm)", range(10, 41))
             for key, name in (("left", "왼쪽"), ("right", "오른쪽"), ("top", "위"), ("bottom", "아래"))))
-        ttk.Label(self.paper.panel, style="Hint.TLabel", text="머리말과 꼬리말에 각각 15 mm를 더 남깁니다.").pack(
+        ttk.Label(self.paper.panel, style="Hint.TLabel", text="머리말과 꼬리말에 각각 15 mm를 더 남깁니다. AI가 편집한 책은 용지를 고르지 않으면 B5로 만듭니다.").pack(
             anchor="w", padx=px(5), pady=px(10))
         self._preview_tab = ttk.Frame(self.tabs)
         self._preview_tab.columnconfigure(0, weight=1)
@@ -229,7 +231,7 @@ class FormatFields(ttk.Frame):
                 same = float(raw) == self._base[key]
             except ValueError:
                 pass  # Incomplete number. Keep the field editable and offer restore.
-        if same:
+        if same and key != "paper":                       # a chosen sheet is kept: the AI edition would take B5
             self._custom.discard(key)
         else:
             self._custom.add(key)

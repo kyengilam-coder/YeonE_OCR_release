@@ -129,6 +129,31 @@ def enabled(app, *, rules=None, mode=None, layout=None, requested=None):
             and not restriction(app, rules=rules, mode=mode, layout=layout))
 
 
+def editor_choice(app, requested=None):
+    """The subscription that edits the book ("auto" or its name), or "off": also wherever the user keeps AI out of the reading."""
+    from .gui import AI_PLAN_LABELS, _label_key
+    cfg = vars(app).get("cfg", {})
+    held = lambda name, key, usual: vars(app)[name].get() if vars(app).get(name) is not None else cfg.get(key, usual)
+    if requested is None:
+        requested = "v_hwpx_editor_ai" in vars(app) and app.v_hwpx_editor_ai.get()
+    if not requested or editor_blocked(app):
+        return "off"
+    return _label_key(AI_PLAN_LABELS, held("v_local_ai_plan", "local_ai_plan", "auto")) or "auto"
+
+
+def editor_blocked(app):
+    """Why the AI may not edit under the settings of the reading, or ""."""
+    from .gui import OCR_STRATEGY_LABELS, _label_key
+    cfg = vars(app).get("cfg", {})
+    held = lambda name, key, usual: vars(app)[name].get() if vars(app).get(name) is not None else cfg.get(key, usual)
+    strategy = _label_key(OCR_STRATEGY_LABELS, held("v_ocr_strategy", "ocr_strategy", "local-first"))
+    if strategy == "local-fast" or strategy == "local-first" and not held("v_local_ai_review", "local_ai_review", True):
+        return "AI를 쓰지 않는 인식 설정"
+    if not held("v_local_ai_subscription", "local_ai_subscription", True):
+        return "구독 사용 꺼짐"
+    return ""
+
+
 def sync_controls(app):
     if "b_layout_check" not in vars(app):
         return
@@ -140,6 +165,10 @@ def sync_controls(app):
     app.b_layout_check.configure(state="disabled" if locked or blocked else "normal")
     app.b_layout_format.configure(state="disabled" if app.running or vars(app).get("_planning") else "normal")
     app.b_layout_ai.configure(state="disabled" if locked or blocked or app.mode_key() == "vertical" or layout not in ("flow", "auto") else "normal")
+    if "b_editor_ai" in vars(app):
+        why = editor_blocked(app)
+        app.b_editor_ai.configure(state="disabled" if locked or not active or why else "normal",
+                                  text="AI가 문단·제목·원문을 나눠 편집" + (f" ({why})" if why else ""))
     if "b_edit_resume" in vars(app):
         app.b_edit_resume.configure(state="disabled" if locked or not active else "normal")
         app.b_edit_repair.configure(state=app.b_layout_ai.cget("state"))
@@ -190,6 +219,16 @@ def add_controls(app, parent):
     Tip(app.b_look_source, "PDF의 쪽·줄·단 자리를 그대로 흉내 냅니다. 원본과 나란히 대조할 때 알맞습니다. 가로쓰기 PDF에만 쓸 수 있습니다.", app)
     app.b_layout_tools = disclosure(app, frame, "편집 도구", "layout")
     app.b_layout_tools.pack(side="right")
+    if "v_hwpx_editor_ai" not in vars(app):
+        app.v_hwpx_editor_ai = tk.BooleanVar(app, value=False)
+    app._editor_row = tk.Frame(parent, bg=app.colors["PANEL"])
+    app._editor_row.pack(fill="x", pady=(app.px(4), 0))
+    app.b_editor_ai = ttk.Checkbutton(app._editor_row, text="AI가 문단·제목·원문을 나눠 편집", variable=app.v_hwpx_editor_ai, command=lambda: app._schedule_cards())
+    app.b_editor_ai.pack(anchor="w")
+    app.buttons.append(app.b_editor_ai)
+    Tip(app.b_editor_ai, "읽은 글을 구독 AI에 보내 제목·문단·한문 원문·번역문·낱말 풀이를 나누고, 출판된 책처럼 짭니다. "
+        "그림은 보내지 않고, AI는 글자를 고치지 못합니다. 쪽 스무 장에 요청 한 번쯤이며, 답을 저장해 두어 다시 출력할 때는 쓰지 않습니다. "
+        "AI를 쓰지 않는 인식 설정이면 PC에서만 편집합니다.", app)
     extra = app._layout_extra = tk.Frame(parent, bg=app.colors["PANEL"])
     app.b_layout_check = ttk.Checkbutton(extra, text="편집 정교화", variable=app.v_layout_active, command=toggle)
     app.b_layout_check.pack(anchor="w", pady=(app.px(6), 0))

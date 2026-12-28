@@ -387,7 +387,7 @@ def format_staged(staged, originals, trace, args, verify, *, stop, log, client=N
         raise OCRCancelled("한글 자동 정리 중지") from exc
     except Exception as exc:
         report["pages"].clear()
-        for key in ("running","publication","roles","joined","bookmarks","check","figures","figure_checks","repairs","proofed"):
+        for key in ("front","running","publication","roles","joined","bookmarks","check","figures","figure_checks","repairs","proofed"):
             report.pop(key,None)
         report["paragraph_delta"] = 0
         report.pop("page_breaks", None)

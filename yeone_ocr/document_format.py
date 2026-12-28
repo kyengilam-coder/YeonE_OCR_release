@@ -3,6 +3,8 @@ import json
 import math
 import unicodedata
 
+from .book_font import FACE
+
 GROUPS = {
     "title": "책 제목", "chapter": "권·장 제목", "section": "분류·소제목",
     "item": "항목·약재명", "note": "소문·주석", "summary": "약성 개요",
@@ -11,9 +13,9 @@ GROUPS = {
 SCRIPTS = ("hangul", "hanja", "latin", "other", "symbol", "japanese", "user")
 FONTS = (*SCRIPTS, "heading_hangul", "heading_hanja")
 DEFAULTS = {
-    "body": 11.5, "line": 165, "review": False, "running": True, "tracking": 0, "ratio": 100,
+    "body": 11.5, "line": 165, "review": False, "running": True, "cover": True, "contents": True, "tracking": 0, "ratio": 100,
     "indent": 1, "before": 0, "after": 2.2, "align": "JUSTIFY",
-    **dict.fromkeys(SCRIPTS, "함초롬바탕"),
+    **dict.fromkeys(SCRIPTS, FACE),
     "paper": "A4", "margin_left": 25, "margin_right": 25, "margin_top": 22, "margin_bottom": 20,
 }
 TITLE = "book_title"          # one book's own, never a common setting
@@ -61,7 +63,7 @@ def _check(key, value):
         return value.strip()
     if key == TITLE and valid_name(value, 40):
         return value.strip()
-    if key in ("review", "running") or (role and field == "bold"):
+    if key in ("review", "running", "cover", "contents") or (role and field == "bold"):
         if type(value) is bool:
             return value
     if key == "align" or (role and field == "align"):

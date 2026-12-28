@@ -243,6 +243,26 @@ class Window(unittest.TestCase):
         self.assertEqual({call.args for call in show.call_args_list}, {(3,)})     # drawn again at times, never page 4
         app._set_running(False)
 
+    def test_pages_that_look_wrong_are_offered_and_only_they_are_read(self):
+        from yeone_ocr import gui_reread
+        app = self.app
+        for found, text in (([2, 3], "2-3"), ([], "4")):
+            with mock.patch.object(gui_reread, "broken_pages", return_value=found):
+                window = gui_reread.open_dialog(app, 4)
+            self.assertEqual(window.value.get(), text)
+            with mock.patch.object(app, "start") as start, mock.patch.object(app, "_prepare_env", return_value=True), \
+                    mock.patch.object(gui_reread.messagebox, "showerror") as wrong:
+                window.value.set("쪽"); window.run()
+                self.assertTrue(wrong.called and not start.called)
+                window.value.set("2, 3-4"); window.run()
+            argv = start.call_args.args[0]
+            self.assertEqual((argv[:2], argv[-3:]), (["run", self.books[0]], ["--pages", "2,3-4", "--reread"]))
+            from yeone_ocr.cli import build_parser
+            self.assertTrue(build_parser().parse_args(argv).reread)
+        app._set_running(True, "run")
+        self.assertIsNone(gui_reread.open_dialog(app, 4))
+        app._set_running(False)
+
     def test_quick_way_says_so_and_changes_to_the_accurate_one(self):
         app = self.app
         app.v_ocr_strategy.set(self.gui.OCR_STRATEGY_LABELS["local-fast-review"]); app._sync_run_card()

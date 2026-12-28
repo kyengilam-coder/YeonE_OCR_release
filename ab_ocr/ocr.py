@@ -128,8 +128,13 @@ def _cancelled(should_stop):
 
 
 def _run(argv: list[str], *, timeout=30.0, should_stop=None, engine_name="Tesseract", include_stderr=True, env=None) -> str:
-    from .runtime import external_process_search, process_tree, subprocess_environment
+    from .runtime import engine_threads, external_process_search, process_tree, subprocess_environment
     _cancelled(should_stop)
+    if env is None:
+        # Tesseract's threads spin while they wait: on a PC busy with anything else four of them took over
+        # half a minute for a page that one reads in two seconds.
+        with engine_threads(1):
+            env = subprocess_environment()
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("실행 제한 시간은 양수여야 합니다.")
     # CREATE_SUSPENDED (documented Win32 flag 0x4) closes the startup race:
@@ -139,7 +144,7 @@ def _run(argv: list[str], *, timeout=30.0, should_stop=None, engine_name="Tesser
         with external_process_search():
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, shell=False,
-                                       env=subprocess_environment() if env is None else env, **kwargs)
+                                       env=env, **kwargs)
     except OSError as exc:
         raise OCRError(f"{engine_name}를 실행하지 못했습니다: {exc}") from exc
     deadline = time.monotonic() + timeout
@@ -350,9 +355,7 @@ def _cached_file_sha256(path: Path) -> str:
 
 def _engine_metadata(info: dict, selected: list[str]) -> dict:
     """Record actual model bytes so later accuracy comparisons can be reproduced."""
-    from .runtime import subprocess_environment
-    metadata = {"oem": 1, "model_files": {},
-                "omp_thread_limit": int(subprocess_environment()["OMP_THREAD_LIMIT"])}
+    metadata = {"oem": 1, "model_files": {}, "omp_thread_limit": 1}          # what _run sets
     executable = Path(info["executable"])
     if executable.is_file():
         metadata["executable_sha256"] = _cached_file_sha256(executable)
@@ -477,6 +480,18 @@ def _render(source: Path, destination: Path, page_number: int, dpi: int, *, deta
         return size
 
 
+def _scan_zoom(page) -> float:
+    """The scale at which a page too large to render shows its scan pixel for pixel: such pages often count one point for
+    each pixel, and would be blown up to many times what was scanned. No limit where anything but pictures is on the page."""
+    import pymupdf
+    if (any(kind not in ("fill-image", "ignore-text") for kind, *_box in page.get_bboxlog())
+            or any(image[1] for image in page.get_images(full=True))):      # letters or lines drawn, or a mask finer than its picture
+        return float("inf")
+    native = [max(item["width"] / box.width, item["height"] / box.height) for item in page.get_image_info()
+              if (box := pymupdf.Rect(item["bbox"])).width > 0 and box.height > 0]
+    return max(*native, 3500 / max(page.rect.width, page.rect.height)) if native else float("inf")
+
+
 def _render_uncached(source: Path, destination: Path, page_number: int, dpi: int, *, details=None) -> tuple[int, int]:
     details = {} if details is None else details
     if type(page_number) is not int or page_number < 1:
@@ -498,19 +513,24 @@ def _render_uncached(source: Path, destination: Path, page_number: int, dpi: int
             if page_number > len(document):
                 raise OCRError(f"문서는 {len(document)}쪽입니다.")
             page = document[page_number - 1]
-            if page.rect.width * page.rect.height * (dpi / 72) ** 2 > MAX_PIXELS:
-                raise OCRError("페이지가 너무 큽니다. 낮은 DPI로 다시 실행하십시오.")
-            pixmap = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
+            zoom, area = dpi / 72, page.rect.width * page.rect.height
+            if area * zoom ** 2 > MAX_PIXELS:                 # a poster, a page as large as its scan: the scale that fits
+                zoom = min((MAX_PIXELS / area) ** 0.5, _scan_zoom(page))
+            if zoom < dpi / 72:
+                while (box := (page.rect * pymupdf.Matrix(zoom, zoom)).irect).width * box.height > MAX_PIXELS:
+                    zoom *= 0.99
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csRGB, alpha=False)
+                details.update(requested_dpi=dpi)
+            else:
+                pixmap = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
             pixmap.save(destination)
-            details.update(input_type="pdf", render_dpi=dpi, colorspace="RGB", annotation_rendering=True)
+            details.update(input_type="pdf", render_dpi=dpi if zoom == dpi / 72 else round(zoom * 72, 2), colorspace="RGB", annotation_rendering=True)
             _enhance(destination, details)
             return pixmap.width, pixmap.height
     with Image.open(source) as image:
         if page_number > getattr(image, "n_frames", 1):
             raise OCRError("이미지의 쪽 번호가 범위를 벗어났습니다.")
         image.seek(page_number - 1)
-        if image.width * image.height > MAX_PIXELS:
-            raise OCRError("이미지가 4천만 픽셀을 넘습니다. 영역을 나누어 실행하십시오.")
         details.update(input_type="image", original_mode=image.mode, exif_orientation=image.getexif().get(274, 1))
         image = ImageOps.exif_transpose(image)
         if image.mode in ("I", "F") or image.mode.startswith("I;16"):
@@ -530,7 +550,12 @@ def _render_uncached(source: Path, destination: Path, page_number: int, dpi: int
             background = Image.new("RGBA", rgba.size, "white")
             image = Image.alpha_composite(background, rgba)
             details["alpha_background"] = "white"
-        image.convert("RGB").save(destination, dpi=(dpi, dpi))
+        image = image.convert("RGB")
+        if image.width * image.height > MAX_PIXELS:
+            details["reduced_from"] = [image.width, image.height]
+            scale = (MAX_PIXELS / (image.width * image.height)) ** 0.5
+            image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.Resampling.LANCZOS)
+        image.save(destination, dpi=(dpi, dpi))
         _enhance(destination, details)
         return image.width, image.height
 
@@ -563,10 +588,16 @@ def _calm(path: Path, details: dict) -> bool:
     squares = values[:values.shape[0] // side * side, :values.shape[1] // side * side]
     squares = squares.reshape(squares.shape[0] // side, side, -1, side).swapaxes(1, 2).reshape(-1, side * side)
     darkest, middle = squares.min(axis=1), np.median(squares, axis=1)
-    written = darkest[(darkest < paper - 25) & (middle > paper - 25)]
-    if len(written) < 8:
+    # Coarse grain leaves dark specks in empty squares too: only what is clearly darker than those is print.
+    specks = paper - float(np.percentile(darkest, 75))
+    deepest = paper - float(np.percentile(darkest, 1))
+    if specks > deepest / 2 and float((values < paper - deepest / 2).mean()) > 0.06:
+        specks = 0.0                    # print in nearly every square: there are no empty ones to measure specks in
+    written = darkest[(darkest < paper - max(25, 2 * specks)) & (middle > paper - 25)]
+    if len(written) < 8 and specks <= 12.5:
         return False
-    ink = float(np.median(written))
+    # Next to no print on coarse paper: a level the specks do not reach, or Tesseract reads specks for minutes.
+    ink = float(np.median(written)) if len(written) >= 8 else min(float(darkest.min()), paper - 4 * specks)
     if paper - ink < 40:
         return False
     low, high = ink + 0.15 * (paper - ink), paper - 0.25 * (paper - ink)

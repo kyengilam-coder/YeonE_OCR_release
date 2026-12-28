@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from .output_names import result_folder
 from .ai_document_edit import _normalized
 
 
@@ -83,7 +84,7 @@ def index_ranges(doc, original):
         return {}
     pos, heading = start
     path = Path(original.name).resolve()
-    folder = path.with_name(path.stem + "_YeonE_OCR") / "작업자료"
+    folder = result_folder(path) / "작업자료"
     try:
         meta = json.loads((folder / "source.json").read_text(encoding="utf8"))
         if Path(meta["path"]).resolve() != path:

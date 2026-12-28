@@ -905,6 +905,13 @@ def engine_columns(record):
     return bool(regions) and all(str(r.get("id", "")).startswith("local-line-") and len(r.get("bbox") or ()) == 4 for r in regions)
 
 
+def apart(texts):
+    """Whether the engine set every glyph of this page apart."""
+    glyph = re.compile(rf"[{_CJK}가-힣]")
+    tokens = [t for text in texts for t in text.split()]
+    return sum(len(t) == 1 and bool(glyph.match(t)) for t in tokens) >= max(8, 0.4 * len(tokens))
+
+
 def unspaced(text):
     """The text of an engine that sets a space after every glyph, without those spaces."""
     tokens = text.split()
@@ -929,9 +936,7 @@ def _placed(record, lines, size):
         y0, x0, y1, x1 = region.get("bbox") or (0, 0, 0, 0)
         boxes[i] = y0 * height / 1000, (1000 - x1) * width / 1000, y1 * height / 1000, (1000 - x0) * width / 1000
     # Whether the engine sets every glyph apart shows on the page, not in one line: "이 두 산 사이" is a phrase.
-    glyph = re.compile(rf"[{_CJK}가-힣]")
-    tokens = [t for _i, text in lines for t in text.split()]
-    spread = sum(len(t) == 1 and bool(glyph.match(t)) for t in tokens) >= max(8, 0.4 * len(tokens))
+    spread = apart(text for _i, text in lines)
     found = [(Line(unspaced(text.strip()) if spread else text.strip(), k), boxes[i]) for k, (i, text) in enumerate(lines) if text.strip()]
     found = [(line, box) for line, box in found if box[2] > box[0] and box[3] > box[1]]
     if not found:
@@ -995,10 +1000,11 @@ def _measured(record, texts, load_image, cache, words=()):
     return found, tables, photo
 
 
-def structure_records(records, load_image, *, cache=None, title="", keep=None, stop=lambda: False, progress=lambda _k, _n: None):
+def structure_records(records, load_image, *, cache=None, title="", keep=None, stop=lambda: False, progress=lambda _k, _n: None, editor=None):
     """Rewrite the output view of AI-read pages as paragraphs, headings and list entries with their roles.
 
     record["_page_structure"] = {"kind", "columns", "groups": [[role, columns, joins, letters]]}.
+    ``editor``: takes {page: [line]} and the book's words, gives {page: (lines, kind, columns, groups)} (ai_editor).
     Returns {page: kind}; a page whose picture gives no clear answer is left as it was."""
     texts, pages, tables, photos = {}, {}, {}, {}
     chosen = [r for r in records if eligible(r)]
@@ -1028,9 +1034,19 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 pages[number], tables[number], photos[number] = found
                 texts[number] = lines
     plans = plan({n: lines for n, lines in pages.items() if lines}, title, {r["pdf_page"] for r in chosen if r.get("mode") == "vertical"})
+    edited = {}
+    if editor:
+        # Pictures and tables need the page itself; a contents page measured line by line has its columns already.
+        plain = [r for r in chosen if (n := r["pdf_page"]) in texts and not tables.get(n) and not _captions(pages[n], photos[n])
+                 and (engine_columns(r) or plans.get(n, ("본문",))[0] == "본문")]
+        edited = editor({r["pdf_page"]: [t for _i, t in texts[r["pdf_page"]]] for r in plain}, words)
     for record in chosen:
         number = record["pdf_page"]
-        if grids := tables.get(number):
+        if number in edited:
+            lines, *plans[number] = edited[number]
+            texts[number] = [(texts[number][k][0], piece) for k, piece in lines]
+            grids = ()
+        elif grids := tables.get(number):
             try:
                 plans[number] = _around(plans.get(number), pages[number], grids, words)
             except Exception:                            # the page keeps its text without the tables' places
@@ -1042,6 +1058,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
             kept = {k: record[k] for k in ("merged", "local_grades", "_local_grades") if k in record}
             try:
                 _rewrite(record, texts[number], *found, grids or ())
+                if number in edited:
+                    record["_page_structure"]["edited"] = True
             except Exception:                            # as it was read
                 record.update(kept)
                 record.pop("_page_structure", None)
@@ -1183,8 +1201,9 @@ def _rewrite(record, texts, kind, columns, groups, tables=()):
         order.append((used[0][0], first))
         spots = _spots("".join(text for _i, text in used), group.text)
         at = 0
-        for i, text in used:
-            where[regions[i]["id"]] = name, spots[at:at + len(text)] if spots else None
+        for i, text in used:                             # a line cut in two goes to both paragraphs, in the order of its text
+            parts = where.setdefault(regions[i]["id"], [])
+            parts.append((name, spots[at:at + len(text)] if spots else None, len(text)))
             at += len(text)
         if group.role != "쪽머리":
             notes.append([group.role, group.columns, group.joins, letters(group.text)])
@@ -1207,7 +1226,7 @@ def _rewrite(record, texts, kind, columns, groups, tables=()):
                             table["marks"].append([cell["row"], cell["column"], found[0], found[-1] + 1, grade["grade"]])
                     before += len(piece)
         for i in range(first, last):
-            where[regions[texts[i][0]]["id"]] = name, None
+            where[regions[texts[i][0]]["id"]] = [(name, None, 0)]
         base = regions[at]
         order.append((at, dict(base, id=name, kind="단순표", bbox=[0, 0, 1000, 1000], title_text="", title_level=0, reading_direction="가로",
                                paragraphs=[], table_rows=[{"cells": row} for row in rows])))
@@ -1231,16 +1250,20 @@ def _rewrite(record, texts, kind, columns, groups, tables=()):
             record[name] = [moved for grade in record[name] if (moved := _moved(grade, where))]
     for item in record["merged"].get("uncertain") or ():
         if item.get("region_id") in where:
-            item["region_id"] = where[item["region_id"]][0]
+            item["region_id"] = where[item["region_id"]][0][0]
     record["_page_structure"] = {"kind": kind, "columns": columns, "groups": notes}
 
 
 def _moved(grade, where):
     if grade.get("region_id") not in where:
         return grade
-    name, spots = where[grade["region_id"]]
-    found = [p for p in (spots or ())[grade["start"]:grade["end"]] if p is not None]
-    return {**grade, "region_id": name, "start": found[0], "end": found[-1] + 1} if found else None
+    first = 0
+    for name, spots, length in where[grade["region_id"]]:
+        found = [p for p in (spots or ())[max(0, grade["start"] - first):max(0, grade["end"] - first)] if p is not None]
+        if found:
+            return {**grade, "region_id": name, "start": found[0], "end": found[-1] + 1}
+        first += length
+    return None
 
 
 def _spots(before, after):

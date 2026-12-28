@@ -346,6 +346,7 @@ class Document:
             if getattr(self, "_spreads", None) or getattr(self, "_flow", None):
                 from .pdf_sheets import apply_columns
                 apply_columns(self)
+            added = self.front() if getattr(self, "front", None) else 0          # cover and contents, once the columns stand
             self.archive.roots[self.header_name] = self.header
             if self.alignments or getattr(self, "header_changed", False):
                 parts.add(self.header_name)
@@ -366,7 +367,7 @@ class Document:
             if errors := [str(issue) for issue in report.issues if issue.level == "error"]:
                 raise ValueError("편집한 HWPX의 패키지 구조를 확인할 수 없습니다. " + "; ".join(errors[:3]))
             with HwpxDocument.open(path) as result:
-                expected = len(self.paragraphs) + sum(len(c.after) - len(c.before) for c in changes)
+                expected = len(self.paragraphs) + sum(len(c.after) - len(c.before) for c in changes) + added
                 if len(result.paragraphs) != expected:
                     raise ValueError("편집한 HWPX의 문단 수가 계획과 다릅니다.")
         return tuple(changes)
