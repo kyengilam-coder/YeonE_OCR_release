@@ -2750,6 +2750,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
             return PageReading.model_validate(rec["merged"]), img, frame, mode != "horizontal_zh"
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
         excluded, diagnostics = [], {}
+        most = max(20, len(todo) // 2)
         while True:
             try:
                 st = searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
@@ -2766,7 +2767,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 # searchable PDF: build it again from the untouched original without those pages,
                 # which keep the original's own content (and any earlier OCR layer). Every page that
                 # gets this layer is still verified; a whole-file failure is not retried.
-                if not failed or len(failed) == len(todo) or len(excluded) + len(failed) > max(20, len(todo) // 20):
+                if not failed or len(failed) == len(todo) or len(excluded) + len(failed) > most:
                     log(f'오류: {exc} — 기존 출력 PDF와 OCR·교정 기록은 보존했습니다.'
                         + (f" 쪽별 원인: {report_path}" if report_path else ""))
                     return 1
@@ -2786,20 +2787,28 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
     names = {"ink": "먹 실측", "ink/group": "먹 실측(획 묶음)", "ink/split": "먹 실측(붙은 글자 가름)", "layer": "기존 글자층 자리",
              "protected-table-line": "표 셀 좌표 보존", "measured-line": "원본 줄 좌표",
              "ink~": "먹 범위 나눔", "uniform": "영역 균등 분할"}
-    how = " · ".join(f"{names.get(k, k)} {v}" for k, v in sorted(st["how"].items(), key=lambda kv: -kv[1]))
+    how = " · ".join(f"{names.get(k.split('/', 1)[1], k) + '(쪽 전체에서 찾음)' if k.startswith('page-') else names.get(k, k)} {v}" for k, v in sorted(st["how"].items(), key=lambda kv: -kv[1]))
     log(f"  글자 {st['chars']:,}자 · {st['pages']}쪽 · 줄 자리: {how or '없음'}"
         + (f" · 원래 숨은 글자층(다른 OCR)을 지운 쪽 {st['stripped']}개" if st["stripped"] else "")
         + (f" · 이전에 넣은 이 글자층을 지운 쪽 {st['own_stripped']}개" if st.get("own_stripped") else "")
         + (f" · 지우면서 다시 넣은 링크 {st['links_kept']}개" if st.get("links_kept") else ""))
     if st.get("bad_chars"):
         log(f"  주의: 글자층에 넣을 수 없는 글자(깨진 유니코드 대리 코드·제어 문자) {st['bad_chars']}자는 자리만 두고 글은 넣지 않았습니다 — 판독 기록을 확인하십시오.")
+    if st.get("replaced"):
+        log(f"  줄 위치가 겹친 {len(st['replaced'])}쪽은 원본 그림의 인쇄 줄에 맞춰 다시 배치했습니다(글은 그대로입니다. 표시되는 자리가 어긋나거나 일부 낱말이 찾아지지 않을 수 있습니다): "
+            f"{', '.join(map(str, st['replaced']))}쪽")
+    if st.get("collided"):
+        excluded += sorted(st["collided"])
+        diagnostics.update({str(n): why for n, why in st["collided"].items()})
+        _save_textlayer_diagnostics(work, args.pdf, out, excluded, diagnostics)
     if st["skipped"]:
         log(f"  건너뛴 쪽: {', '.join(f'{n}쪽({why})' for n, why in sorted(st['skipped'].items()))}")
     if st.get('already_searchable'):
         log(f"  기존 검색 글자가 있는 {st['already_searchable']}쪽을 유지한 문자 PDF: {out}")
         return 0
     if not st["pages"]:
-        log(("끝. " if report else "  ") + "검색 가능한 PDF: 글자층을 넣은 쪽이 없어 만들지 않았습니다.")
+        log(("끝. " if report else "  ") + "검색 가능한 PDF: 글자층을 넣은 쪽이 없어 만들지 않았습니다."
+            + (" 쪽별 원인은 작업자료의 textlayer 폴더에 남겼습니다." if excluded else ""))
         return 2
     if st["mismatch"]:
         log(f"주의: 다시 읽은 글이 넣은 글과 다른 쪽: {', '.join(map(str, st['mismatch']))} — 그 쪽의 검색·복사 결과를 확인하십시오.")
@@ -2807,7 +2816,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         log("  확인: 저장한 PDF 를 다시 열어 넣은 글이 그대로 읽히는지 보았습니다(모든 쪽 같음).")
     if excluded:
         log(f"  주의: {', '.join(map(str, sorted(excluded)))}쪽에는 이 글자층을 넣지 않았습니다(원본 그대로). "
-            "HWPX와 판독 기록에는 그 쪽 글이 있습니다. 쪽별 원인은 작업자료의 textlayer 폴더에 남겼습니다.")
+            "판독 기록에는 그 쪽 글이 있습니다. 쪽별 원인은 작업자료의 textlayer 폴더에 남겼습니다.")
     log(("끝. " if report else "  ") + f"검색 가능한 PDF: {out}")
     return 0 if not st["mismatch"] else 1
 

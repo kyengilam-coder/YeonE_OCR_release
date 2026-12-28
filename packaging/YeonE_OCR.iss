@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "1.2.88"
+#define AppVersion "1.2.89"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\work\windows-release\dist\YeonE_OCR"

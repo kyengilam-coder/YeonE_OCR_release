@@ -15,3 +15,11 @@ def _isolated_confusion_ledger(tmp_path, monkeypatch):
     """Each test gets an empty confusion ledger: one test's corrections must not route another's review."""
     monkeypatch.setenv("YEONE_OCR_CONFUSIONS_PATH", str(tmp_path / "confusions.json"))
     monkeypatch.setenv("YEONE_OCR_GLYPH_SAMPLES_PATH", str(tmp_path / "glyph_samples"))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _tk_objects_go_on_this_thread():
+    """Windows a module leaves behind are collected here: Tcl aborts the process when a worker thread does it."""
+    yield
+    import gc
+    gc.collect()

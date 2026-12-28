@@ -554,6 +554,19 @@ def plan_page(pr: PageReading, img, frame, layer_lines: list[dict] | None = None
     return out
 
 
+def _without_places(pr: PageReading, only=None) -> PageReading:
+    """The page without the recorded boxes (of the regions ``only``): that text shares out the printed lines of the whole page.
+
+    Boxes come from the engine's lines. Where its lines are not those of the text (the AI read more, or
+    broke them elsewhere), several lines of text get one and the same box."""
+    from .mixed_line_recheck import MEASURED_LINE, PRESERVED_TABLE_LINE
+    pr = pr.model_copy(deep=True)
+    for region in pr.regions:
+        if (only is None or region.id in only) and region.note != MEASURED_LINE and not region.note.startswith(PRESERVED_TABLE_LINE):
+            region.bbox = [0, 0, 1000, 1000]
+    return pr
+
+
 def _check_line_collisions(lines, number):
     """Reject grossly collapsed placement independently of text round-trip."""
     entries=[]
@@ -576,10 +589,12 @@ def _check_line_collisions(lines, number):
             if area>0 and overlap/area>.75:
                 collided.update((key,other))
     if len(collided)>=max(3,len(logical)*.5):
-        raise TextlayerVerificationError(
+        error = TextlayerVerificationError(
             f'문자 PDF 글자 위치 겹침: {number}쪽 ({len(collided)}/{len(logical)}줄)',
             pages=[number], details={number: [{"kind": "line-overlap", "collided": len(collided),
                                                "lines": len(logical)}]})
+        error.regions = {region for region, _index in collided}
+        raise error
 
 
 # ---- 쓰기 ----
@@ -937,11 +952,27 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
             try:
                 _check_line_collisions(plans[n], n)
             except TextlayerVerificationError:
-                if state != "hidden":
-                    raise
-                plans[n] = plan_page(pr, img, frame, None, vertical)
-                _check_line_collisions(plans[n], n)
-                log(f"  {n}쪽은 기존 글자층 좌표가 겹쳐 원본 이미지로 다시 배치했습니다.")
+                try:
+                    if state != "hidden":
+                        raise
+                    plans[n] = plan_page(pr, img, frame, None, vertical)
+                    _check_line_collisions(plans[n], n)
+                    log(f"  {n}쪽은 기존 글자층 좌표가 겹쳐 원본 이미지로 다시 배치했습니다.")
+                except TextlayerVerificationError as first:
+                    plans[n] = plan_page(_without_places(pr, first.regions), img, frame, None, vertical)      # lines that stood right stay
+                    try:
+                        try:
+                            _check_line_collisions(plans[n], n)
+                        except TextlayerVerificationError:
+                            plans[n] = plan_page(_without_places(pr), img, frame, None, vertical)
+                            _check_line_collisions(plans[n], n)
+                    except TextlayerVerificationError as exc:            # this page only: the others still get their layer
+                        stats["skipped"][n] = "글자 위치가 겹쳐 넣지 못함"
+                        stats.setdefault("collided", {})[n] = exc.details.get(n, [])
+                        del plans[n], frames[n], img
+                        if step: step(i + 1, total)
+                        continue
+                    stats.setdefault("replaced", []).append(n)
             stats["bad_chars"] += drop_bad_chars(plans[n])
             del img
         if step: step(i + 1, total)

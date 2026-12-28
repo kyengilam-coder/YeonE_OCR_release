@@ -1,5 +1,6 @@
 import tempfile,statistics,unittest
 from pathlib import Path
+from unittest.mock import patch
 from yeone_ocr import textlayer as tl
 from yeone_ocr.pdfio import open_pdf,page_image,page_frame
 from yeone_ocr.schema import PageReading
@@ -45,6 +46,41 @@ class PageContextTests(unittest.TestCase):
             tl._check_line_collisions(lines,238)
         self.assertEqual(caught.exception.pages, [238])
         self.assertEqual(caught.exception.details[238][0]["kind"], "line-overlap")
+
+    def _overlapping_book(self, folder):
+        """Lines of text that all got the box of the first printed line, as when the engine's lines are not the text's."""
+        path,_=scan(folder,HLINES,False)
+        box=[60,60,140,940]
+        reading=PageReading.model_validate({'pdf_page':1,'regions':[
+            {'id':f'line-{i}','k':'본문','bbox':box,'dir':'가로','paras':[{'cols':[{'n':1,'t':text}]}]} for i,text in enumerate(HLINES)]})
+        def page_data(doc):
+            def read(n):
+                image,_=page_image(doc,n,dpi=200)
+                return reading,image,page_frame(doc,n),False
+            return read
+        return path,reading,page_data
+
+    def test_lines_that_share_one_box_are_placed_on_the_printed_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path,_,page_data=self._overlapping_book(Path(folder))
+            out=Path(folder)/'out.pdf'
+            with open_pdf(path) as doc:
+                stats=tl.searchable_pdf(doc,[1],page_data(doc),out)
+            self.assertEqual((stats['replaced'],stats['pages'],stats['mismatch']),([1],1,[]))
+            with open_pdf(out) as done:
+                self.assertEqual(''.join(''.join(tl.own_text(done,1)).split()),''.join(''.join(HLINES).split()))
+
+    def test_only_the_lines_that_collide_are_moved(self):
+        pr=PageReading.model_validate({'pdf_page':1,'regions':[{'id':n,'k':'본문','bbox':[60,60,140,940],'dir':'가로','paras':[]} for n in ('a','b')]})
+        self.assertEqual([r.bbox for r in tl._without_places(pr,{'b'}).regions],[[60,60,140,940],[0,0,1000,1000]])
+
+    def test_a_page_that_cannot_be_placed_does_not_stop_the_book(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path,_,page_data=self._overlapping_book(Path(folder))
+            out=Path(folder)/'out.pdf'
+            with open_pdf(path) as doc, patch.object(tl,'_without_places',lambda pr,only=None:pr):
+                stats=tl.searchable_pdf(doc,[1],page_data(doc),out)
+            self.assertEqual((list(stats['collided']),stats['pages'],list(stats['skipped'])),([1],0,[1]))
 
     def test_repeated_index_entry_cannot_borrow_neighbouring_row(self):
         chars = list("甲乙丙丁戊己")
