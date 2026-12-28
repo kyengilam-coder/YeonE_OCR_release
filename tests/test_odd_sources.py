@@ -340,10 +340,10 @@ def test_a_damaged_page_of_a_long_book_is_found_and_the_finished_texts_stay(tmp_
     assert local_first._protected_record(work, 1, work.load_record(1)) and not local_first._protected_record(work, 2, work.load_record(2))
 
 
-def test_a_file_on_a_network_drive_has_a_uri_sqlite_takes():
+def test_a_file_on_a_network_drive_has_a_uri_sqlite_takes(tmp_path):
     class Share:
         def __init__(self, path): pass
         def as_uri(self): return "file://server/share/a%20b"
     with patch.object(comparison_storage, "Path", Share):
         assert comparison_storage.file_uri("x") == "file:////server/share/a%20b"
-    assert comparison_storage.file_uri(Path("/tmp/a b")) == "file:///tmp/a%20b"
+    assert comparison_storage.file_uri(tmp_path / "a b") == (tmp_path / "a b").as_uri()
