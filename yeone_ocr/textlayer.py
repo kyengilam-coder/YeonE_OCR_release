@@ -941,7 +941,7 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
                    should_stop=None, *, save_already_searchable=False, outline=None) -> dict:
     """pages 의 쪽에 글자층을 넣어 out 에 저장한다(doc 을 바꾼다 — 버릴 사본을 넘길 것). page_data(쪽) → (PageReading, 쪽 이미지, 이미지 틀, 세로쓰기인가).
     쪽 이미지는 쪽마다 불러 자리만 잡고 버린다(700쪽 책도 메모리에 이미지를 쌓지 않게). step(끝난 수, 전체 수) 를 주면 쪽마다 부른다.
-    outline([[단계, 제목, 쪽]]) 을 주면 PDF 책갈피로 넣는다.
+    outline([[단계, 제목, 쪽, 모양]]) 을 주면 PDF 책갈피로 넣는다.
     should_stop() 이 참이면 쪽 사이·저장 전후에 TextlayerCancelled 를 낸다. 검증까지 임시 파일에서 마쳐 기존 출력은 보존한다.
     이전에 넣은 이 글자층은 strip_old 와 상관없이 지운다. save_already_searchable이면 대상 모두에 보이는 글자가 있는 PDF도 사본을 저장한다.
     돌려주는 값: {"pages": 넣은 쪽 수, "chars": 글자 수, "how": {방법: 줄 수}, "skipped": {쪽: 까닭}, "stripped": 옛 글자층을 지운 쪽 수,
@@ -1032,8 +1032,15 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
     from .state import write_atomic_with
     out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)
     if outline:
-        if outline != doc.get_toc():
-            doc.set_toc(outline)
+        if [row[:3] for row in outline] != doc.get_toc():
+            from .pdf_outline import shown_depth
+            try:
+                doc.set_toc(outline, collapse=shown_depth(outline))
+            except Exception as error:                                # never lose the PDF for its bookmarks
+                log(f"  주의: 책갈피의 모양을 넣지 못해 이름과 쪽만 넣습니다({type(error).__name__}).")
+                plain = [[1, str(row[1]).encode("utf-8", "ignore").decode(), row[2]] for row in outline if 1 <= row[2] <= len(doc)]
+                doc.set_toc(plain)
+                outline = plain
         doc.set_pagemode("UseOutlines")                               # the reader opens with the bookmarks beside the page
 
     def save_and_check(tmp):

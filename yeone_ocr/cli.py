@@ -2965,8 +2965,12 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         except InterruptedError:
             log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다.")
             return 130
+        found = pdf_outline.summary(outline)
         log(f"  책갈피 {len(outline)}개 · " + {"원본": "원본 PDF의 책갈피를 그대로 둡니다.", "제목": "판독한 제목으로 만듭니다.",
-                                               "쪽": "제목을 찾지 못해 쪽 번호로 만듭니다."}[source])
+                                               "쪽": "제목을 찾지 못해 쪽 번호로 만듭니다."}[source] + (f" {found}" if found else ""))
+        if source == "제목" and pdf_outline.LIST not in found:
+            log("  목차와 색인을 찾지 못해 책갈피에 넣지 못했습니다. 책에 있으면 그 쪽의 판독을 확인하세요.")
+        outline = pdf_outline.dress(outline, pdf_outline.korean([records[n] for n in todo]))
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
         excluded, diagnostics = [], {}
         most = max(20, len(todo) // 2)

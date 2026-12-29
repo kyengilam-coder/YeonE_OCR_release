@@ -29,7 +29,7 @@ def test_headings_of_the_reading_become_bookmarks(tmp_path):
         first["bbox"][0], first["bbox"][2] = 330, 520
         path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     toc, _mode = searchable(source, work, tmp_path / "out.pdf")
-    assert [(t, p) for _l, t, p in toc] == [("第一章 산의 모양", 1), ("第二章 바람", 5)]
+    assert [(t, p) for _l, t, p in toc] == [("제1장 산의 모양", 1), ("제2장 바람", 5)]
 
 
 def test_the_original_bookmarks_stay_and_broken_ones_do_not(tmp_path):
@@ -37,30 +37,180 @@ def test_the_original_bookmarks_stay_and_broken_ones_do_not(tmp_path):
     pdf = pymupdf.open(source)
     pdf.set_toc([[1, "머리말", 1], [2, "산", 2], [1, "물", 4]])
     pages = lambda: [json.loads(p.read_text(encoding="utf-8")) for p in sorted((work / "readings").glob("*.json"))]
-    assert pdf_outline.make(pages(), pdf, work, None) == ([[1, "머리말", 1], [2, "산", 2], [1, "물", 4]], "원본")
+    rows, source_of = pdf_outline.make(pages(), pdf, work, None)
+    assert [r[:3] for r in rows] == [[1, "머리말", 1], [2, "산", 2], [1, "물", 4]] and source_of == "원본"
+    contents = pages()
+    contents[4] = reading(5, "目次", "산 …… 1", "물 …… 4")
+    rows_, _from = pdf_outline.make(contents, pdf, work, None)
+    assert [1, "목차", 5] in [r[:3] for r in rows_] and len(rows_) == 4        # what the original lacks is added
+    pdf.set_toc(pdf_outline.dress(rows_), collapse=1)
+    assert len(pdf.get_toc()) == 4
     pdf.set_toc([[1, "목차", -1]])
     assert pdf_outline.make(pages(), pdf, work, None)[1] == "쪽"
 
 
-def test_levels_never_jump_and_repeats_are_dropped():
-    heads = {1: [[6, "가"]], 2: [[3, "제1장"], [6, "나"]], 3: [[3, "제1장"], [5, "다"]], 9: [[3, "제1장"]]}
-    rows = pdf_outline.entries(heads, 10)
-    assert rows == [[1, "가", 1], [1, "제1장", 2], [2, "나", 2], [2, "다", 3], [1, "제1장", 9]]
-    pymupdf_doc = pymupdf.open()
+def put(record, text):
+    """This text as the first line of a page."""
+    next(region for region in record["merged"]["regions"] if region.get("paragraphs"))["paragraphs"][0]["columns"][0]["text"] = text
+
+
+def reading(page, *lines, regions=None):
+    regions = regions or [[line] for line in lines]
+    return {"pdf_page": page, "merged": {"regions": [{"paragraphs": [{"columns": [{"text": t} for t in lines]}]} for lines in regions]}}
+
+
+def rows(*pages, heads=None, total=None):
+    total = total or max(p["pdf_page"] for p in pages)
+    return [r[:4] for r in pdf_outline.rows_of(heads or {}, total, list(pages))]
+
+
+BODY = "산의 기운은 물을 만나면 머물고 바람을 만나면 흩어지니 이를 잘 살펴야 한다"
+
+
+def test_names_tell_the_levels_and_nothing_is_missed():
+    found = rows(reading(1, "第一卷 산", "第一章 산의 모양", "第一節 봉우리", BODY), reading(3, BODY, "제2절 골짜기", BODY), reading(5, "第二章 바람", BODY),
+                 reading(9, "第二卷 물", "第一章 물길", BODY), reading(10, "第一章 물길", BODY), heads={1: [[5, "第一章 산의 모양"]], 9: [[3, "第二卷 물"]]})
+    assert found == [[1, "第一卷 산", 1, "권"], [2, "第一章 산의 모양", 1, "장"], [3, "第一節 봉우리", 1, "절"], [3, "제2절 골짜기", 3, "절"],
+                     [2, "第二章 바람", 5, "장"], [1, "第二卷 물", 9, "권"], [2, "第一章 물길", 9, "장"]]
+
+
+def test_a_mention_in_the_text_is_no_heading():
+    assert rows(reading(1, "第一章에서 말한 바와 같이", "제2장은 산을 다룬다.", "第三章 산은 높고 물은 깊다고 한다.", BODY)) == []
+
+
+def test_contents_and_index_stand_on_the_first_level():
+    contents = reading(4, "目 次", "第一章 산 …… 一 — 三", "第二章 물 …… 四 — 六", "第三章 바람 …… 七 — 九", "第四章 땅 …… 一〇 — 一二")
+    more = reading(5, "第五章 하늘 …… 一三", "第六章 사람 …… 一五", "第七章 집 …… 一七")
+    pages = [reading(1, "머리말", BODY), contents, more, *(reading(n, f"第{c}章 {t}", BODY) for n, c, t in (
+        (6, "一", "산"), (9, "二", "물"), (12, "三", "바람"), (15, "四", "땅"), (18, "五", "하늘"), (20, "六", "사람"), (22, "七", "집"))),
+        reading(30, "藥名索引", "감초 3", "인삼 9"), reading(31, "색인", "황기 20"), reading(32, "處方索引", "사물탕 5")]
+    found = rows(*pages, heads={1: [[3, "머리말"]]})
+    assert found[:3] == [[1, "머리말", 1, "앞뒤"], [1, "목차", 4, "목차·색인"], [1, "第一章 산", 6, "장"]]
+    assert found[-2:] == [[1, "藥名索引", 30, "목차·색인"], [1, "處方索引", 32, "목차·색인"]] and len(found) == 11
+
+
+def test_the_contents_give_a_chapter_the_page_did_not():
+    contents = reading(1, "目次", *(f"第{c}章 {t} …… {p}" for c, t, p in (("一", "산천의 모양", 1), ("二", "물길의 모양", 4), ("三", "바람의 모양", 7), ("四", "땅속의 모양", 9))))
+    pages = [contents, reading(3, "第一章 산천의 모양", BODY), reading(6, "第二章 물길의 모양", BODY), reading(9, f"-7-第三章 바람의 모양 {BODY}", BODY), reading(11, "第四章 땅속의 모양", BODY)]
+    assert [3 - 2, "第三章 바람의 모양", 9, "장"] in rows(*pages)
+    pages[3] = reading(9, BODY)                              # nothing of it on the page: not invented
+    assert len(rows(*pages)) == 4
+
+
+def test_a_preface_has_nothing_below_it_and_the_title_holds_the_volumes():
+    heads = {1: [[1, "地理書"]], 2: [[3, "序文"]], 4: [[1, "地理書"], [3, "序說"]], 5: [[2, "第一卷 산"]], 6: [[3, "第一章 물"]], 9: [[3, "부록"]]}
+    assert [r[:3] for r in pdf_outline.rows_of(heads, 10)] == [[1, "序文", 2], [1, "地理書", 4], [2, "序說", 4], [2, "第一卷 산", 5], [3, "第一章 물", 6], [1, "부록", 9]]
+
+
+def test_repeats_are_dropped_and_levels_never_jump():
+    heads = {1: [[4, "가나"]], 2: [[3, "제1장"], [5, "1. 나라"]], 3: [[3, "제1장"], [5, "2. 다리"]], 9: [[3, "제2장"]], 10: [[3, "제3장 가"]]}
+    found = pdf_outline.entries(heads, 10)
+    assert [r[:3] for r in found] == [[1, "가나", 1], [1, "제1장", 2], [2, "1. 나라", 2], [2, "2. 다리", 3], [1, "제2장", 9], [1, "제3장 가", 10]]
+    pdf = pymupdf.open()
     for _ in range(10):
-        pymupdf_doc.new_page()
-    pymupdf_doc.set_toc(rows)
+        pdf.new_page()
+    pdf.set_toc(pdf_outline.dress(found), collapse=1)
+    assert [r[:3] for r in found] == pdf.get_toc()
 
 
 def test_contents_pages_get_one_bookmark():
-    assert [r[1:] for r in pdf_outline.entries({3: [[3, "目 錄"]], 4: [[3, "차례"]], 5: [[3, "차례"]], 9: [[3, "제1장"]]}, 20)] == [["目 錄", 3], ["제1장", 9]]
+    assert [r[1:3] for r in pdf_outline.rows_of({3: [[3, "目 錄"]], 4: [[3, "차례"]], 5: [[3, "차례"]], 9: [[3, "제1장"]]}, 20)] == [["目錄", 3], ["제1장", 9]]
 
 
 def test_a_long_book_with_few_headings_keeps_its_pages_too():
-    rows = pdf_outline.entries({40: [[3, "제1장"]]}, 400)
-    assert rows[0] == [1, "제1장", 40] and rows[1] == [1, "쪽 바로 가기", 1] and rows[2] == [2, "1–10쪽", 1] and len(rows) == 42
+    found = [r[:3] for r in pdf_outline.entries({40: [[3, "제1장"]]}, 400)]
+    assert found[0] == [1, "제1장", 40] and found[1] == [1, "쪽 바로 가기", 1] and found[2] == [2, "1–10쪽", 1] and len(found) == 42
+
+
+def test_scraps_below_the_sections_are_left_out_but_drugs_stay():
+    chapters = {n: [[3, f"제{n}장 가나"], [5, "所屬"], [5, "一, 산을 보는 법"], [5, "이렇게 한다고,"], [5, "東 西 南 北"]] for n in range(1, 5)}
+    assert [r[1] for r in pdf_outline.rows_of(chapters, 9)][:2] == ["제1장 가나", "一, 산을 보는 법"] and len(pdf_outline.rows_of(chapters, 9)) == 8
+    drugs = {n: [[5, name]] for n, name in enumerate(("人蔘", "黃芪", "白朮", "266中醫藥論選", "各論一·植物藥類 265"), 1)}
+    assert [r[1] for r in pdf_outline.rows_of(drugs, 9)] == ["人蔘", "黃芪", "白朮"]
+
+
+def test_names_in_hangul():
+    names = {"第二卷 靑山經및 靑水要語": "제2권 청산경 및 청수요어", "第三節 內說下": "제3절 내설하", "十二, 觀山法": "12. 관산법", "第一〇章": "제10장", "二十四山法": "이십사산법",
+             "제3장 산": "제3장 산", "① 圓形石": "① 원형석", "書誌略說": "서지약설", "第六問. 八方": "제6문. 팔방"}
+    assert {k: pdf_outline.in_hangul(k) for k in names} == names
+    assert [pdf_outline.number(t) for t in ("一", "十二", "一〇六", "二十四", "百二", "上", "12", "산")] == [1, 12, 106, 24, 102, 1, 12, None]
+
+
+def test_colour_and_weight_tell_the_levels(tmp_path):
+    source, work, _read = book(tmp_path, True)
+    for n, title in ((1, "第一卷 山"), (5, "第一章 水")):
+        path = work / "readings" / f"p{n:03d}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        put(record, title)
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    searchable(source, work, tmp_path / "out.pdf")
+    with pymupdf.open(tmp_path / "out.pdf") as pdf:
+        found = {title: (level, style["color"], style.get("bold")) for level, title, _page, style in pdf.get_toc(simple=False)}
+    assert found["제1권 산"][0] == 1 and found["제1장 수"][0] == 2 and found["제1권 산"][2] and found["제1장 수"][2]
+    orange, red, (blue, bold) = found["제1권 산"][1], found["제1장 수"][1], pdf_outline.LOOKS[pdf_outline.SECTION]
+    assert orange[0] > .8 > orange[1] > .3 and red[0] > .8 and red[1] < .1 and blue[2] > .8 and blue[0] < .1 and bold
 
 
 def test_noise_is_no_title():
     assert pdf_outline._title("| ~ 2 ^") == "" and pdf_outline._title("12") == "" and pdf_outline._title("■ 凡例") == "凡例"
     assert len(pdf_outline._title("산" * 200)) == 60
+
+
+def titles(*pages, **more):
+    return [[r[0], r[1], r[2]] for r in rows(*pages, **more)]
+
+
+def test_the_page_behind_the_contents_keeps_its_headings():
+    contents = reading(1, "목차", "제1부 산 …… 2", "제1장 가람 …… 2", "제1절 나루 …… 2", "제2절 다리 …… 4", "제2장 라일 …… 6")
+    found = titles(contents, reading(2, "제1부 산", "제1장 가람", "제1절 나루", BODY, BODY, BODY), reading(4, "제2절 다리", BODY), reading(6, "제2장 라일", BODY))
+    assert found == [[1, "목차", 1], [1, "제1부 산", 2], [2, "제1장 가람", 2], [3, "제1절 나루", 2], [3, "제2절 다리", 4], [2, "제2장 라일", 6]]
+
+
+def test_contents_run_on_without_dots():
+    pages = [reading(3, "차례", "제1장 산의 모양 10", "제2장 물의 모양 20", "제3장 바람의 모양 30"), reading(4, "제4장 땅의 모양 40", "제5장 하늘의 모양 50"),
+             reading(5, "제6장 사람의 모양 60", "찾아보기 75"), reading(12, "제1장 산의 모양", BODY)]
+    assert titles(*pages) == [[1, "목차", 3], [1, "제1장 산의 모양", 12]]
+
+
+def test_other_ways_to_name_a_chapter():
+    assert titles(reading(1, "1장 산의 모양", BODY), reading(4, "2장 물의 모양", BODY)) == [[1, "1장 산의 모양", 1], [1, "2장 물의 모양", 4]]
+    assert titles(reading(1, "PART II Water", BODY), reading(2, "Chapter 1 Rivers", BODY), reading(4, "Chapter 2", BODY)) == [[1, "PART II Water", 1], [2, "Chapter 1 Rivers", 2], [2, "Chapter 2", 4]]
+    assert titles(reading(1, "상권", BODY), reading(2, "제1장 총론", BODY), reading(4, "하권", BODY), reading(5, "제1장 총론", BODY)) == [
+        [1, "상권", 1], [2, "제1장 총론", 2], [1, "하권", 4], [2, "제1장 총론", 5]]
+    assert pdf_outline.rows_of({1: [[3, "산의 모양"], [4, "봉우리"]], 4: [[3, "물의 모양"]]}, 9) == [[1, "산의 모양", 1, "장"], [2, "봉우리", 1, "분류"], [1, "물의 모양", 4, "장"]]
+
+
+def test_a_name_on_the_next_line_belongs_to_its_chapter():
+    assert titles(reading(1, "제1장", "산과 물의 모양", BODY), reading(5, "第三章 땅과", "하늘의 모양", BODY)) == [[1, "제1장 산과 물의 모양", 1], [1, "第三章 땅과 하늘의 모양", 5]]
+    assert titles(reading(1, "제1장", "산과 물의 모양", BODY), heads={1: [[3, "제1장"], [3, "산과 물의 모양"]]}) == [[1, "제1장 산과 물의 모양", 1]]
+
+
+def test_words_like_a_chapter_are_none():
+    for text in ("제1부대의 이동", "제2권역 개발 계획", "제3편집실", "제3절기", "제3장 참조", "제3장 제2절에서 본", "제3장에서는 산을", "제4장이라 하는 것", "제2권 제3호"):
+        assert pdf_outline.named(text) is None, text
+
+
+def test_every_kind_of_contents_and_index_is_found():
+    for name in ("내용 차례", "세부 목차", "상세목차", "Table of Contents", "목 차 (하권)", "目 錄"):
+        assert titles(reading(2, name, "산 1", "물 5"), reading(9, BODY)) == [[1, "목차", 2]], name
+    assert titles(reading(2, "목차", "산 1", "물 5"), reading(3, "표 차례", "표 1 산 7", "표 2 물 9"), reading(9, BODY)) == [[1, "목차", 2], [1, "표 차례", 3]]
+    for name in ("인명 찾아보기", "찾아보기(인명)", "색인(索引)", "INDEX OF NAMES", "처방명 색인"):
+        assert titles(reading(1, BODY), reading(9, name, "산 1", "물 5")) == [[1, name, 9]], name
+    assert titles(reading(1, BODY), reading(8, "인명 색인", "갑 1"), reading(9, "찾아보기", "산 1")) == [[1, "인명 색인", 8], [1, "찾아보기", 9]]
+
+
+def test_no_reading_and_no_original_can_break_the_pdf(tmp_path):
+    pdf = pymupdf.open()
+    for _ in range(30):
+        pdf.new_page()
+    records = [reading(1, "제1부 산", BODY), reading(2, "제1장 산 \ud800\x00", BODY), reading(3, "제1절 봉우리", BODY), reading(5, "제2장 물", BODY)]
+    for own in ([[1, "제1장 산", 2]], [[1, "제1부 산", 1]], [[1, "판권", 30]], []):
+        pdf.set_toc(own)
+        found, _from = pdf_outline.make(records, pdf, tmp_path, None)
+        dressed = pdf_outline.dress(found)
+        pdf.set_toc(dressed)
+        toc = pdf.get_toc()
+        assert [t for _l, t, _p in toc if t != "판권"] == ["제1부 산", "제1장 산", "제1절 봉우리", "제2장 물"] and [r[0] for r in toc][:4] == [1, 2, 3, 2]
+    pdf.set_toc([[1, "책", 1], [2, "제1장 산", 5], [2, "제2장 물", 8]])
+    found, _from = pdf_outline.make([reading(2, "목차", "산 5", "물 8")], pdf, tmp_path, None)
+    assert [r[:3] for r in found] == [[1, "책", 1], [2, "목차", 2], [2, "제1장 산", 5], [2, "제2장 물", 8]]
