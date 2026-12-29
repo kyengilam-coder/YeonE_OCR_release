@@ -257,7 +257,8 @@ def structure_output_records(records, doc, *, log=print, dpi=150):
     output, total, pages = [], 0, 0
     for record in records:
         regions = (record.get("merged") or {}).get("regions") or []
-        if (record.get("mode") != "horizontal_zh" or record.get("image_frame") != "full-page"
+        from_ai = ((record.get("local_first") or {}).get("ai_page") or {}).get("used")
+        if (record.get("mode") != "horizontal_zh" or record.get("image_frame") != "full-page" or from_ai   # its boxes are guesses: page_figures looks at the page
                 or not any(region.get("kind") in TEXT_LINE_KINDS and classify(line_text(region)) == "strong"
                            for region in regions)):
             output.append(record)

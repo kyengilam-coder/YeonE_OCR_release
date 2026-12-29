@@ -4,11 +4,12 @@ Text is what stands in lines with clear gutters between them. Whatever else cove
 directions is a picture: a ring of characters, a compass, a map, a family tree, an engraving, a photograph."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
 WORK = 1400                                              # longest side of the page while it is looked at
-VERSION = 1
+VERSION = 4
 WHOLE = (0.0, 0.0, 1.0, 1.0)
 INSIDE = "그림_속_글.txt"
 SCALE = re.compile(r"(?:[\d.,]+\s*(?:cm|mm|㎝|㎜|μm|um)\s*)+")  # the bar beside a photograph
@@ -257,6 +258,71 @@ def _squares(inked, parts=4):
     return None
 
 
+def _bars(inked, em):
+    """Filled bars of a chart: most of the ink stands in a few solid rectangles, which rows of type never do."""
+    import cv2
+    import numpy as np
+    solid = cv2.morphologyEx(inked.astype("uint8"), cv2.MORPH_OPEN, np.ones((max(3, round(0.8 * em)),) * 2, np.uint8))
+    if solid.sum() < 0.45 * inked.sum():
+        return False
+    _count, _marks, stats, _c = cv2.connectedComponentsWithStats(solid, connectivity=4)
+    return sum(area > 0.9 * w * h and area > 1.5 * em * em for _x, _y, w, h, area in stats[1:].tolist()) >= 3
+
+
+def _thin(inked, em):
+    """Drawn with a fine pen: large type of this height has strokes several times as wide (a small structural formula)."""
+    import cv2
+    import numpy as np
+    if min(inked.shape) < 3 * em or not 0 < inked.mean() <= 0.14:
+        return False
+    deep = cv2.distanceTransform(np.pad(inked, 1).astype("uint8"), cv2.DIST_L2, 3)
+    return 2 * float(np.percentile(deep[deep > 0], 90)) < 0.055 * min(inked.shape)
+
+
+def _heading(inked, em):
+    """A few large characters set wide apart, with the rule printed under or over them."""
+    import cv2
+    import numpy as np
+    high, wide = inked.shape
+    rule = cv2.morphologyEx(inked.astype("uint8"), cv2.MORPH_OPEN, np.ones((1, round(1.1 * high)), np.uint8))    # it may slant a little
+    bare = inked & ~(cv2.dilate(rule, np.ones((5, 3), np.uint8)) > 0)
+    down = np.flatnonzero(bare.sum(1) > 0.02 * wide)
+    if not len(down) or wide < 2 * high:
+        return False
+    bare = bare[down[0]:down[-1] + 1]
+    across = np.flatnonzero(np.diff(np.concatenate(([0], bare.any(0).astype("int8"), [0]))))
+    parts = [bare[:, a:b] for a, b in zip(across[::2], across[1::2]) if b - a > 0.3 * em]
+    marks = [p for p in parts if min(p.shape) > 0.5 * len(bare) and max(p.shape) < 1.6 * len(bare)]
+    return (2 <= len(marks) <= 12 and len(marks) == len(parts) and len(bare) > 1.4 * em
+            and all(0.16 < p.mean() < 0.8 for p in marks))
+
+
+def _beside_type(inked, box, others, ink):
+    """Some characters of a line of large type that touch each other: the rest of the line stands level beside them."""
+    x0, y0, x1, y1 = box
+    high = y1 - y0
+    if x1 - x0 < 1.3 * high or inked.mean() < 0.2:
+        return False
+    return any(abs(b - y0) < 0.2 * high and abs(d - y1) < 0.2 * high and 0 <= max(a - x1, x0 - c) < 2 * high and ink[b:d, a:c].mean() > 0.18
+               for a, b, c, d in others if (a, b, c, d) != tuple(box))
+
+
+def _arrow(level, a, b, em):
+    """Two drawings level with each other and an arrow from one to the other: one reaction."""
+    a, b = sorted((a, b))
+    top, bottom = max(a[1], b[1]), min(a[3], b[3])
+    if not -em < b[0] - a[2] < 12 * em or bottom - top < 0.6 * max(a[3] - a[1], b[3] - b[1]):
+        return False
+    left = max(a[0], round(a[2] - 9 * em))                # the arrow may have been taken with the drawing before it
+    return any(q - p > 3 * em and left + q > a[2] - em for row in level[top:bottom, left:b[0]] if row.any() for p, q in _spans(row))
+
+
+def _spans(row):
+    import numpy as np
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], row.astype("int8"), [0]))))
+    return zip(edges[::2].tolist(), edges[1::2].tolist())
+
+
 def _near(a, b, gap):
     """Parts of one drawing: next to each other, and level with each other in the other direction."""
     across = min(a[2], b[2]) - max(a[0], b[0])
@@ -348,6 +414,7 @@ def find(image, names=False):
         _count, marks, stats, _c = cv2.connectedComponentsWithStats(near, connectivity=8)
         here = [tuple(int(v) for v in (x, y, x + w, y + h)) for x, y, w, h, _a in stats[1:]]
         if not boxes:
+            tight = here
             own = (marks > 0) & ink
             total, text = np.bincount(marks[own], minlength=len(stats)), np.bincount(marks[own & lines], minlength=len(stats))
             boxes = [box for k, box in enumerate(here, 1) if text[k] <= 0.5 * total[k]] or [(0, 0, 0, 0)]      # words of a line are no labels
@@ -364,14 +431,15 @@ def find(image, names=False):
                 if not _tinted(small[y0:y1, x0:x1], scale):
                     found.append((x0, y0, x1, y1))
                 continue
-            if min(wide, high) < 7 * em and _title(inked, em):
+            fine = _thin(inked, em)
+            if not fine and (min(wide, high) < 7 * em and _title(inked, em) or _set_large(inked) or _heading(inked, em)
+                             or _beside_type(inked, (x0, y0, x1, y1), here, ink)):
                 continue
-            if _set_large(inked):
-                continue
-            if inked.sum() < 0.3 * em * em or _gutters(inked, em) >= 0.6 and not _around_nothing(inked, em):
+            if inked.sum() < 0.3 * em * em or _gutters(inked, em) >= 0.6 and not _around_nothing(inked, em) and not _bars(inked, em):
                 continue
             parts = cv2.connectedComponents(inked.astype("uint8"))[0] - 1
-            if not _large_type((x0, y0, x1, y1), here, em, parts):
+            beside = here + [b for b in tight if here is not tight and not _near(b, (x0, y0, x1, y1), 0)]     # the loose look may have joined them
+            if fine or not _large_type((x0, y0, x1, y1), beside, em, parts):
                 found.append((x0, y0, x1, y1))
     apart = ink & ~lines
     for x0, y0, x1, y1 in found:
@@ -390,12 +458,16 @@ def find(image, names=False):
     for box in merged:                                    # what stands inside it or touches it belongs to it
         for a, b, c, d in boxes:
             inside = max(0, min(c, box[2]) - max(a, box[0])) * max(0, min(d, box[3]) - max(b, box[1]))
-            if inside > (0.5 if max(c - a, d - b) > 4 * em else 0.08) * (c - a) * (d - b):      # a label is not cut through
+            if inside > (0.5 if max(c - a, d - b) > 8 * em else 0.08) * (c - a) * (d - b):      # a label is not cut through
                 box = min(box[0], a), min(box[1], b), max(box[2], c), max(box[3], d)
         while hit := next((m for m in whole if _near(box, m, 0) and _one(box, m, em)), None):
             whole.remove(hit)
             box = min(box[0], hit[0]), min(box[1], hit[1]), max(box[2], hit[2]), max(box[3], hit[3])
         whole.append(box)
+    level = _rules(ink, em)[0] if len(whole) > 1 else None
+    while pair := next(((a, b) for i, a in enumerate(whole) for b in whole[:i] if _arrow(level, a, b, em)), None):
+        a, b = pair
+        whole = [box for box in whole if box not in pair] + [(min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))]
     if any((c - a) * (d - b) > 0.85 * width * height for a, b, c, d in whole):       # the whole page: a picture, or the grain of the paper
         return [WHOLE] if cv2.blur(small, (round(3 * em) | 1,) * 2).std() > 12 else []
     if names:
@@ -425,36 +497,66 @@ def cut(image, box):
 
 def _figures_of(record, load_image, folder, stamp):
     """[{"box", "file"}] of one page, looked for once and kept beside the reading."""
+    from . import page_structure
     number, vertical = record["pdf_page"], record.get("mode") == "vertical"
+    lines = [t for _i, t in page_structure._texts(record) or ()] if page_structure.eligible(record) and not vertical else []
+    page = [stamp(record), vertical, hashlib.sha256("\n".join(lines).encode()).hexdigest() if lines else ""]
     kept = folder / f"p{number:03d}.json"
     try:
         saved = json.loads(kept.read_text(encoding="utf-8"))
-        if saved["version"] == VERSION and saved["page"] == [stamp(record), vertical] and all((folder / item[k]).is_file() for item in saved["figures"] for k in ("file", "map")):
+        if saved["version"] == VERSION and saved["page"] == page and all((folder / item[k]).is_file() for item in saved["figures"] for k in ("file", "map")):
             return saved["figures"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     out = []
     with load_image(record) as image:
         boxes = find(image, names=vertical)                                    # across the page the name is a line of its own
-        grids = []
+        grids, broken, found_first, tables = [], [], list(boxes), ((), ())
+        if lines and boxes != [WHOLE]:
+            from .page_tables import unfinished
+            try:
+                broken, *tables = unfinished(image, lines)
+            except Exception:                                                   # the pictures of the page do not depend on it
+                broken = []
         if boxes and boxes != [WHOLE]:
-            from .page_tables import find_tables
-            grids = [t.box for t in find_tables(image)]
+            from .page_tables import _straight, find_tables
+            grids = [t.box for t in find_tables(_straight(image) or image)]
             width, height = image.size
             grids = [(a / width, b / height, c / width, d / height) for a, b, c, d in grids]
             if not vertical:                                                    # these become tables of the document
                 boxes = [b for b in boxes if not any(_share(b, g) > 0.5 for g in grids)]
+        whole_tables = []
+        for grid in broken:                                                     # a table that would come out wrong: as it is printed
+            whole = grid
+            for box in [b for b in found_first if _share(b, grid) > 0.5 or _share(grid, b) > 0.5]:      # with the labels round a chart
+                whole = min(whole[0], box[0]), min(whole[1], box[1]), max(whole[2], box[2]), max(whole[3], box[3])
+            boxes = [b for b in boxes if _share(b, whole) <= 0.5]
+            pad = 0.004
+            whole = max(0, whole[0] - pad), max(0, whole[1] - pad), min(1, whole[2] + pad), min(1, whole[3] + pad)
+            boxes.append(whole)
+            whole_tables.append(whole)
+        boxes = sorted(boxes, key=lambda b: (b[1], b[0]))
+        inside = [((), box) for box in boxes]
+        if lines and boxes and boxes != [WHOLE]:
+            from .page_tables import read_inside
+            try:
+                inside = read_inside(image, [(box, box in whole_tables) for box in boxes], lines, tables)
+            except Exception:                                                   # the labels stay in the text as well
+                pass
         folder.mkdir(parents=True, exist_ok=True)
         spread = f"p{number:03d}-map.png"
         if boxes:
             faint = ink_map(image)
             _save(folder / spread, lambda path: faint.save(path, "PNG"))
-        for k, box in enumerate(boxes, 1):
+        for k, (box, (run, wide)) in enumerate(zip(boxes, inside), 1):
             name = f"p{number:03d}-{k}.jpg"
-            part = cut(image, box)
+            table = box in whole_tables
+            part = cut(image, box := wide)
             _save(folder / name, lambda path: part.save(path, "JPEG", quality=91))
-            out.append({"box": [round(v, 4) for v in box], "file": name, "map": spread, "drawn": drawn(image, box), "text": any(_share(box, g) > 0.5 for g in grids)})
-    text = json.dumps({"version": VERSION, "page": [stamp(record), vertical], "figures": out})
+            out.append({"box": [round(float(v), 4) for v in box], "file": name, "map": spread, "drawn": table or drawn(image, box),
+                        "text": not table and any(_share(box, g) > 0.5 for g in grids), **({"read": list(run)} if run else {})})
+    page[0] = stamp(record)                              # the picture of the page may have been drawn only now
+    text = json.dumps({"version": VERSION, "page": page, "figures": out})
     _save(kept, lambda path: path.write_text(text, encoding="utf-8"))
     return out
 
@@ -618,7 +720,7 @@ def mark(records, load_image, folder, *, stamp=lambda _record: "", stop=lambda: 
                 found = [item for item in found if not of_text({**item, "map": str(folder / item["map"])}, lines)]
             if found:
                 record["_page_figures"] = [{"box": item["box"], "file": str(folder / item["file"]), "map": str(folder / item["map"]), "drawn": bool(item.get("drawn")),
-                                             "keep": bool(item.get("text")) or corrected(record)} for item in found]
+                                             "keep": bool(item.get("text")) or corrected(record), **({"read": item["read"]} if "read" in item else {})} for item in found]
                 count += len(found)
     if failed:
         log(f"주의: {', '.join(map(str, sorted(failed)[:20]))}쪽은 그림이 있는지 확인하지 못했습니다.")

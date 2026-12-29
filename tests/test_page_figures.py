@@ -256,3 +256,29 @@ def test_labels_round_a_diagram_leave_the_text_but_a_list_stays():
 def test_a_picture_stands_where_its_labels_were_read():
     lines = [(0.8, 0.1, 0.84, 0.9), None, None, (0.2, 0.1, 0.24, 0.9)]
     assert pf.settle(lines, [(0.4, 0.3, 0.6, 0.6)], True, {1, 2})[1] == [3]
+
+
+def test_large_type_of_a_title_is_no_drawing():
+    page = Page(False)
+    big = ImageFont.truetype(str(FONT), 84)
+    for text in ("목 차", "제1장 약리"):
+        page.draw.rectangle((0, 0, W, H), fill=246)
+        page.at, page.lines = 0, []
+        page.draw.text((W / 2, 260), text, font=big, fill=20, anchor="mm")
+        page.fill([(90, 180, 910, 340)])
+        assert pf.find(page.image) == []
+
+
+def test_a_name_in_latin_letters_never_leaves_with_a_drawing():
+    from yeone_ocr import page_structure as ps
+    page = Page(False)
+    page.draw.ellipse((330, 500, 670, 760), outline=20, width=4)
+    page.draw.line((330, 630, 670, 630, 500, 500), fill=20, width=4)
+    page.fill([(320, 490, 680, 830)])
+    page.draw.text((500, 800), "cinnamaldehyde", font=page.font, fill=20, anchor="mm")
+    above = [t for t, b in page.lines if b[0] < 340]
+    texts = above + ["OH", "cinnamaldehyde"] + [t for t, b in page.lines if b[0] >= 340]
+    record = {"pdf_page": 1, "_page_figures": [{"box": list(b), "file": "x", "drawn": True, "keep": False} for b in pf.find(page.image)]}
+    assert record["_page_figures"]
+    ps.around_figures(record, [(f"local-line-{k}", t) for k, t in enumerate(texts)], lambda _n: page.image)
+    assert len(above) + 1 not in record["_inside_figures"]

@@ -56,6 +56,8 @@ def _cut(texts, counts):
             # closing marks belong to the paragraph before, opening ones to the next
             while end < len(whole) and not whole[end].isalnum() and whole[end] not in "\n『「《〈〔［[(（“‘□■◇◆○●◎":
                 end += 1
+        if 0 < end < len(whole) and whole[end - 1].isdigit() and whole[end].isdigit():
+            raise ValueError("문단 경계가 숫자 가운데에 놓여 기본 편집을 유지")      # a page number would take the next entry's digits
         out.append(re.sub(r"\s*\n\s*", "", whole[at:end]).strip())
         at = end
     return out

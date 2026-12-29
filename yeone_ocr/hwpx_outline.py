@@ -69,6 +69,33 @@ def put(node, name, taken=()):
     return name
 
 
+def page_names(outline, pages):
+    """[[bookmark]] for each of the pages, from the bookmarks [level, title, page] of the PDF."""
+    taken, out = set(), {number: [] for number in pages}
+    for row in outline:
+        depth, title, page = row[0], " ".join(str(row[1]).split()), row[2]
+        if page not in out or not title or re.fullmatch(r"\d+쪽", title):      # a book whose headings were not found
+            continue
+        name = rules.named(title)
+        stem = label(depth, title, name[1] if name else LIST if depth == 1 else ITEM)
+        text, count = stem, 1
+        while text in taken:
+            count += 1
+            text = f"{stem} ({count})"
+        taken.add(text)
+        out[page].append(text)
+    return [out[number] for number in pages]
+
+
+def put_plain(xml, node, names):
+    """Bookmarks at the head of a paragraph made with this XML library."""
+    at = max((k + 1 for k, r in enumerate(node) if r.tag == HP + "run" and r.find(HP + "secPr") is not None), default=0)
+    for name in reversed(names):
+        run = xml.Element(HP + "run", charPrIDRef=node[0].get("charPrIDRef", "0") if len(node) else "0")
+        xml.SubElement(xml.SubElement(run, HP + "ctrl"), HP + "bookmark", name=name)
+        node.insert(at, run)
+
+
 def _set_as_text(items):
     """Chapters that were set as plain text: only where the numbers of the headings around them leave the place open."""
     heads = [(k, rules.named(text)) for k, (_n, role, text) in enumerate(items) if role in _LEVELS and text]

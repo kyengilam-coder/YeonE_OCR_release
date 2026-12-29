@@ -221,3 +221,126 @@ def test_an_index_goes_on_over_the_page_and_a_title_may_stand_below_the_book_nam
     pages = plan({1: _printed("찾아보기", *index), 2: _printed(*index), 3: _printed("인구 120", "면적 300", "가구 45")})
     assert pages[1][0] == pages[2][0] == "색인" and (3 not in pages or pages[3][0] != "색인")
     assert plan({1: _printed("산과 물의 책", "차례", "제1장 산 1", "제2장 물 9", "제3장 바람 12")})[1][0] == "차례"
+
+
+def columns_of(left, right, start):
+    """A contents page in two columns whose lines were read one column after the other."""
+    entry = lambda k, name: f"{start + k}. {name}…{10 + 2 * (start + k)}"
+    names = [entry(k, n) for k, n in enumerate(left + right)]
+    image = page([(0, t, 1) for t in names[:len(left)]], width=1400)
+    beside = page([(0, t, 1) for t in names[len(left):]], width=700)
+    image.paste(beside, (700, 0))
+    return image, names
+
+
+def test_a_contents_in_two_columns_keeps_each_entry_with_its_own_page():
+    left, right = ["人參", "黃耆", "白朮", "甘草", "茯苓", "山藥"], ["當歸", "川芎", "芍藥", "地黃", "阿膠", "龍眼"]
+    image, texts = columns_of(left, right, 1)
+    source = read([(0, t, 1) for t in ["目次", *texts]])
+    top = Image.new("L", (1400, 1500), 255)
+    top.paste(page([(0, "目次", 1)], width=1400, height=190, left=640), (0, 0))
+    top.paste(image, (0, 100))
+    done = copy.deepcopy(source)
+    ps.structure_records([done], lambda _n: top)
+    rows = [text_of(done, r["id"]) for r in done["merged"]["regions"]]
+    entries = [r for r in rows if "\t" in r]
+    assert [e.split("\t")[-1].strip("()") for e in entries] == [str(10 + 2 * k) for k in range(1, 13)]
+    assert all(name in entry for name, entry in zip(left + right, entries))
+
+
+@pytest.mark.parametrize("first, second, whole", (
+    ("지실을 배합하여", "지갈을 쓴다", "지실을 배합하여 지갈을 쓴다"),
+    ("여러 처방에", "들어 있는 약", "여러 처방에 들어 있는 약"),
+    ("약을 배합하여", "야 한다", "약을 배합하여야 한다"),
+    ("앞의 말", "【약리】 뒤의 말", "앞의 말 【약리】 뒤의 말")))
+def test_endings_that_surely_close_a_word_keep_their_space(first, second, whole):
+    assert ps.join_lines([first, second]) == whole
+
+
+def test_a_syllable_that_may_belong_to_the_ending_is_not_forced_apart():
+    assert not ps._parted("이 처방에", "서는 뺀다") and not ps._parted("약을 배합하여", "야 한다") and not ps._parted("약이 있어", "서 좋다")
+
+
+def test_page_numbers_that_go_back_are_counted():
+    rows = lambda refs: [type("G", (), {"text": f"이름\t({n})"})() for n in refs]
+    assert ps._falls(rows([3, 5, 8, 12])) == 0 and ps._falls(rows([3, 8, 5, 12, 9])) == 2
+
+
+def test_an_index_with_slashes_and_letters_over_its_groups_is_an_index():
+    names = ["Angelica", "Astragalus", "Atractylodes", "Bupleurum", "Cinnamomum", "Citrus", "Coptis", "Glycyrrhiza"]
+    texts, k = ["찾아보기"], 0
+    for head, count in (("〔 A 〕", 3), ("〔 B 〕", 1), ("〔 C 〕", 3), ("〔 G 〕", 1)):
+        texts += [head] + [f"{n} / {20 + k + i}" for i, n in enumerate(names[k:k + count])]
+        k += count
+    source = read([(0, t, 1) for t in texts])
+    ps.structure_records([source], lambda _n: page([(0, t, 1) for t in texts]))
+    rows = [text_of(source, r["id"]) for r in source["merged"]["regions"]]
+    assert [r.split("\t")[0].strip() for r in rows if "\t" in r] == names
+
+
+def test_a_chapter_over_a_numbered_large_line_stands_alone():
+    lines = [ps.Line(t, k) for k, t in enumerate(["第三篇 補氣論", "一, 人參", "① 味甘微寒", *[LINE] * 6])]
+    for line in lines[:2]:
+        line.size = 1.4
+    assert ps.titled(lines, True) == {id(lines[0]): "장제목"}
+    image = page([(0, "第三篇 補氣生血論", 1), (0, "① " + LINE[:-2], 1), *[(0, LINE, 1)] * 6])
+    done = ps.plan({1: ps.measure(image, ["第三篇 補氣生血論", "① " + LINE[:-2], *[LINE] * 6], "horizontal")})[1][2]
+    assert done[0].role == "장제목" and done[0].text == "第三篇 補氣生血論"
+
+
+def test_a_sentence_over_the_page_does_not_hide_a_chapter_before_a_new_item():
+    texts = ["제3장 補氣生血安神明目", "① 味甘微寒主補五臟安精神", "定魂魄止驚悸除邪氣明目開心", "益智久服輕身延年生於山谷中"]
+    lines = [ps.Line(t, k) for k, t in enumerate(texts)]
+    assert id(lines[0]) in ps.titled(lines, True)
+    assert id(lines[0]) not in ps.titled([lines[0], *lines[2:]], True)
+
+
+@pytest.mark.parametrize("below", ("26. 腎年에", "제1절 章法石物節과 肝三"))
+def test_a_chapter_as_long_as_the_lines_stands_alone_over_a_new_item(below):
+    texts = ["제4장 下圖山節日溫에 關하여火湯", below, "水左에 土物에 肺論을 나무를 兩肝", "는 熱炒에 方升의 氣東의 깊다 三", "를 물은 달고 산은 經花을 흔든다."]
+    lines = [ps.Line(t, k) for k, t in enumerate(texts)]
+    assert id(lines[0]) in ps.titled(lines, True)
+
+
+def test_a_chapter_named_in_the_contents_is_a_title_in_any_type():
+    contents = ["목 차", "제1권 산과 물····1", "제1장 땅의 높이····1", "제1절 바람  6", "제2장 본다  8"]
+    text = ["제2장 본다", "총론 가을에 그 깊다", "잎은 가을에 따뜻하고 글을 물은 그 따뜻하", "다 말린다 지나 뒷사람을 깊.", "뿌리는 하늘을 높고 제2장 본다 하였다."]
+    pages = {n: [ps.Line(t, k) for k, t in enumerate(texts)] for n, texts in ((2, contents), (10, text))}
+    ps._find_listed(pages)
+    assert [l.listed for l in pages[10]] == [True, False, False, False, False] and not any(l.listed for l in pages[2])
+    assert list(ps.titled(pages[10])) == [id(pages[10][0])]
+
+
+def test_words_that_point_to_a_chapter_are_no_title():
+    lines = [ps.Line(t, k) for k, t in enumerate(["제1권 산과 물", "第三章을 보라", "제1장 땅의 높이", "(一) 바람이 불고 골짜기를 지난다", "잎."])]
+    roles = {g.text: g.role for g in ps._plain_groups(lines, {})}
+    assert roles["第三章을 보라"] == "본문" and roles["제1권 산과 물"] == roles["제1장 땅의 높이"] == "장제목"
+
+
+def test_a_chapter_over_a_page_whose_text_goes_on_is_told_by_its_length():
+    """A sentence that goes on fills its first line; a line that stops well before the edge without an end is a title."""
+    text = ["지나 깊다 胃論에 章丸가 하늘을 兩散는 골짜", "기를 月兩은 花酸가 그 上根에 木年이 깊다 산", "맛은 苦冬는 丸物은 兩水를 따뜻하고 火花은", "지나 北草가 短兩는 南血은 法長을 약재는 冬."]
+    for title, wanted in (("제2장 物血圖春火秋風木", True), ("제2장 物血圖春火秋風木을 약재는 산은 물은", False)):
+        lines = [ps.Line(t, k) for k, t in enumerate([title, *text])]
+        assert (id(lines[0]) in ps.titled(lines, True)) is wanted
+
+
+def test_a_volume_right_over_its_first_chapter_is_a_title_whatever_it_says():
+    texts = ["卷之十三 성질은 그 가르쳤다", "第一篇 땅에 말린다", "옛사람은 물은 옛사람은 캐고 성질은 뿌리는", "있고 지나 지나 약재는 높고."]
+    lines = [ps.Line(t, k) for k, t in enumerate(texts)]
+    assert set(ps.titled(lines, True)) == {id(l) for l in lines[:2]} and ps._sure(lines)
+    assert [g.role for g in ps._plain_groups(lines, {})][:2] == ["장제목", "장제목"]
+    lines[1].text = "제3장에서 말한다"
+    assert not ps.titled(lines, True)
+
+
+def test_a_page_of_no_clear_make_up_keeps_its_title_and_its_lines():
+    texts = ["第二章 湯血日南兩圖", "第三章을 보라", "溫書寒經月冬熱章煎炒火肺方在山中", "山 水", "藥根", "木 石", "春夏"]
+    kind, _columns, groups = ps.plan({1: [ps.Line(t, k) for k, t in enumerate(texts)]})[1]
+    assert kind == "본문" and [g.text for g in groups] == texts and [g.role for g in groups] == ["장제목"] + ["본문"] * 6
+
+
+def test_a_line_that_points_elsewhere_between_a_volume_and_its_chapter():
+    texts = ["卷之二 風人炒合", "제二卷을 보라", "第一篇 書山肺春肺南月과 法炒", "맛은 바람이 산은 골짜기를 물은 하늘을 지나", "나무를 흔든다."]
+    lines = [ps.Line(t, k) for k, t in enumerate(texts)]
+    assert [id(l) in ps.titled(lines) for l in lines] == [True, False, True, False, False]

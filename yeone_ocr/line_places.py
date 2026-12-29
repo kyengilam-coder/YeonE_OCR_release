@@ -181,9 +181,14 @@ def _gutter(ink, em, lists=False):
     if right.any(1).sum() < 3 * em and np.flatnonzero(right.any(0))[0] + x - np.flatnonzero(left.any(0))[-1] < 1.3 * em:
         return None                                      # the space of one entry before its leader
     # The lines of a column begin below each other; what follows a gap between words does not.
-    rows = right[right.any(1)]
-    if (rows.argmax(1) < rows.argmax(1).min() + 2 * em).mean() < 0.5:
-        return None
+    if lists:                                            # line by line: a row may hold no more than the top of a page number
+        starts = np.array([right[p:q].any(0).argmax() for p, q in _runs(right.any(1)) if q - p > 0.4 * em])
+        if not starts.size or (starts < starts.min() + 3 * em).mean() < 0.5:
+            return None
+    else:
+        starts = right[right.any(1)].argmax(1)
+        if (starts < starts.min() + 2 * em).mean() < 0.5:
+            return None
     # Most of the page set in two columns needs fewer lines than a band somewhere in it.
     enough = 4 if ink[a:b].sum() > 0.95 * ink.sum() else 6
     if not lists and len([1 for p, q in _runs(right.sum(1) > 0.1 * em) if q - p > 0.4 * em]) < enough:

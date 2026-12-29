@@ -135,6 +135,24 @@ class SearchablePdf(unittest.TestCase):
         self.assertIn("香蕾", text_layer(done, 1).plain())                   # 남겨 둔 다른 OCR 은 증인으로 계속 읽힌다
         self.assertIn(HLINES[0], "".join(text_layer(done, 1, own=True).plain().split()))
 
+    def test_a_page_whose_places_are_crushed_is_filled_evenly(self):
+        pdf, _truth = scan(self.tmp, HLINES * 3, vertical=False)
+        texts = ["、、書五五服五五論", *HLINES, "、、書五五服五五論", *HLINES]
+        pr = PageReading.model_validate({"pdf_page": 1, "regions": [
+            {"id": f"local-line-{k}", "kind": "본문", "bbox": [1, 1, 900, 3], "reading_direction": "가로",
+             "paragraphs": [{"columns": [{"text": t}]}]} for k, t in enumerate(texts)]})
+        doc = pymupdf.open(pdf)
+        try:
+            img, _dpi = page_image(doc, 1)
+            out = self.tmp / "even.pdf"
+            st = TL.searchable_pdf(doc, [1], lambda n: (pr, img, page_frame(doc, 1), False), out, log=lambda *a: None, spread={1})
+        finally:
+            doc.close()
+        self.assertEqual((st["pages"], st["mismatch"]), (1, []))
+        with pymupdf.open(out) as saved:
+            read = "".join(saved[0].get_text().split())
+        self.assertEqual(sorted(read), sorted("".join(texts)))
+
     def test_page_with_visible_text_is_skipped(self):
         doc = pymupdf.open(); doc.new_page(width=200, height=200).insert_text((20, 40), "visible", fontsize=12)
         pdf = self.tmp / "born.pdf"; doc.save(pdf); doc.close()

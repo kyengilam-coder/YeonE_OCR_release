@@ -8,6 +8,7 @@ When the two do not fit, nothing is changed and the text stays text. No model is
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from statistics import median
 
 from .line_places import _width
@@ -35,6 +36,7 @@ class Table:
     xs: list
     ys: list
     cells: list
+    doubt: bool = False                                 # the readings fill it as well in another order
     prose: bool = False                                 # rules around running text: a page frame, a rule between two columns
 
 
@@ -159,8 +161,10 @@ def _straight(image):
     return image.convert("RGB").rotate(angle, resample=Image.BICUBIC, fillcolor=paper)
 
 
-def find_tables(image):
-    """[Table] of the page picture, from top to bottom; frames with a single cell are left out."""
+def find_tables(image, odd=None):
+    """[Table] of the page picture, from top to bottom; frames with a single cell are left out.
+
+    ``odd``: gets [box] of the ruled grids that no rows and columns could be made of."""
     import cv2
     import numpy as np
     gray = np.asarray(image.convert("L"))
@@ -182,12 +186,19 @@ def find_tables(image):
     upright = [s for s in _segments(upright_mask, False, em)
                if sum(any(abs(y - end) <= near and a - near <= s[2] <= b + near for a, b, y, _t in level) for end in s[:2]) == 2
                or s[1] - s[0] > 6 * em]
+    upright = [s for s in upright if not _glyph_stroke(s, gray, em)]
     tables = []
     for flat, tall in _frames(level, upright, near):
         table = _table(flat, tall, near, em)
         if table and _look(table, color, gray, ink, em):
+            if len(table.ys) == 2 and (sum(bool(c.lines) for c in table.cells) < 2 or table.ys[1] - table.ys[0] < 1.2 * em):
+                continue                                 # the strokes of a large glyph, or a boxed line
             table.prose = _running(table, em)
             tables.append(table)
+        elif not table and odd is not None and len(flat) >= 3 and len(tall) >= 3:
+            box = min(s[0] for s in flat), min(s[2] for s in flat), max(s[1] for s in flat), max(s[2] for s in flat)
+            if box[2] - box[0] > 8 * em and box[3] - box[1] > 3 * em and not _wordy(ink, box, em):
+                odd.append(tuple(v / scale for v in box))
     for table in _three_ruled(level, ink, em):
         if not any(_touch(table.box, t.box) for t in tables) and _look(table, color, gray, ink, em):
             tables.append(table)
@@ -202,6 +213,28 @@ def find_tables(image):
     return outer
 
 
+def _glyph_stroke(stroke, gray, em):
+    """In a low row the strokes of ㅏ or E stand almost as high as the row: a rule reaches the rules above and below it,
+    a stroke stops short of them. Those of two rows may stand one below the other."""
+    import numpy as np
+    a, b, x, _thick = stroke
+    if b - a > 4 * em:
+        return False
+    x = round(x)
+    along = gray[max(0, a - 1):b + 1, max(0, x - 2):x + 3].min(axis=1).astype(float)
+    paper, dark = np.percentile(along, 97), np.percentile(along, 25)
+    if paper - dark < 40:
+        return False
+    white = along > paper - 0.25 * (paper - dark)
+    inked = np.flatnonzero(~white)
+    gaps = [(p, q) for p, q in _runs(white[inked[0]:inked[-1] + 1]) if q - p >= 2]
+    length = inked[-1] - inked[0] + 1
+    dark_parts = [q - p for p, q in _runs(~white[inked[0]:inked[-1] + 1])]
+    if not gaps or max(dark_parts) < 0.6 * em and len(dark_parts) > 3:       # whole, or a rule of dashes
+        return False
+    return len(gaps) > 1 or gaps[0][0] < 0.35 * length or gaps[0][1] > 0.65 * length
+
+
 def _running(table, em):
     """A few large cells whose lines are as long as the cell: running text within rules, no table."""
     if len(table.cells) > 6:
@@ -214,6 +247,17 @@ def _running(table, em):
             full += sum(line[2] - line[0] > .9 * reach for line in cell.lines) if reach > .75 * wide else 0
         count += len(cell.lines)
     return count >= 8 and full > .5 * count
+
+
+def _wordy(ink, box, em):
+    """Mostly lines of text as wide as the frame: a page within rules, not a table."""
+    x0, y0, x1, y1 = (round(v) for v in box)
+    rows = _printed(ink[y0 + 3:y1 - 3, x0 + 3:x1 - 3], em)
+    long = 0
+    for a, b, c, d in rows:
+        part = ink[y0 + 3 + b:y0 + 3 + d, x0 + 3:x1 - 3].any(0)
+        long += max((q - p for p, q in _runs(~part)), default=0) < 1.5 * em and c - a > .7 * (x1 - x0)
+    return not rows or long > .4 * len(rows)
 
 
 def _touch(a, b):
@@ -502,6 +546,10 @@ def _printed(inside, em):
             across = np.flatnonzero(inside[p:q].any(0))
             if across.size and not (q - p < .15 * em and across[-1] - across[0] > 3 * em) and (q - p > .1 * em or across[-1] - across[0] > .3 * em):
                 out.append((int(across[0]), p, int(across[-1]) + 1, q))
+    if not out and len(found) == 1:                      # "-": nothing to report in this cell
+        (a, b), across = found[0], np.flatnonzero(inside[found[0][0]:found[0][1]].any(0))
+        if across.size and across[-1] - across[0] + 1 > max(.12 * em, 1.6 * (b - a)) and b - a < .2 * em and .2 * len(inside) < (a + b) / 2 < .8 * len(inside):
+            out.append((int(across[0]), a, int(across[-1]) + 1, b))
     return out
 
 
@@ -515,26 +563,39 @@ def _orders(table):
     cells = table.cells
     yield [(k, line) for k, c in sorted(enumerate(cells), key=lambda e: (e[1].row, e[1].column)) for line in c.lines]
     yield [(k, line) for k, c in sorted(enumerate(cells), key=lambda e: (e[1].column, e[1].row)) for line in c.lines]
+    # as a reader's eye goes down the page: a heading over two rows stands level with none of them
+    yield _bands([(line, k) for k, c in enumerate(cells) for line in c.lines])
     # line by line across the whole row
     out = []
     for r in range(len(table.ys) - 1):
-        row = [(line, k) for k, c in enumerate(cells) if c.row == r for line in c.lines]
-        high = median([l[3] - l[1] for l, _k in row]) if row else 1
-        row.sort(key=lambda e: e[0][1] + e[0][3])
-        bands = []
-        for line, k in row:
-            middle = (line[1] + line[3]) / 2
-            if bands and middle - bands[-1][0] < .6 * high:
-                bands[-1][1].append((k, line))
-            else:
-                bands.append((middle, [(k, line)]))
-        out += [item for _m, band in bands for item in sorted(band, key=lambda e: e[1][0])]
+        out += _bands([(line, k) for k, c in enumerate(cells) if c.row == r for line in c.lines])
     yield out
 
 
-def _level(spots):
+def _bands(row):
+    """Printed lines from the top down, those level with each other from left to right."""
+    if not row:
+        return []
+    high = median([l[3] - l[1] for l, _k in row])
+    bands = []
+    for line, k in sorted(row, key=lambda e: e[0][1] + e[0][3]):
+        middle = (line[1] + line[3]) / 2
+        if bands and middle - bands[-1][0] < .6 * high:
+            bands[-1][1].append((k, line))
+        else:
+            bands.append((middle, [(k, line)]))
+    return [item for _m, band in bands for item in sorted(band, key=lambda e: e[1][0])]
+
+
+def _level(spots, cells=()):
+    """On one printed line; a cell over several rows has its text at its middle and is read with the first of them."""
     middles = [(line[1] + line[3]) / 2 for _k, line in spots]
-    return max(middles) - min(middles) < .6 * max(line[3] - line[1] for _k, line in spots)
+    high = max(line[3] - line[1] for _k, line in spots)
+    if max(middles) - min(middles) < .6 * high:
+        return True
+    own = [m for (k, _l), m in zip(spots, middles) if cells and cells[k].rows == 1]
+    return (bool(own) and max(own) - min(own) < .6 * high
+            and all(cells[k].rows == 1 or cells[k].box[1] < min(own) and max(own) < cells[k].box[3] for k, _l in spots))
 
 
 def _shares(text, widths, em):
@@ -571,7 +632,7 @@ def _shares(text, widths, em):
     return best
 
 
-def _fit(texts, lengths, spots, em, expected):
+def _fit(texts, lengths, spots, em, expected, cells=()):
     """(cost per printed line, first text, [(texts from, to, spot from, to)]) for a run of the texts that fills the spots."""
     n, m = len(lengths), len(spots)
     widths = [(line[2] - line[0]) / em for _k, line in spots]
@@ -589,7 +650,7 @@ def _fit(texts, lengths, spots, em, expected):
                 if owners == 1:
                     runs.append((di, dj, extra, False))
         for dj in range(2, min(24, m - j) + 1):
-            if len({k for k, _l in spots[j:j + dj]}) < dj or not _level(spots[j:j + dj]):
+            if len({k for k, _l in spots[j:j + dj]}) < dj or not _level(spots[j:j + dj], cells):
                 break
             runs.append((1, dj, 0.0, True))
         for i in range(min(n, last) + 1):
@@ -631,22 +692,29 @@ def fill(table, texts, start=0, expected=None):
     ``expected``: how many lines were read before the table, going by the picture."""
     expected = start if expected is None else expected
     lengths = [max(.5, sum(map(_width, t.strip()))) for t in texts]
-    best = None
-    for spots in _orders(table):
+    best, tried = None, []
+    for order, spots in enumerate(_orders(table)):
         if not spots or len(spots) > len(texts) * 3 + 6 or len(spots) * len(texts) > 160000:
             continue
         em = median([line[3] - line[1] for _k, line in spots]) * 1.1
         for _round in range(4):
-            cost, first, path = _fit(texts[start:], lengths[start:], spots, em, expected - start)
+            cost, first, path = _fit(texts[start:], lengths[start:], spots, em, expected - start, table.cells)
             ratios = [(spots[c][1][2] - spots[c][1][0]) / lengths[start + a] for a, b, c, d in path if b - a == d - c == 1 and lengths[start + a] >= 4]
             if len(ratios) < 3 or abs(median(ratios) - em) < .015 * em:
                 break
             em = median(ratios)
+        plain = cost
+        if order == 1:
+            cost += .02                                  # hardly anyone reads a table column by column
+        if path:
+            tried.append((plain, {(start + t, spots[k][0]) for a, b, c, d in path for t in range(a, b) for k in range(c, d)}))
         if path and (best is None or cost < best[0] - 1e-9):
+            own, true = tried[-1][1], plain
             best = cost, first, path, spots, em
     if not best or best[0] > .3:
         return None
     _cost, _first, path, spots, em = best
+    table.doubt = any(cost < true + .004 and cells != own and _alike(table, texts, cells) >= _alike(table, texts, own) for cost, cells in tried)
     skipped = sum(a == b for a, b, _c, _d in path)
     if skipped > max(1, .06 * len(spots)):
         return None
@@ -698,7 +766,8 @@ def _placed(table, texts, got, above, around, tables):
             return False
     if first < above and over:                          # a line printed above the table is not in it
         near = max(b[3] for b in over)
-        if long(first) >= 12 and any(not apart(first, b) for b in over if near - b[3] < 1.5 * em) and not any(
+        known = first and any(not apart(first - 1, b) for b in over if near - b[3] < .6 * em)      # that line is the reading before
+        if not known and long(first) >= 12 and any(not apart(first, b) for b in over if near - b[3] < 1.5 * em) and not any(
                 i == first and a == 0 and b >= len(texts[first].rstrip()) for c in table.cells for i, a, b in c.texts):
             return False
     return True
@@ -827,8 +896,179 @@ def _header(cells):
     return count if all(len(c["text"]) <= 24 for c in top) and (first["slash"] or all(c["fill"] == "#D9D9D9" for c in top) or sum(c["align"] == "CENTER" for c in top) > .5 * len(top)) else 0
 
 
-def tables_of(image, texts, words=None):
-    """([(first text, last + 1, description)], picture without the tables) for one page."""
+def _alike(table, texts, spread):
+    """How well each column keeps to figures or to words under its heading, for one way to fill the cells."""
+    held = {}
+    for t, k in spread:
+        cell = table.cells[k]
+        if cell.row:
+            held.setdefault(cell.column, []).append(bool(re.fullmatch(r"[\d.,±%()<>~\s*-]+", texts[t])))
+    return sum(max(sum(v), len(v) - sum(v)) for v in held.values())
+
+
+def _complete(table, texts):
+    """Whether every cell got what is printed in it: figures in the wrong cell are worse than a picture of the table."""
+    size = lambda c: sum(sum(map(_width, texts[i][a:b].strip())) for i, a, b in c.texts)
+    wide = lambda c: sum(line[2] - line[0] for line in c.lines)
+    high = median([line[3] - line[1] for c in table.cells for line in c.lines])
+    if any(wide(c) > .8 * high and not size(c) or size(c) and not c.lines for c in table.cells):
+        return False
+    pieces = lambda c: [texts[i][a:b].strip() for i, a, b in c.texts]
+    if table.doubt or any(len(c.texts) > len(c.lines) and any(re.search(r"^[\d.,±%()\s]+$|^[-–—]$", t) for t in pieces(c))
+                          or any(re.search(r"\d\S*\s+[-–—]$|^[-–—]\s+\S", t) for t in pieces(c)) for c in table.cells):
+        return False                                    # the figures of two cells in one
+    pitch = [wide(c) / size(c) for c in table.cells if size(c) >= 2]
+    if len(pitch) < 3:
+        return True
+    usual = median(pitch)
+    loose = lambda c: all(len(word) == 1 for t in pieces(c) for word in t.split())      # "수   율  %": set over the whole cell
+    if any(size(c) and max(size(c), wide(c) / usual) >= 3 and not .58 * usual < wide(c) / size(c) < (3.5 if loose(c) and size(c) >= 2 else 1.7) * usual
+           for c in table.cells):
+        return False
+    return sum(not .5 * usual < p < 2 * usual for p in pitch) <= .08 * len(pitch) + sum(size(c) >= 2 and loose(c) for c in table.cells)
+
+
+def unfinished(image, texts):
+    """([box as shares of the page] of the tables that cannot be set as tables, [(first text, last + 1)] of those that can,
+    [box as shares] of these): a picture of the former goes into the document instead."""
+    level = _straight(image)
+    if level is None:
+        return [], [], []
+    odd = []
+    tables = [t for t in find_tables(level, odd) if not t.prose]
+    if not tables and not odd:
+        return [], [], []
+    broken = []
+    found, _clear = tables_of(image, texts, broken=broken)
+    width, height = level.size
+    turn = 0 if level is image else .006                 # the page itself leans a little
+    share = lambda box: (box[0] / width - turn, box[1] / height - turn, box[2] / width + turn, box[3] / height + turn)
+    boxes = [t.box for t in broken] + [box for box in odd if not any(_touch(box, t.box) for t in tables)]
+    good = [t.box for t in tables if not any(t.box == b.box for b in broken)]
+    return [share(b) for b in sorted(boxes, key=lambda b: b[1])], [(a, b) for a, b, _t in found], [share(b) for b in good] if len(good) == len(found) else []
+
+
+_CAPTION = re.compile(r"[<〈《【〔\[(（]?\s*(?:그림|표|도표|도해|사진|圖|表|图|Fig|Table)\s*\.?\s*[\d一二三四五六七八九十]")
+_UNIT = re.compile(r"[(（\[][^()（）]{1,12}[)）\]]\s*$")
+
+
+def read_inside(image, pictures, texts, tables=((), ())):
+    """[(texts read inside this picture, its box)] for ``pictures``: [(box as shares of the page, is a table)].
+
+    The readings are laid along the page from the top down: every line printed outside the pictures takes the reading as
+    long as itself, a table its own, and only what is left over between them was read inside a picture. A line that has a
+    place in print therefore never leaves the text. ``tables``: runs of the readings, and boxes, of the tables set as such."""
+    from PIL import ImageDraw
+
+    from .line_places import level_lines
+    from .page_structure import STOP, _photoless
+    level = _straight(image) or image
+    width, height = level.size
+    clear = level.convert("RGB")
+    draw, paper = ImageDraw.Draw(clear), tuple(int(v) for v in _tone(clear))
+    place = lambda box: (box[0] * width, box[1] * height, box[2] * width, box[3] * height)
+    pad = 0 if level is image else .004 * height
+    spots, set_ = [place(box) for box, _t in pictures], [place(box) for box in tables[1]]
+    for spot in spots + set_:
+        draw.rectangle((spot[0] - pad, spot[1] - pad, spot[2] + pad, spot[3] + pad), fill=paper)
+    boxes, to_page, _ink_ = level_lines(_photoless(clear), "horizontal")
+    around = [to_page(list(b)) for b in boxes]
+    none = [((), box) for box, _t in pictures]
+    if not texts or len(texts) * (len(around) + 9) > 200000 or len(set_) != len(tables[0]):
+        return none
+    middle = lambda b: (b[1] + b[3]) / 2
+    sizes = [max(.5, sum(map(_width, t.strip()))) for t in texts]
+    # What stands on the page, from the top down: (kind, number, height of its middle).
+    things = sorted([("line", k, middle(b)) for k, b in enumerate(around)] + [("picture", k, middle(b)) for k, b in enumerate(spots)]
+                    + [("table", k, middle(b)) for k, b in enumerate(set_)], key=lambda t: t[2])
+    taken = {k for a, b in tables[0] for k in range(a, b)}
+    held = []                                            # which readings may have been read in each picture
+    for (box, table), spot in zip(pictures, spots):
+        beside = any(spot[1] <= middle(b) <= spot[3] and b[2] - b[0] > .05 * width for b in around)
+        held.append([not beside and k not in taken and not _CAPTION.match(t.strip()) and (table or size <= 14 and not STOP.search(t.strip()))
+                     for k, (t, size) in enumerate(zip(texts, sizes))])       # beside text: which lines are whose is not certain
+    em, count = _pitch_of(around, [z for k, z in enumerate(sizes) if k not in taken]), len(texts)
+    for _round in range(3):
+        long = [(b[2] - b[0]) / em for b in around]
+        fits = lambda i, k: min(1.2, 1.5 * abs(sizes[i] - long[k]) / max(sizes[i], long[k], 2))
+        costs, steps = [[0.0] + [float("inf")] * count], []
+        for i in range(count):
+            costs[0][i + 1] = costs[0][i] + 1
+        for kind, k, _m in things:
+            before = costs[-1]
+            now, step = [float("inf")] * (count + 1), [None] * (count + 1)
+            for i in range(count + 1):
+                options = [(before[i] + (0 if kind == "picture" else 1 if kind == "line" else 3), "pass")]
+                if kind == "line" and i and i - 1 not in taken:
+                    options.append((before[i - 1] + fits(i - 1, k), "match"))
+                if kind == "table" and i == tables[0][k][1]:
+                    options.append((before[tables[0][k][0]], "table"))
+                if i:
+                    options.append((now[i - 1] + 1, "skip"))
+                    if kind == "picture" and held[k][i - 1]:
+                        options.append((now[i - 1] + .12, "inside"))
+                now[i], step[i] = min(options)
+            costs.append(now)
+            steps.append(step)
+        i, j, fate = count, len(things), {}
+        while j:
+            kind, k, _m = things[j - 1]
+            what = steps[j - 1][i]
+            if what in ("skip", "inside"):
+                i -= 1
+                if what == "inside":
+                    fate.setdefault(("picture", k), []).append(i)
+                continue
+            if what == "match":
+                i -= 1
+                fate["line", k] = i
+            elif what == "table":
+                i = tables[0][k][0]
+                fate["table", k] = i
+            j -= 1
+        ratios = [(around[k][2] - around[k][0]) / sizes[i] for (kind, k), i in fate.items() if kind == "line" and sizes[i] >= 6 and fits(i, k) < .5]
+        if len(ratios) < 3 or abs(median(ratios) - em) < .01 * em:
+            break
+        em = median(ratios)
+    order = {(kind, k): at for at, (kind, k, _m) in enumerate(things)}
+    out = []
+    for n, ((box, table), spot) in enumerate(zip(pictures, spots)):
+        run, at = sorted(fate.get(("picture", n), ())), order["picture", n]
+        near = [t for t in reversed(things[:at]) if t[0] != "picture"][:3] + [t for t in things[at + 1:] if t[0] != "picture"][:3]
+        cost = lambda t: 1 if (i := fate.get(t[:2])) is None else 0 if t[0] == "table" else fits(i, t[1])
+        sure = near and sum(map(cost, near)) < .3 * len(near)
+        if not table and len(run) <= 2 and any(re.search(r"[가-힣\u3400-\u9fff]\s*[가-힣\u3400-\u9fff]\s*[가-힣\u3400-\u9fff]", texts[i]) for i in run):
+            sure = False                                 # a heading whose print was not found looks just like this
+        run = run if sure else []
+        if run and not table:                            # "time (hr)" under the axis belongs to the chart
+            for kind, k, _m in things[at + 1:at + 2]:
+                line, i = around[k] if kind == "line" else None, fate.get((kind, k))
+                if (line and i == run[-1] + 1 and _UNIT.search(texts[i]) and sizes[i] <= 14 and line[1] - spot[3] < 1.5 * (line[3] - line[1])
+                        and line[0] > spot[0] and line[2] < spot[2]):
+                    run.append(i)
+                    box = (box[0], box[1], box[2], min(1, (line[3] + 3) / height + (0 if level is image else .006)))
+        out.append((tuple(run), box))
+    return out
+
+
+def _pitch_of(around, sizes):
+    """How wide a character is: the longest lines printed and read are the same ones."""
+    long = sorted((b[2] - b[0] for b in around), reverse=True)[:9]
+    read = sorted(sizes, reverse=True)[:9]
+    return max(1, median(long) / max(1, median(read))) if long and read else 1
+
+
+def tables_of(image, texts, words=None, broken=None):
+    """([(first text, last + 1, description)], picture without the tables) for one page.
+
+    ``broken``: gets the tables whose cells could not all be filled. Empty texts belong to something else on the page."""
+    if not all(t.strip() for t in texts):
+        kept = [k for k, t in enumerate(texts) if t.strip()]
+        found, clear = tables_of(image, [texts[k] for k in kept], words, broken) if kept else ([], image)
+        for _a, _b, spec in found:
+            for cell in spec["cells"]:
+                cell["pieces"] = [[kept[i], p, q] for i, p, q in cell["pieces"]]
+        return [(kept[a], kept[b - 1] + 1, spec) for a, b, spec in found], clear
     from .line_places import level_lines
     from .page_structure import _photoless
     level = _straight(image)
@@ -850,16 +1090,20 @@ def tables_of(image, texts, words=None):
         above = sum(b[3] <= table.box[1] + 2 for b in around)
         above += sum(len(c.lines) for t in tables if t is not table and t.box[3] <= table.box[1] + 2 for c in t.cells)
         got = fill(table, texts, at, max(at, above))
-        if got and _placed(table, texts, got, above, around + apart, tables):
+        if got and _placed(table, texts, got, above, around + apart, tables) and _complete(table, texts):
             found.append((*got, table))
             kept.append(table)
             at = got[1]
+        elif broken is not None:
+            broken.append(table)
     sides = [b[0] for b in around] + [t.box[0] for t in kept], [b[2] for b in around] + [t.box[2] for t in kept]
     across = max(sides[1]) - min(sides[0]) if kept else 0
     out = []
     for a, b, table in found:
         spec = describe(table, texts, across, words)
         if min(spec["widths"]) * spec["share"] * 150 < 3.6:     # no room for a glyph in a column (mm on a page)
+            if broken is not None:
+                broken[:] = tables
             return [], image
         left, right = table.box[0] - min(sides[0]), max(sides[1]) - table.box[2]
         spec["middle"] = bool(abs(left - right) < .04 * across and left > .02 * across)

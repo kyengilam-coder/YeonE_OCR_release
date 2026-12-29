@@ -32,3 +32,18 @@ def test_native_source_layout_preserves_tabs_blank_pages_and_paper_size(tmp_path
         assert len(first.xpath('./hp:p[@pageBreak="1"]', namespaces={'hp': HP[1:-1]})) == 1
         assert first.find('.//' + HP + 'pagePr').get('width') != second.find('.//' + HP + 'pagePr').get('width')
         assert any(t.text == 'Landscape body' for t in second.iter(HP + 't'))
+
+
+def test_the_pages_carry_the_bookmarks_of_the_book():
+    from lxml import etree
+    from yeone_ocr import source_layout_hwpx as sl
+    from yeone_ocr.hwpx_outline import page_names
+    names = page_names([[1, "목차", 1], [1, "제1권 산수", 2], [2, "제1장 물길", 2], [2, "제1장 물길", 3], [1, "3쪽", 3], [1, "부록", 9]], [1, 2, 3])
+    assert [len(n) for n in names] == [1, 2, 1] and names[0] == ["◆ 목차"] and names[1][0].startswith("■") and names[1][1].startswith("●")
+    assert len({n for some in names for n in some}) == 4
+    section = lambda *breaks: etree.fromstring('<s xmlns:hp="%s">%s</s>' % (sl.HP[1:-1], "".join(
+        f'<hp:p pageBreak="{b}"><hp:run charPrIDRef="0"><hp:t>글</hp:t></hp:run></hp:p>' for b in breaks)))
+    bodies = {"Contents/section0.xml": section(0, 0, 1), "Contents/section1.xml": section(0)}
+    sl._mark_pages(bodies, names)
+    found = [m.get("name") for body in bodies.values() for m in body.iter(sl.HP + "bookmark")]
+    assert found == [n for some in names for n in some]

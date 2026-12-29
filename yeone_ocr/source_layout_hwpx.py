@@ -340,7 +340,7 @@ def _rule(prototype, edges, identity):
     return shape
 
 
-def _write_sections(package, layouts, target, stop, *, korean_typeface=False):
+def _write_sections(package, layouts, target, stop, *, names=(), korean_typeface=False):
     from itertools import count, groupby
 
     groups = [(size, list(pages)) for size, pages in groupby(layouts, key=lambda layout: layout.size)]
@@ -415,6 +415,8 @@ def _write_sections(package, layouts, target, stop, *, korean_typeface=False):
                             holder.text = fragment.text
             bodies[part] = body
         styles.finish()
+        if any(names):
+            _mark_pages(bodies, names)
         bodies["Contents/header.xml"] = header
         with ZipFile(target, "w", compression=ZIP_DEFLATED, compresslevel=5) as out:
             for name in template.namelist():
@@ -422,7 +424,17 @@ def _write_sections(package, layouts, target, stop, *, korean_typeface=False):
                 out.writestr(name, value, compress_type=ZIP_STORED if name=="mimetype" else ZIP_DEFLATED)
 
 
-def write_source_hwpx(source, aligned, records, target, *, should_stop=None, step=None, spell=None):
+def _mark_pages(bodies, names):
+    """Bookmarks at the head of the pages; ``names``: [[name]] page by page."""
+    from .hwpx_outline import put_plain
+    order = sorted((part for part in bodies if part.startswith("Contents/section")), key=lambda part: int(re.search(r"\d+", part)[0]))
+    heads = [p for part in order for k, p in enumerate(bodies[part].findall(HP+"p")) if not k or p.get("pageBreak") == "1"]
+    if len(heads) == len(names):
+        for p, some in zip(heads, names):
+            put_plain(xml, p, some)
+
+
+def write_source_hwpx(source, aligned, records, target, *, should_stop=None, step=None, spell=None, bookmarks=False):
     """Compose selected source pages atomically. Source and aligned PDF stay read-only.
 
     ``spell`` turns the list of printed pieces into the document's spelling, one for one."""
@@ -434,6 +446,8 @@ def write_source_hwpx(source, aligned, records, target, *, should_stop=None, ste
         if should_stop and should_stop():
             raise OCRCancelled("원본 배치 HWPX 만들기를 중지했습니다.")
 
+    from .hwpx_outline import page_names
+    names = page_names(aligned.get_toc(), [record["pdf_page"] for record in records]) if bookmarks else []
     layouts = []
     for index, record in enumerate(records, 1):
         stop()
@@ -452,7 +466,7 @@ def write_source_hwpx(source, aligned, records, target, *, should_stop=None, ste
 
     def build(path):
         with HwpxDocument.new() as package:
-            _write_sections(package, layouts, path, stop, korean_typeface=any(
+            _write_sections(package, layouts, path, stop, names=names, korean_typeface=any(
                 "_protected_grid_boxes" in record for record in records))
         with ZipFile(path) as check:
             if check.testzip() is not None:

@@ -53,6 +53,7 @@ class Line:
     placed: bool = False
     part: int = 0               # printed text column, in reading order
     page_box: tuple | None = None
+    listed: bool = False        # the contents of the book names a chapter so
 
     @property
     def flat(self):
@@ -227,7 +228,8 @@ def is_list(lines, before=""):
         rest = [bool(_entry(line.text)[1]) for line in lines[title + 1:]]
         if sum(rest) >= 0.5 * len(rest):
             return True
-    if before in ("차례", "색인") and len(lines) >= 6 and sum(bool(_entry(line.text)[1]) for line in lines) >= 0.8 * len(lines):
+    named = [line for line in lines if not STROKES.match(line.text.strip())] if before == "색인" else lines      # A, B, 가, 三畫 over the entries
+    if before in ("차례", "색인") and len(lines) >= 6 and sum(bool(_entry(line.text)[1]) for line in named) >= 0.8 * max(1, len(named)):
         return True                                          # goes on from the page before
     if len(lines) < 4:
         return False
@@ -241,8 +243,9 @@ def _set_apart(lines, before):
     if not lines or not (before in ("차례", "색인") or _title_at(lines) is not None):
         return
     texts = [line.text for line in lines]
-    single = re.compile(r"(?<=[^\s\d]) (?=\d{1,4}$)")
-    if sum(bool(single.search(l.text.strip()) or _entry(l.text)[1]) for l in lines) >= (0.8 if before else 0.5) * len(lines):
+    single = re.compile(r"\s*[/／]\s*(?=\d{1,4}(?:\s*[,，、\-–~]\s*\d{1,4})*$)|(?<=[^\s\d]) (?=\d{1,4}$)")      # "name / 12", "name 12"
+    named = [l for l in lines if not STROKES.match(l.text.strip())] if before == "색인" else lines
+    if sum(bool(single.search(l.text.strip()) or _entry(l.text)[1]) for l in named) >= (0.8 if before else 0.5) * max(1, len(named)):
         for line in lines:
             line.text = single.sub("  ", line.text.strip())
         if not is_list(lines, before):
@@ -287,10 +290,23 @@ def _list_groups(lines, before):
             last[3].append(row[0])
         else:
             merged.append(row)
+    if kind == "색인":                                    # "Anemarrhenae" over "Rhizoma  29": the alphabet tells that they are one
+        for k in range(len(merged) - 2, 0, -1):
+            (line, name, ref, _u), (below, rest, number, used) = merged[k:k + 2]
+            around = [r[1].casefold() for r in (merged[k - 1], merged[k + 2] if k + 2 < len(merged) else [0, "\uffff"])]
+            if (not ref and number and re.match(r"[A-Za-z][a-z]{2}", name) and re.match(r"[A-Za-z]{3}", rest) and line.part == below.part
+                    and merged[k - 1][2] and around[0] <= name.casefold() <= around[1] and not name.casefold() <= rest.casefold() <= around[1]):
+                merged[k:k + 2] = [[line, f"{name} {rest}", number, [line, *used]]]
     groups = []
     narrow = [r[0].placed and span and r[0].x1 - r[0].x0 < 0.6 * span and not (r[0].x0 < middle - 0.1 * span and r[0].x1 > middle + 0.1 * span)
               for r in merged]
+    for k in range(1, len(merged) - 1):                  # one short entry among those of a column, counted out over two printed lines
+        if kind == "색인" and narrow[k - 1] and narrow[k + 1] and not narrow[k] and merged[k][2] and span and _length(merged[k][1]) < 0.45 * span:
+            narrow[k] = True
     right = [n and r[0].x0 > middle - 0.04 * span for n, r in zip(narrow, merged)]
+    for k in range(1, len(merged)):                     # an entry whose print was not found goes with the one before it
+        if not merged[k][0].placed and merged[k][2] and narrow[k - 1]:
+            narrow[k], right[k] = True, right[k - 1]
     if not any(right):
         narrow = [False] * len(merged)
     for k, (line, label, ref, used) in enumerate(merged):
@@ -331,7 +347,9 @@ def _list_groups(lines, before):
         if run:
             sides = [g.right for g in run]
             if sides != sorted(sides) and sum(a != b for a, b in zip(sides, sides[1:])) > len(run) / 2:
-                run.sort(key=lambda g: (g.right, g.lines[0].y0))      # the reading went across the columns
+                down = sorted(run, key=lambda g: (g.right, g.lines[0].y0))
+                if _falls(down) <= _falls(run):          # the reading went across the columns
+                    run = down
             for g in run:
                 g.columns = 2
             out.extend(run)
@@ -340,6 +358,12 @@ def _list_groups(lines, before):
             group.columns = 1
             out.append(group)
     return kind, out
+
+
+def _falls(groups):
+    """How often the page numbers of these entries go back: the order of a contents that was read rightly has few."""
+    refs = [int(m[1]) for g in groups if (m := re.search(r"\t\D*(\d{1,5})\D*$", g.text))]
+    return sum(b < a for a, b in zip(refs, refs[1:]))
 
 
 def _column(line, low, high, middle):
@@ -447,10 +471,26 @@ def join_lines(texts, words=None):
             out += text
             continue
         gap = plain_gap(out, text, words)
-        if isinstance(words, Words) and (learnt := words.spaced(out, text, gap)) is not None:
+        if _parted(out, text):
+            gap = True
+        elif isinstance(words, Words) and (learnt := words.spaced(out, text, gap)) is not None:
             gap = learnt
         out += " " * gap + text
     return out
+
+
+# Endings after which hardly any book goes on without a space, but for the syllables that make a longer ending of them.
+_DONE = re.compile(r"(?:하여|되어|있어|없어|않아)$")
+_LONGER = re.compile(r"[야져금서도튼라진질졌집간온나요선면]|지(?:[는고면다며만도않못]|\s|$)")
+_AT = re.compile(r"(?<![가-힣])[가-힣]{2,}에$")
+_AT_MORE = re.compile(r"[서게는도만의로선다요까나너스테탄칠페피틸멘센라르메델든야워]|이[즈스전]|어")
+
+
+def _parted(out, text):
+    """Two words for certain, whatever the few lines of a short book have taught."""
+    if text[0] in "【■□◆◇●○◎▶":
+        return True
+    return bool(re.match(r"[가-힣]{2}", text) and (_DONE.search(out) and not _LONGER.match(text) or _AT.search(out) and not _AT_MORE.match(text)))
 
 
 def _open(text):
@@ -505,7 +545,11 @@ def _prose(lines):
     rest = [l for l in lines if id(l) not in titles]
     long, ended = max((len(l.flat) for l in rest), default=0), sum(bool(END.search(l.text)) for l in rest)
     near = sum(len(l.flat) >= 0.55 * long for l in rest)
-    return not rest or long >= 14 and near >= (0.4 if any(l.size >= 1.2 for l in lines if id(l) in titles) else 0.6 if len(rest) > 3 else 0.5) * len(rest) and 0 < ended <= 0.5 * len(rest)
+    closed = [len(l.flat) for l in rest if END.search(l.text) and len(l.flat) >= 0.55 * long]
+    wide = [len(l.flat) for l in rest]
+    uneven = closed and max(closed) - min(closed) >= 4 or len(wide) >= 4 and max(wide) - sorted(wide)[1] >= 5 and sorted(wide)[1] >= 0.4 * long
+    most = 0.85 if titles and uneven else 0.5             # the lines of a verse are of one length
+    return not rest or len(rest) <= 2 and len(rest) < len(lines) and (long >= 14 or len(rest) == 1) or long >= 14 and near >= (0.4 if any(l.size >= 1.2 for l in lines if id(l) in titles) else 0.6 if len(rest) > 3 else 0.5) * len(rest) and 0 < ended <= most * len(rest)
 
 
 def _body_groups(lines, big, words=None, goes_on=False):
@@ -562,7 +606,7 @@ def _body_groups(lines, big, words=None, goes_on=False):
     titles = titled(lines, goes_on)
     for line in lines:
         if before is None or id(line) in titles or id(before) in titles and not (
-                min(line.size, before.size) >= 1.2 and abs(line.size - before.size) < 0.15):      # a large title over two lines
+                min(line.size, before.size) >= 1.2 and abs(line.size - before.size) < 0.15 and not NUMBERED.match(line.text)):      # a large title over two lines
             starts.append(True)
         elif brief(before) or brief(line) and (STOP.search(before.text) or starts[-1]):
             starts.append(True)
@@ -606,20 +650,45 @@ def titled(lines, goes_on=False):
     from .pdf_outline import named
     usual = sorted(len(l.flat) for l in lines)[int((0.75 if len(lines) >= 8 else 1) * (len(lines) - 1))] if lines else 0
     out, before = {}, None
+    item = len(lines) > 1 and bool(MARK.match(lines[1].text) or NUMBERED.match(lines[1].text) or re.match(r"\s*[第제]", lines[1].text) and named(lines[1].text))
+    if item:
+        goes_on = False                                  # a sentence that stopped over the page never goes on with one line and a new item
+    pairs = _opened(lines)
     for line in lines:
         name = named(line.text) if re.match(r"\s*(?:[第제卷]|\d{1,3}\s?[장편권]\s)", line.text) and len(line.flat) <= 30 and not re.search(r"[。.!?！？,，;；:：、]\s*$", line.text) else None
-        if name and line.size < 1.2 and (_SAID.search(name[4].strip()) or before is None and goes_on and len(line.flat) >= 0.6 * usual or re.match(r"\s*\d", line.text) and not (before is None or id(before) in out)):
+        if name and (line.listed or id(line) in pairs):      # word for word as its contents names it, or 卷之二 over 第一篇
+            out[id(line)] = "분류" if name[1] == "절" else "장제목"
+            before = line
+            continue
+        if name and line.size < 1.2 and ((said := _SAID.search(name[4].strip())) and not (
+                before is None and said.start() and said.end() == len(name[4].strip()) and len(line.flat) <= 0.6 * usual) or before is None and goes_on and len(line.flat) >= 0.8 * usual or re.match(r"\s*\d", line.text) and not (before is None or id(before) in out)):
             name = None                                      # words of the text that name a chapter
         if name and (before is None or id(before) in out or END.search(before.text) or len(before.flat) < 0.8 * usual) and (
-                len(line.flat) < (0.95 if before is None or id(before) in out else 0.8) * usual or len(lines) < 4 and len(line.flat) <= 24 or line.size >= 1.2):
+                before is None and item or len(line.flat) < (0.95 if before is None or id(before) in out else 0.8) * usual or len(lines) < 4 and len(line.flat) <= 24 or line.size >= 1.2):
             out[id(line)] = "분류" if name[1] == "절" else "장제목"
+        elif not name and before is not None and id(before) in out and re.match(r"\s*[第제]", line.text) and len(line.flat) <= 16 and re.search(r"보라|같다|말하", line.text):
+            continue                                      # 제2권을 보라, between a volume and its chapter
         before = line
     return out
+
+
+def _opened(lines):
+    """A volume right over its first chapter, or a chapter over its first section: neither is a sentence."""
+    from .pdf_outline import named
+    names = [named(l.text) if re.match(r"\s*(?:[第제卷]|\d{1,3}\s?[장편권]\s)", l.text) and len(l.flat) <= 30 and not re.search(r"[。.!?！？,，;；:：、]\s*$", l.text) else None for l in lines]
+    return {id(l) for k, (a, b) in enumerate(zip(names, names[1:])) if a and b and b[0] > a[0] and b[2] == 1 for l in lines[k:k + 2]}
+
+
+def _sure(lines):
+    """A page with a title beyond doubt and lines of text under it: set by its sentences even where its places are unclear."""
+    pairs = _opened(lines)
+    return any(l.listed for l in lines) or bool(pairs) and max((len(l.flat) for l in lines if id(l) not in pairs), default=0) >= 12
 
 
 def _plain_groups(lines, words, goes_on=False):
     """Paragraphs by their sentences alone, for a vertical page whose places give no clear answer:
     without them its columns would stand in the document one by one."""
+    from .pdf_outline import named
     groups, before, titles = [], None, titled(lines, goes_on)
     for line in lines:
         far = [l.x1 for l in lines if l.placed and l.part == line.part]
@@ -636,8 +705,14 @@ def _plain_groups(lines, words, goes_on=False):
         if len(group.lines) == 1 and id(group.lines[0]) in titles:
             group.role = titles[id(group.lines[0])]
         elif len(group.lines) == 1 and len(flat) <= 24 and k + 1 < len(groups) and not END.search(flat) and (NUMBERED.match(group.text) or SECTION.match(flat) or CHAPTER.match(flat)):
-            group.role = "장제목" if CHAPTER.match(flat) else "분류" if SECTION.match(flat) else "소제목"
+            if NUMBERED.match(group.text) or not re.match("[第제]", flat) or named(group.text):      # not 제3장을 보라
+                group.role = "장제목" if CHAPTER.match(flat) else "분류" if SECTION.match(flat) else "소제목"
     return groups
+
+
+def _line_groups(lines, titles):
+    """The titles of the page, and every other line as it stands."""
+    return [Group(titles.get(id(line), "본문"), [line], line.text.strip()) for line in lines]
 
 
 _LEAN = "『「《〈〔［[(（“‘·'\"□■◇◆"
@@ -765,7 +840,7 @@ def _headings(groups, edges, big, pitch):
 
 # ---------------------------------------------------------------- the whole book
 
-VERSION = "page-structure-v4"
+VERSION = "page-structure-v6"
 _LEVELS = ("약재명", "항목", "소제목")
 RUNNING = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?P<a>\D{2,20})|(?P<b>\D{2,20}?)\s*[-–—]?\s*\d{1,4}\s*[-–—]?)$")
 
@@ -782,6 +857,7 @@ def plan(pages, book_title="", vertical=()):
     running = {t for (t, _step), where in titles.items() if len(where) >= 2 and not re.search(r"[,.，。:：;；)）(（]", t)}
     if book_title:
         running.add("".join(book_title.split()))
+    _find_listed(pages)
     out, before, last = {}, "", None
     words = words_of(l.text for lines in pages.values() for l in lines)
     counts = {}
@@ -808,8 +884,11 @@ def plan(pages, book_title="", vertical=()):
             ahead = out.get(number - 1)
             goes_on = bool(ahead and ahead[0] == "본문" and "본문" in ahead[2][-1].role and not END.search(ahead[2][-1].text))
             groups, kind = _body_groups(lines, big, words, goes_on), "본문"
-            if not groups and (number in vertical or titled(lines, goes_on) and _prose(lines)):
+            if not groups and (number in vertical or titled(lines, goes_on) and (_prose(lines) or _sure(lines))):
                 groups = _plain_groups(lines, words, goes_on)
+            elif not groups and not listed and id(lines[0]) in (sure := titled(lines, goes_on)) and (
+                    len(lines) <= 6 or len(sure) <= 0.3 * len(lines) or _opened(lines)) and max(len(l.flat) for l in lines if id(l) not in sure) >= 10:
+                groups = _line_groups(lines, sure)           # neither its places nor its sentences are clear, only its title
             if not groups:
                 continue
             columns = _text_columns(lines)
@@ -830,6 +909,19 @@ def plan(pages, book_title="", vertical=()):
     _agree(out)
     _levels(out)
     return out
+
+
+def _find_listed(pages):
+    """Mark the lines that the contents of the book names word for word as a volume, chapter or section."""
+    from .pdf_outline import named
+    names, bare = set(), lambda text: re.sub(r"[\W_]", "", text)
+    for lines in pages.values():
+        entries = [_entry(l.text)[0] for l in lines if _entry(l.text)[1]]
+        if len(entries) >= 3 and len(entries) >= 0.5 * len(lines):
+            names.update(bare(label) for label in entries if named(label))
+    for lines in pages.values():
+        for line in lines:
+            line.listed = bool(names) and bare(line.text) in names and not _entry(line.text)[1]
 
 
 def _finished(group, lines):
@@ -1104,17 +1196,23 @@ def around_figures(record, texts, load_image, cache=None, words=()):
         for x0, y0, x1, y1 in boxes:
             gray[int(y0 * high):int(y1 * high) + 1, int(x0 * wide):int(x1 * wide) + 1] = paper
         return Image.fromarray(gray)
-    found = _measured(record, texts, bare, cache, words, tuple(map(tuple, boxes)))
+    read = {k for f in figures if not f.get("keep") for k in f.get("read", ())} - {k for a, b, _t in found[1] for k in range(a, b)}
+    found = _measured(record, [(i, "" if k in read else t) for k, (i, t) in enumerate(texts)], bare, cache, words, tuple(map(tuple, boxes)))
     where, spans = line_spots(record, texts, *found[:2]), {k for a, b, _t in found[1] for k in range(a, b)}
     size = [letters(t) for _i, t in texts]
-    lost = {k for k, w in enumerate(where) if w is None and k not in spans and size[k]}
+    lost = {k for k, w in enumerate(where) if w is None and k not in spans and k not in read and size[k]}
     if sum(size[k] for k in lost) <= 0.3 * sum(size) or len(texts) - len(lost) <= 3:           # else the lines were not told apart: all stay
         # A sentence, a numbered heading and the few words of a title page are never a label, wherever they were read.
-        record["_inside_figures"] = {k for k in lost if not re.search("[,.，。!?]", texts[k][1]) and (
+        # Nor is a word of five Latin letters or more: the name of a compound stands under its formula.
+        record["_inside_figures"] = {k for k in lost if not re.search("[,.，。!?]|[A-Za-z]{5}", texts[k][1]) and (
             size[k] <= 4 or not re.search("[가-힣]", texts[k][1]))} if sum(size) >= 60 else set()
     else:
         record["_inside_figures"] = set()
     record["_inside_figures"] |= _round_about([t for _i, t in texts], lost)
+    tabled = {k for a, b, _t in found[1] for k in range(a, b)}
+    for figure in figures:                               # a table or a chart shown as a picture: its cells and labels are not text of the page as well
+        if figure.get("read") and not figure.get("keep") and figure in record["_page_figures"]:
+            record["_inside_figures"].update(k for k in figure["read"] if k not in tabled)
     return found
 
 
@@ -1231,7 +1329,8 @@ def _without_figures(record, texts, lines, tables):
         if line.index in new:
             line.index = new[line.index]
             out.append(line)
-    return [texts[k] for k in kept], out, [(new[a], new[b - 1] + 1, t) for a, b, t in tables]
+    return [texts[k] for k in kept], out, [(new[a], new[b - 1] + 1, dict(t, cells=[dict(c, pieces=[[new[i], p, q] for i, p, q in c["pieces"]]) for c in t["cells"]]))
+                                                       for a, b, t in tables]
 
 
 def _place_figures(record, texts, plan, edited):
@@ -1406,13 +1505,14 @@ def _rewrite(record, texts, kind, columns, groups, tables=()):
         for i in range(first, last):
             where[regions[texts[i][0]]["id"]] = [(name, None, 0)]
         base = regions[at]
-        order.append((at, dict(base, id=name, kind="단순표", bbox=[0, 0, 1000, 1000], title_text="", title_level=0, reading_direction="가로",
+        spot = next((j for j, (start, _region) in enumerate(order) if start > at), len(order))
+        order.insert(spot, (at, dict(base, id=name, kind="단순표", bbox=[0, 0, 1000, 1000], title_text="", title_level=0, reading_direction="가로",
                                paragraphs=[], table_rows=[{"cells": row} for row in rows])))
         place = next((j for j, mark in enumerate(marks) if mark > at), len(marks))
         notes.insert(place, ["표", 1, False, 0])
         marks.insert(place, at)
-    order.sort(key=lambda item: item[0])
-    # The groups follow the reading; pictures keep the place they had among the lines.
+    # The paragraphs stand in the order of the plan, as their notes do (columns read across are put one below the
+    # other); pictures keep the place they had among the lines.
     merged, k = [], 0
     for i, region in enumerate(regions):
         if i in indices:

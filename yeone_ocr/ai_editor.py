@@ -191,7 +191,7 @@ def _known(text, seen):
 def _sane(code, text, seen, repeated, early):
     """A role the text itself speaks against is not taken."""
     count, korean, han = letters(text), len(_HANGUL.findall(text)), len(_HAN.findall(text))
-    if code in HEADS and (count > 45 or re.search(r"[가-힣][.。．]\s*\S", text)):
+    if code in HEADS and (count - 0.6 * len(re.findall("[A-Za-z]", text)) > 45 or re.search(r"[가-힣][.。．]\s*\S", text)):
         return "B"
     if code == "I" and "\t" not in text and not _entry(text)[1] and (count > 60 or count > 15 and re.search(r"[가-힣][.。．]\s*$", text)):
         return "B"                                        # a paragraph is no entry of a contents
@@ -241,7 +241,7 @@ def _mended(items, words):
         if code in "BR" and last and last[0] == "O" and not _HANGUL.search(text) and len(_HAN.findall(text)) >= 6:
             code = item[0] = "O"
         cut = (last and code in "BR" and last[0] in "BR" and not item[4] and _HANGUL.search(last[1]) and _HANGUL.search(text)
-               and len(last[1]) > 30 and not _ENDED.search(last[1]) and not re.match(r"\s*[(（「『\[①-⑳\d]", text))
+               and len(last[1]) > 30 and not _ENDED.search(last[1]) and not re.match(r"\s*[(（「『\[【〔［〈《①-⑳■□◆◇●○◎▶▷•\d]", text))
         if cut and last[2] == item[2]:
             last[3] += item[3]
             last[1] = join_lines([last[1], text], words)

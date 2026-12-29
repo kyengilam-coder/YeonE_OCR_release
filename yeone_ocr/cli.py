@@ -2115,6 +2115,7 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
             progress("build", 0, len(pages)+1)
             with open_pdf(layer) as aligned:
                 count = write_source_hwpx(doc, aligned, records, target, should_stop=CANCEL.is_set, spell=_source_spelling(args),
+                                          bookmarks=getattr(args, "hwpx_bookmarks", "") != "none",
                                           step=lambda done, total: progress("build", done, total))
             if companion is not None:
                 write_atomic_with(companion, lambda temporary: shutil.copyfile(layer, temporary))
@@ -2880,6 +2881,7 @@ def cmd_build(args, work: Work | None = None, doc=None):
 def _save_textlayer_diagnostics(work, pdf, out, pages, details):
     """What was written and what was read back on the pages that failed the text-layer check (JSON)."""
     try:
+        work.textlayer_dir.mkdir(parents=True, exist_ok=True)
         target = work.textlayer_dir / f"verification-{time.strftime('%Y%m%d-%H%M%S')}.json"
         write_atomic(target, json.dumps({"source": Path(pdf).name, "output": Path(out).name,
                                          "pages_without_new_layer": sorted(pages), "pages": details,
@@ -2939,7 +2941,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
 
     def write():
         return searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
-                              step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set, save_already_searchable=True, outline=outline)
+                              step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set, save_already_searchable=True, outline=outline, spread=spread)
 
     try:
         if precise or output_records is None:
@@ -2974,7 +2976,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
             log("  목차와 색인을 찾지 못해 책갈피에 넣지 못했습니다. 책에 있으면 그 쪽의 판독을 확인하세요.")
         outline = pdf_outline.dress(outline, pdf_outline.korean([records[n] for n in todo]))
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
-        excluded, diagnostics = [], {}
+        excluded, diagnostics, spread = [], {}, set()
         most = max(20, len(todo) // 2)
         while True:
             try:
@@ -2996,6 +2998,13 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다."); return 130
             except TextlayerVerificationError as exc:
                 failed = [n for n in exc.pages if n in todo]
+                if set(failed) - spread:                      # before a page goes without its text: evenly over the page
+                    log(f"  {', '.join(map(str, sorted(set(failed) - spread)))}쪽은 줄의 자리가 맞지 않아 글을 읽는 순서대로 쪽에 고르게 넣습니다"
+                        "(찾기와 복사는 되고, 표시되는 자리는 어긋날 수 있습니다).")
+                    spread |= set(failed)
+                    doc.close()
+                    doc = original()
+                    continue
                 diagnostics.update({str(n): exc.details.get(n, []) for n in failed})
                 report_path = _save_textlayer_diagnostics(work, args.pdf, out, excluded + failed, diagnostics)
                 # A few pages whose text does not read back exactly must not cost the whole book its

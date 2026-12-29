@@ -144,7 +144,7 @@ class TextlayerPartialMismatch(unittest.TestCase):
 
         def flaky(doc, pno):
             lines = real(doc, pno)
-            if pno == 2 and calls["page2"] == 0:                   # the first build's page 2 reads back wrong
+            if pno == 2 and calls["page2"] < 2:                    # page 2 reads back wrong, in its own places and spread evenly
                 calls["page2"] += 1
                 return [line.replace(line[:1], "X", 1) for line in lines]
             return lines
@@ -164,6 +164,23 @@ class TextlayerPartialMismatch(unittest.TestCase):
         problem = data["pages"]["2"][0]
         self.assertEqual(problem["kind"], "characters")
         self.assertEqual(problem["read"][0], "X")
+
+    def test_a_page_that_reads_back_only_when_spread_evenly_keeps_its_text(self):
+        real, calls = textlayer.own_text, []
+
+        def flaky(doc, pno):
+            lines = real(doc, pno)
+            if pno == 2 and not calls:
+                calls.append(pno)
+                return [line[1:] for line in lines]
+            return lines
+        with mock.patch.object(textlayer, "own_text", flaky):
+            rc, log = self.run_cli()
+        self.assertEqual(rc, 0, log)
+        self.assertIn("2쪽은 줄의 자리가 맞지 않아", log)
+        with pymupdf.open(self.out) as done:
+            self.assertEqual([c["text"] for c in text_layer(done, 1, own=True).vertical_columns], VCOLS)
+            self.assertTrue(textlayer.own_text(done, 2))
 
     def test_a_whole_book_that_fails_is_still_an_error(self):
         with mock.patch.object(textlayer, "own_text", lambda doc, pno: ["X"]):
