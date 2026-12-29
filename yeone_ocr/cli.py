@@ -1971,6 +1971,78 @@ def _structured_records(work, doc, records, args, *, ask=True):
     return True
 
 
+def _figure_page(work, doc, record, dpi):
+    """The page picture the places of the reading refer to."""
+    path = work.page_image_path(record["pdf_page"])
+    if path.is_file():
+        return _load_page_image(work, doc, record["pdf_page"], dpi)[0]
+    from .local_reading import render_for_record
+    with DOC_LOCK:
+        image = render_for_record(work, doc, record["pdf_page"], dpi, record)[0]
+    if work.pages_dir.is_dir():                              # the next look, and the lines, use the same picture
+        _save_png_atomic(image, path)
+        write_atomic(work.pages_dir / f"p{record['pdf_page']:03d}.src.txt", "로컬 OCR 전체 쪽 렌더링" if record.get("image_frame") == "full-page" else "쪽 이미지")
+    return image
+
+
+def _mark_figures(work, doc, records, args):
+    """Look for the pictures of each page. False when stopped."""
+    from .page_figures import mark
+    log("원본 그림 찾기 · 쪽마다 그림·도표·사진이 있는지 확인합니다.")
+
+    def stamp(record):
+        try:
+            found = work.page_image_path(record["pdf_page"]).stat()
+            return f"{found.st_size}-{found.st_mtime_ns}"
+        except OSError:
+            return f"{args.dpi}"
+    try:
+        count = mark(records, lambda record: _figure_page(work, doc, record, args.dpi), work.dir / "figures", stamp=stamp, stop=CANCEL.is_set, log=log,
+                     step=lambda k, n: log(f"원본 그림 찾기 · {k}/{n}쪽") if k % 100 == 0 and k < n else None)
+    except InterruptedError:
+        return False
+    if not getattr(args, "chem_structures", True):           # asked to keep the letters of the structures as text
+        from .chem_structures import classify, line_text
+        from .page_figures import _share, region_boxes
+        for record in records:
+            formula = [box for box, region in zip(region_boxes(record), record["merged"]["regions"])
+                       if box and classify(line_text(region)) == "strong"] if record.get("_page_figures") else []
+            stay = [f for f in record.get("_page_figures") or () if not any(_share(box, f["box"]) > 0.5 for box in formula)]
+            count -= len(record.get("_page_figures") or ()) - len(stay)
+            if formula:
+                record["_page_figures"] = stay
+    if count:
+        from .garbled import spans
+        log(f"원본 그림 찾기 · {spans(sorted(r['pdf_page'] for r in records if r.get('_page_figures')))}쪽에서 그림 {count}개를 찾아 문서에 넣습니다.")
+    else:
+        log("원본 그림 찾기 · 따로 넣을 그림이 없습니다.")
+    return True
+
+
+def _figure_places(work, doc, record, dpi):
+    """[box or None] of the regions of a page an AI read, whose lines have their places from the ink (None: another page)."""
+    from . import page_structure
+    if not record.get("_page_figures") or not page_structure.eligible(record) or page_structure.engine_columns(record):
+        return None
+    texts = page_structure._texts(record)
+    boxes = [None] * len(record["merged"]["regions"])
+    try:
+        found = page_structure.around_figures(record, texts, lambda n: _load_page_image(work, doc, n, dpi)[0]) if texts else ((), (), 0)
+        for line, spot in enumerate(page_structure.line_spots(record, texts, *found[:2])):
+            boxes[texts[line][0]] = spot
+    except Exception:                                        # one odd picture never keeps the book from being written
+        record["_inside_figures"] = set()
+        return boxes
+    record["_inside_figures"] = {texts[k][0] for k in record.get("_inside_figures", ())}
+    return boxes
+
+
+def _figure_regions(work, doc, records, args):
+    """The pictures as regions of the pages, for every output but the new typesetting."""
+    from . import page_figures
+    page_figures.as_regions(records, {r["pdf_page"]: boxes for r in records if (boxes := _figure_places(work, doc, r, args.dpi))})
+
+
 def _refine_output_records(work, doc, records, args, protected_pages, *, reread):
     from .mixed_line_recheck import refine_records
 
@@ -2021,6 +2093,15 @@ def _build_source_output(work, doc, records, args, stem, companion, already_revi
             records = _refine_output_records(work, doc, records, args, protected, reread=precise)
         if any(record.get("mode") == "vertical" for record in records):
             raise ValueError("세로쓰기 판독은 원본 대조용 또는 편집용 HWPX로 출력하세요.")
+        if not _mark_figures(work, doc, records, args):
+            return False
+        from . import page_figures
+        for record in records:                                 # what the pictures show is not set again as text
+            if record.get("_page_figures"):
+                seen = {**record, "_page_figures": [dict(f) for f in record["_page_figures"]], "merged": dict(record["merged"])}
+                page_figures.settle_regions(seen, _figure_places(work, doc, seen, args.dpi))
+                record["_figure_text"] = seen.get("_figure_text") or []
+        page_figures.keep_texts(records, work.dir)
         target.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="source-layout-", dir=work.dir, ignore_cleanup_errors=True) as temporary:
             layer = Path(temporary) / "aligned.pdf"
@@ -2220,11 +2301,29 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         if not any(map(eligible, records)):                    # pages without the places of their columns
             args.hwpx_auto_layout = args.hwpx_publication = False
             log("세로쓰기 · 줄의 위치를 아는 쪽이 없어 편집 정교화 없이 만듭니다.")
+    typeset = False
+    if not interim:
+        from . import pdf_outline
+        prints = pdf_outline.fingerprints(records)
+    if not interim and not _mark_figures(work, doc, records, args):
+        return False
     if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
             and getattr(args, 'hwpx_auto_layout', False)):
         from .automatic_output import applicable
-        if applicable(args) and not _structured_records(work, doc, records, args, ask=not interim):
+        typeset = applicable(args)
+        if typeset and not _structured_records(work, doc, records, args, ask=not interim):
             return False
+    if not interim:
+        from .page_figures import INSIDE, keep_texts, settle_regions
+        if typeset:                                            # publication.apply sets them between its paragraphs
+            pdf_outline.keep(work.dir, prints, [r for r in records if r.get("_page_structure")])
+            for record in records:
+                if any("letters" not in figure for figure in record.get("_page_figures") or ()):
+                    settle_regions(record)
+        else:
+            _figure_regions(work, doc, records, args)
+        if keep_texts(records, work.dir):
+            log(f"원본 그림 찾기 · 그림 안에 인쇄된 글자는 본문에서 빼고 {INSIDE}에 남겼습니다.")
     if not interim and edit_document and getattr(args, "hwpx_publication", False):
         from . import book_font, document_format
         if book_font.FACE in {**document_format.DEFAULTS, **(getattr(args, "hwpx_document_format", None) or {})}.values():
@@ -2838,7 +2937,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
 
     def write():
         return searchable_pdf(doc, todo, page_data, out, strip_old=not getattr(args, "keep_old_layer", False), log=log,
-                              step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set, save_already_searchable=True)
+                              step=lambda d, t: progress('textlayer', d, t), should_stop=CANCEL.is_set, save_already_searchable=True, outline=outline)
 
     try:
         if precise or output_records is None:
@@ -2859,6 +2958,15 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 img, _ = _load_page_image(work, doc, n, dpi)
                 frame = page_frame(doc, n)
             return PageReading.model_validate(rec["merged"]), img, frame, mode != "horizontal_zh"
+        from . import pdf_outline
+        try:
+            outline, source = pdf_outline.make([records[n] for n in todo], doc, work.dir, lambda n: _load_page_image(work, doc, n, dpi)[0],
+                                               Path(args.pdf).stem, CANCEL.is_set)
+        except InterruptedError:
+            log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다.")
+            return 130
+        log(f"  책갈피 {len(outline)}개 · " + {"원본": "원본 PDF의 책갈피를 그대로 둡니다.", "제목": "판독한 제목으로 만듭니다.",
+                                               "쪽": "제목을 찾지 못해 쪽 번호로 만듭니다."}[source])
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
         excluded, diagnostics = [], {}
         most = max(20, len(todo) // 2)

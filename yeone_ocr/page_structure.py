@@ -956,7 +956,7 @@ def _placed(record, lines, size):
     return found
 
 
-def _measured(record, texts, load_image, cache, words=()):
+def _measured(record, texts, load_image, cache, words=(), covered=()):
     """(lines around the tables, tables, share of photographs) with the result kept beside the reading: the picture is looked at once."""
     import hashlib
     import json
@@ -966,9 +966,9 @@ def _measured(record, texts, load_image, cache, words=()):
         with load_image(number) as image:
             return _placed(record, texts, image.size), [], 0
     lines = [t for _i, t in texts]
-    key = hashlib.sha256(json.dumps([VERSION, vertical, lines], ensure_ascii=False).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([VERSION, vertical, lines, *([covered] if covered else [])], ensure_ascii=False).encode()).hexdigest()
     joined = hashlib.sha256(json.dumps([sorted(words), getattr(words, "digest", "")], ensure_ascii=False).encode()).hexdigest()
-    path = cache / f"p{number:03d}.json" if cache else None
+    path = cache / f"p{number:03d}{'-bare' if covered else ''}.json" if cache else None
     try:
         saved = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else None
         if saved and saved["key"] == key and (not saved["tables"] or saved["words"] == joined):      # only the cells of a table are joined here
@@ -1000,6 +1000,72 @@ def _measured(record, texts, load_image, cache, words=()):
     return found, tables, photo
 
 
+def line_spots(record, texts, lines, tables):
+    """[(left, top, right, bottom) or None] of the lines as shares of the page: only where a line really stands."""
+    where, spans = [None] * len(texts), {k for a, b, _t in tables for k in range(a, b)}
+    placed = [line for line in lines if line.page_box and line.placed and line.index not in spans]
+    long = {line.index: max(line.page_box[3] - line.page_box[1], 1.4 * (line.page_box[2] - line.page_box[0])) / max(0.5, _length(line.text)) for line in placed}
+    usual = median(long.values()) if long else 0
+    for line in placed:
+        if engine_columns(record) or 0.5 * usual < long[line.index] < 2 * usual:       # a line an AI read is only where its length fits
+            y0, x0, y1, x1 = line.page_box
+            where[line.index] = tuple(v / 1000 for v in (x0, y0, x1, y1))
+    return where
+
+
+def around_figures(record, texts, load_image, cache=None, words=()):
+    """_measured() for a page with pictures, and record["_page_figures"] without those that are type after all.
+
+    An AI gives no places: its lines are counted out over the printed lines. The pictures are covered first, so that every
+    line printed beside them finds its own; what finds none was read inside a picture (record["_inside_figures"])."""
+    from .page_figures import WHOLE, of_text
+    found = _measured(record, texts, load_image, cache, words)
+    where = line_spots(record, texts, *found[:2])
+    figures = record["_page_figures"] = [f for f in record["_page_figures"] if not of_text(f, [(w, t) for w, (_i, t) in zip(where, texts)])]
+    boxes = [f["box"] for f in figures if not f.get("keep")]
+    if engine_columns(record) or not boxes or [tuple(b) for b in boxes] == [WHOLE]:
+        return found
+
+    def bare(number):
+        import numpy as np
+        from PIL import Image
+        with load_image(number) as image:
+            gray = np.array(image.convert("L"))
+        paper, (high, wide) = round(float(np.percentile(gray[::4, ::4], 75))), gray.shape
+        for x0, y0, x1, y1 in boxes:
+            gray[int(y0 * high):int(y1 * high) + 1, int(x0 * wide):int(x1 * wide) + 1] = paper
+        return Image.fromarray(gray)
+    found = _measured(record, texts, bare, cache, words, tuple(map(tuple, boxes)))
+    where, spans = line_spots(record, texts, *found[:2]), {k for a, b, _t in found[1] for k in range(a, b)}
+    size = [letters(t) for _i, t in texts]
+    lost = {k for k, w in enumerate(where) if w is None and k not in spans and size[k]}
+    if sum(size[k] for k in lost) <= 0.3 * sum(size) or len(texts) - len(lost) <= 3:           # else the lines were not told apart: all stay
+        # A sentence, a numbered heading and the few words of a title page are never a label, wherever they were read.
+        record["_inside_figures"] = {k for k in lost if not re.search("[,.，。!?]", texts[k][1]) and (
+            size[k] <= 4 or not re.search("[가-힣]", texts[k][1]))} if sum(size) >= 60 else set()
+    else:
+        record["_inside_figures"] = set()
+    record["_inside_figures"] |= _round_about([t for _i, t in texts], lost)
+    return found
+
+
+MOUNTAINS = "壬子癸丑艮寅甲卯乙辰巽巳丙午丁未坤申庚酉辛戌乾亥戊己"    # the directions round a compass
+
+
+def _round_about(lines, lost):
+    """The lines read off the rim of a diagram: the directions of a compass, or one short label after another.
+
+    A list in the text is also short lines: a run counts only when most of it has no printed place beside the pictures (lost)."""
+    from itertools import groupby
+    out = {k for k, line in enumerate(lines) if len(set(flat := "".join(line.split()))) >= 12 and all(c in MOUNTAINS for c in flat)}
+    short = lambda k: k in out or (1 <= letters(lines[k]) <= 3 and not re.search("[가-힣,.，。!?()]", lines[k]))
+    for yes, run in groupby(range(len(lines)), short):
+        run = list(run)
+        if yes and len(run) >= 6 and 2 * len(lost.intersection(run)) >= len(run):
+            out.update(run)
+    return out
+
+
 def structure_records(records, load_image, *, cache=None, title="", keep=None, stop=lambda: False, progress=lambda _k, _n: None, editor=None):
     """Rewrite the output view of AI-read pages as paragraphs, headings and list entries with their roles.
 
@@ -1017,7 +1083,7 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
         if stop():
             return None
         try:
-            return _measured(*item, load_image, cache, words)
+            return (around_figures if item[0].get("_page_figures") else _measured)(*item, load_image, cache, words)
         except Exception:                                # one odd picture never keeps the book from being written
             return None
 
@@ -1033,6 +1099,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 number = record["pdf_page"]
                 pages[number], tables[number], photos[number] = found
                 texts[number] = lines
+                if record.get("_page_figures"):
+                    texts[number], pages[number], tables[number] = _without_figures(record, lines, *found[:2])
     plans = plan({n: lines for n, lines in pages.items() if lines}, title, {r["pdf_page"] for r in chosen if r.get("mode") == "vertical"})
     edited = {}
     if editor:
@@ -1065,7 +1133,48 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 record.pop("_page_structure", None)
                 record.pop("_page_tables", None)
                 plans.pop(number)
+    for record in chosen:
+        if record.get("_page_figures") and record["pdf_page"] in texts:
+            _place_figures(record, texts.get(record["pdf_page"]), plans.get(record["pdf_page"]), edited.get(record["pdf_page"]))
     return {number: kind for number, (kind, _columns, _groups) in plans.items()}
+
+
+def _without_figures(record, texts, lines, tables):
+    """The page's lines without those printed inside its pictures; the pictures get their place among the others."""
+    from .page_figures import SCALE, set_aside, settle, take_out
+    figures, where, spans = record["_page_figures"], line_spots(record, texts, lines, tables), {k for a, b, _t in tables for k in range(a, b)}
+    inside, places = take_out(where, [text for _region, text in texts], figures, record.get("mode") == "vertical")
+    if "_inside_figures" in record:
+        inside = record.pop("_inside_figures")
+        places = settle(where, [tuple(f["box"]) for f in figures], record.get("mode") == "vertical", inside)[1]
+    inside |= {k for k, (_region, text) in enumerate(texts) if figures and k not in spans and SCALE.fullmatch(text.strip())}
+    for figure, before in zip(figures, places):
+        figure["after"] = before
+    if not inside:
+        return texts, lines, tables
+    set_aside(record, [texts[k][0] for k in inside])
+    kept = [k for k in range(len(texts)) if k not in inside]
+    new = {k: i for i, k in enumerate(kept)}
+    for figure in figures:
+        figure["after"] = sum(k < figure["after"] for k in kept)
+    out = []
+    for line in lines:
+        if line.index in new:
+            line.index = new[line.index]
+            out.append(line)
+    return [texts[k] for k in kept], out, [(new[a], new[b - 1] + 1, t) for a, b, t in tables]
+
+
+def _place_figures(record, texts, plan, edited):
+    """figure["letters"]: how much of the page's running text stands before the picture (publication_figures.place)."""
+    for figure in record["_page_figures"]:
+        before = figure.pop("after", None)
+        if plan is None:
+            figure["letters"] = sum(letters(t) for k, (_i, t) in enumerate(texts) if k < before)
+            continue
+        origin = [k for k, _piece in edited[0]] if edited else range(len(texts))
+        figure["letters"] = sum(letters(texts[line.index][1]) for group in plan[2] if group.role != "쪽머리"
+                                for line in group.lines if origin[line.index] < before)
 
 
 def _beside(a, b):

@@ -400,7 +400,216 @@ def _art(page, band, cache):
     return item
 
 
-def _attach(doc, manifest, node, width, height, data, seq):
+def _manifest(doc):
+    path = "Contents/content.hpf"
+    package = etree.fromstring(doc.archive.entries[path],etree.XMLParser(resolve_entities=False,no_network=True))
+    manifest = package.find("{*}manifest")
+    used = {str(child.get("id")).upper() for child in manifest} if manifest is not None else set()
+    return path, package, manifest, used | {Path(name).stem.upper() for name in doc.archive.entries}
+
+
+def _letters(node):
+    """The letters of a paragraph's own text, without those of a table in it."""
+    return sum(c.isalnum() for t in node.iterfind(HP+"run/"+HP+"t") for c in "".join(t.itertext()))
+
+
+def place(styles, all_records, spans, joined, paragraph, report, sizes, first):
+    """Set the pictures found on the pages (page_figures) where they stood in the text.
+
+    ``spans``: {page: [its paragraphs]}; ``joined``: {page: letters of its own in a first paragraph begun on the page before};
+    ``paragraph``: makes an empty centred paragraph; ``first``: the paragraph that holds the settings of the document.
+
+    Returns (paragraphs added, {page: (its first paragraph, its last)})."""
+    from PIL import Image
+    doc = styles.doc
+    path, package, manifest, used = _manifest(doc)
+    if manifest is None:
+        return 0, {}
+    width, height = sizes
+    added, seq, done = 0, 0, {}
+    follow = {}                                          # what is already set behind a paragraph
+    tails = {}                                           # paragraph -> its second half, where a picture stands in its midst
+    sharing = {}
+    for n in sorted(joined):
+        if spans.get(n):
+            sharing.setdefault(id(spans[n][0]),[]).append(n)
+    last, ends = None, {}
+    for n in sorted(all_records):
+        nodes = [p for p in spans.get(n,()) if p.getparent() is not None]
+        ahead_of = 0                                     # letters of earlier pages in the first paragraph
+        if nodes and n in joined:
+            behind = sum(joined[k] for k in sharing[id(nodes[0])] if k>=n)
+            while id(nodes[0]) in tails and _letters(tails[id(nodes[0])])>=behind:
+                nodes[0] = tails[id(nodes[0])]
+            ahead_of = max(0,_letters(nodes[0])-behind)
+        figures = [f for f in all_records[n].get("_page_figures") or () if "letters" in f and not _has(report,n,f)]
+        rows = []
+        for figure in sorted(figures,key=lambda f:f["letters"]):
+            at = _spot(nodes,figure["letters"],ahead_of,n in joined)
+            if rows and rows[-1][0]==at and all(_level(f["box"],figure["box"]) for f in rows[-1][1]):
+                rows[-1][1].append(figure)
+            else:
+                rows.append([at,[figure]])
+        for (spot,ahead,inner),row in rows:
+            row.sort(key=lambda f:f["box"][0])
+            if spot is not None and not ahead and inner is not None:
+                while id(spot) in tails:                 # cut before for another picture of this page
+                    head = _letters(spot)
+                    if inner<=head:
+                        break
+                    spot, inner = tails[id(spot)], inner-head
+                rest = _cut(styles,spot,inner) if id(spot) not in tails and id(spot) not in follow else None
+                if rest is not None:
+                    tails[id(spot)] = rest
+                    added += 1
+            if spot is None:
+                spot, ahead = last if last is not None else first, False
+            node = paragraph(row[0]["box"]==[0.0,0.0,1.0,1.0])
+            pictures = []
+            for figure in row:
+                with Image.open(figure["file"]) as image:
+                    ratio = image.height/image.width
+                share = figure["box"][2]-figure["box"][0]
+                pictures.append([figure,min(1.0,max(.22,1.25*share)),ratio])
+            total = sum(w for _f,w,_r in pictures)
+            fit = min(1.0,.97/total) if len(pictures)>1 else 1.0
+            for figure,w,ratio in pictures:
+                w = min(w*fit*width*.995,.88*height/ratio)
+                seq += 1
+                while f"BIN{seq:04d}" in used:
+                    seq += 1
+                item = _attach(doc,manifest,node,round(w),round(w*ratio),Path(figure["file"]).read_bytes(),seq,alone=False)
+                done.setdefault(str(n),[]).append(dict(id=item,box=figure["box"],placed=True))
+                if figure is not pictures[-1][0]:
+                    gap = etree.Element(HP+"run",charPrIDRef=node[0].get("charPrIDRef","0"))
+                    etree.SubElement(gap,HP+"t").text = " "
+                    node.insert(len(node)-1,gap)
+            if ahead:
+                spot.addprevious(node)
+                if spot.get("pageBreak")=="1":           # a chapter begins with its picture
+                    node.set("pageBreak","1")
+                    spot.set("pageBreak","0")
+            else:
+                while id(spot) in follow:
+                    spot = follow[id(spot)]
+                spot.addnext(node)
+                follow[id(spot)] = node
+                last = node if spot is last or not nodes else last
+            added += 1
+            if node.get("pageBreak")=="1" and row[0]["box"]==[0.0,0.0,1.0,1.0]:
+                after = next((p for p in node.itersiblings() if p.tag==HP+"p"),None)
+                if after is not None:
+                    after.set("pageBreak","1")
+        if nodes:
+            start = nodes[0]
+            if n in joined:                              # where its first letters stand now
+                skip = ahead_of
+                while id(start) in tails and skip>=_letters(start):
+                    skip -= _letters(start)
+                    start = tails[id(start)]
+            stop = nodes[-1]
+            while id(stop) in tails:
+                stop = tails[id(stop)]
+            ends[n] = (start,stop)
+            last = stop
+            while id(last) in follow:
+                last = follow[id(last)]
+    if done:
+        doc.archive.entries[path] = etree.tostring(package,encoding="utf-8",xml_declaration=True,standalone=True)
+        for k,items in done.items():
+            report.setdefault("figures",{}).setdefault(k,[]).extend(items)
+    return added, ends
+
+
+def _level(a, b):
+    return min(a[3],b[3])-max(a[1],b[1]) > .5*min(a[3]-a[1],b[3]-b[1])
+
+
+def _has(report, n, figure):
+    """Whether embed_figures has set this one with its caption."""
+    from .page_figures import _share
+    return any(_share(item["share"],figure["box"])>.5 or _share(figure["box"],item["share"])>.5
+               for item in (report.get("figures") or {}).get(str(n),()) if item.get("share"))
+
+
+def _spot(nodes, before, ahead_of, shared):
+    """(paragraph, whether the picture goes before it, letters of the paragraph before the picture) for a picture
+    with ``before`` letters of the page before it; ``ahead_of``: letters of earlier pages in the first paragraph."""
+    at = -ahead_of
+    for k,node in enumerate(nodes):
+        own = _letters(node)
+        end = at+own
+        if before<=max(at,0) and not (shared and k==0):
+            return node,True,None
+        if before<end or before==end and own:
+            if not (shared and k==0) and before-at<min(120,own/4):
+                return node,True,None
+            return node,False,before-at
+        at = end
+    return (nodes[-1],False,None) if nodes else (None,False,None)
+
+
+def _cut(styles, node, inner):
+    """Divide a long paragraph at the end of the sentence next to its picture. Returns the second half, or None."""
+    whole = _letters(node)
+    if inner<20 or whole-inner<160:                      # the end of the paragraph is near enough
+        return None
+    at, spots, others = 0, [], []
+    runs = node.findall(HP+"run")
+    for r,run in enumerate(runs):
+        for t in run.iterchildren():
+            if t.tag!=HP+"t":
+                if t.tag!=HP+"ctrl":
+                    return None                          # a table or a picture of its own
+                continue
+            text = t.text or ""
+            if not len(t):
+                for m in re.finditer(r"(?:[다라요음함임오니까][.!?]|[。！？])[」』”’\"')）]*(?=\s|[가-힣㐀-鿿])",text):
+                    spots.append((at+sum(c.isalnum() for c in text[:m.end()]),r,t,m.end()))
+                count = at
+                for k,c in enumerate(text):              # without a sentence near: a comma or a space, or just there
+                    if count and abs(count-inner)<=40 and (c in " ,，、" or count==inner):
+                        others.append((count,r,t,k+(c in ",，、")))
+                    count += c.isalnum()
+            at += sum(c.isalnum() for c in "".join(t.itertext()))
+    spots = [s for s in spots if abs(s[0]-inner)<=160 and min(s[0],whole-s[0])>=40]
+    spots = spots or [s for s in others if min(s[0],whole-s[0])>=20]
+    if not spots:
+        return None
+    _at,r,t,k = min(spots,key=lambda s:abs(s[0]-inner))
+    rest = etree.Element(HP+"p",dict(node.attrib))
+    rest.set("id",_new_id(node))
+    rest.set("pageBreak","0")
+    rest.set("columnBreak","0")
+    try:
+        name = styles.doc.styles[styles.get("계속")]
+        if styles.doc.style_names.get(node.get("styleIDRef"),"").endswith("본문"):
+            rest.set("styleIDRef",name.get("id"))
+            rest.set("paraPrIDRef",name.get("paraPrIDRef"))
+    except (KeyError,TypeError,AttributeError):
+        pass
+    half = etree.SubElement(rest,HP+"run",dict(runs[r].attrib))
+    etree.SubElement(half,HP+"t").text = (t.text or "")[k:].lstrip()
+    for other in list(t.itersiblings()):
+        half.append(other)
+    t.text = (t.text or "")[:k]
+    for run in runs[r+1:]:
+        rest.append(run)
+    for line in node.findall(HP+"linesegarray"):
+        node.remove(line)
+    node.addnext(rest)
+    return rest
+
+
+def _new_id(node):
+    from uuid import uuid4
+    used = {p.get("id") for p in node.getroottree().iter(HP+"p")}
+    while (name := str(uuid4().int & 0x7FFFFFFF)) in used:
+        pass
+    return name
+
+
+def _attach(doc, manifest, node, width, height, data, seq, alone=True):
     from hwpx.oxml.objects import _create_picture_element
     item = f"BIN{seq:04d}"
     href = f"BinData/{item}.jpg"
@@ -408,14 +617,18 @@ def _attach(doc, manifest, node, width, height, data, seq):
     picture = etree.fromstring(ElementTree.tostring(element))
     image = etree.Element(HP+"run",charPrIDRef=node[0].get("charPrIDRef","0"))
     image.append(picture)
-    etree.SubElement(etree.SubElement(image,HP+"t"),HP+"lineBreak")
+    if alone:
+        etree.SubElement(etree.SubElement(image,HP+"t"),HP+"lineBreak")
     info = ZipInfo(href)
     ns = etree.QName(manifest).namespace
     etree.SubElement(manifest,f"{{{ns}}}item" if ns else "item",
                      {"id":item,"href":href,"media-type":"image/jpeg","isEmbeded":"1"})
     doc.archive.entries[href] = data
     doc.archive.infos.append(info)
-    node.insert(0,image)
+    if alone:
+        node.insert(0,image)
+    else:
+        node.insert(len(node)-1,image)
     return item
 
 
@@ -507,7 +720,7 @@ def embed_figures(doc, pdf, all_records, report, stop, *, cache=None):
                     while f"BIN{seq:04d}" in used:
                         seq += 1
                     item = _attach(doc,manifest,node,round(w*ratio),round(h*ratio),data,seq)
-                    figures.setdefault(k,[]).append(dict(id=item,paragraph=i+1,box=list(box)))
+                    figures.setdefault(k,[]).append(dict(id=item,paragraph=i+1,box=list(box),share=[box[0]/pg.rect.width,box[1]/pg.rect.height,box[2]/pg.rect.width,box[3]/pg.rect.height]))
                     seen.add(band)
                 except (ValueError,RuntimeError,OSError,ImportError,IndexError,TypeError):
                     issues[k].append(i+1)

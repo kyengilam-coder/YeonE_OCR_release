@@ -342,7 +342,7 @@ class Document:
         return self.finish(changes, parts, path)
 
     def finish(self, changes, parts, path):
-        if changes:
+        if changes or getattr(self, "front", None):
             if getattr(self, "_spreads", None) or getattr(self, "_flow", None):
                 from .pdf_sheets import apply_columns
                 apply_columns(self)

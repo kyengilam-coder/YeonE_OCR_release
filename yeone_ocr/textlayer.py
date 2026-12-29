@@ -938,9 +938,10 @@ def own_text(doc: pymupdf.Document, pno: int) -> list[str]:
 
 
 def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str | Path, strip_old: bool = True, log=print, step=None,
-                   should_stop=None, *, save_already_searchable=False) -> dict:
+                   should_stop=None, *, save_already_searchable=False, outline=None) -> dict:
     """pages 의 쪽에 글자층을 넣어 out 에 저장한다(doc 을 바꾼다 — 버릴 사본을 넘길 것). page_data(쪽) → (PageReading, 쪽 이미지, 이미지 틀, 세로쓰기인가).
     쪽 이미지는 쪽마다 불러 자리만 잡고 버린다(700쪽 책도 메모리에 이미지를 쌓지 않게). step(끝난 수, 전체 수) 를 주면 쪽마다 부른다.
+    outline([[단계, 제목, 쪽]]) 을 주면 PDF 책갈피로 넣는다.
     should_stop() 이 참이면 쪽 사이·저장 전후에 TextlayerCancelled 를 낸다. 검증까지 임시 파일에서 마쳐 기존 출력은 보존한다.
     이전에 넣은 이 글자층은 strip_old 와 상관없이 지운다. save_already_searchable이면 대상 모두에 보이는 글자가 있는 PDF도 사본을 저장한다.
     돌려주는 값: {"pages": 넣은 쪽 수, "chars": 글자 수, "how": {방법: 줄 수}, "skipped": {쪽: 까닭}, "stripped": 옛 글자층을 지운 쪽 수,
@@ -1030,6 +1031,10 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
         return stats
     from .state import write_atomic_with
     out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)
+    if outline:
+        if outline != doc.get_toc():
+            doc.set_toc(outline)
+        doc.set_pagemode("UseOutlines")                               # the reader opens with the bookmarks beside the page
 
     def save_and_check(tmp):
         check_stop()
@@ -1039,6 +1044,8 @@ def searchable_pdf(doc: pymupdf.Document, pages: list[int], page_data, out: str 
         with pymupdf.open(tmp) as check:                              # 검증·중지가 끝난 뒤에만 최종 이름으로 바꾼다
             if check.is_repaired or len(check) != len(doc):
                 raise TextlayerVerificationError("저장한 문자 PDF의 구조 또는 쪽 수가 올바르지 않습니다.")
+            if outline and len(check.get_toc()) != len(outline):
+                raise TextlayerVerificationError("저장한 문자 PDF의 책갈피 수가 올바르지 않습니다.")
             if font_location:
                 number, key = font_location
                 _verify_saved_font(check[number - 1], key)

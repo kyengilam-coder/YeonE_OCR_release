@@ -233,6 +233,11 @@ def _control(node, kind, **kwargs):
     node.insert(0,run)
 
 
+def _count(rows):
+    """The letters of the first paragraph."""
+    return sum(c.isalnum() for p in rows[0]["pieces"] for c in p["text"]) if rows else 0
+
+
 def _join(plans, n, selected, rows):
     if not plans or len(rows)<2 or (rows[0].get("_role")!="계속" and not rows[0].get("_goes_on")) or rows[0]["page_break"]!="flow":
         return False
@@ -326,6 +331,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         report["check"] = {}
         first_id = min((x[0] for x in indices.values()),default=0)
         collapsed = set()
+        joined = {}                                      # letters of the page in a paragraph begun on the page before
         absorbed = {}                                    # pages that only go on with a paragraph begun before
         prior_art = False
         info = {}
@@ -378,6 +384,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                     held[key] = str(exc)[:155] or type(exc).__name__
                     continue
                 apart(plan,*rest)
+                joined[n] = _count(plan["edits"][0]["rows"])
                 if review:
                     preserve_marks(doc,sel,plan)
                     for (part,_piece),p in zip(pieces[1:],rest):
@@ -420,6 +427,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                 if decision.get("legacy") and styles.overrides:
                     styles.apply_specialized(plan["edits"][0]["rows"], decision["groups"])
                 apart(plan)
+                joined[n] = _count(plan["edits"][0]["rows"])
                 checks = list(decision.get("warnings",[]))
                 if decision.get("partial"):
                     checks.append("그림 설명 분리 후 본문 확인 · "+decision["partial"])
@@ -462,9 +470,11 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         for n in art:
             id_ = indices[n][0]+1
             finished[str(n)] = dict(kind="art",first=id_,last=id_,ai_sample=None)
-        return
+        if not any(r.get("_page_figures") and n not in art for n,r in all_records.items()):
+            return
     # stage() replaces whole paragraph nodes; keep each resulting section's
     # direct children indexed by their new document-wide paragraph ordinals.
+    originally = [p for _part,p in doc.archive.locations]
     changes, parts, shift = doc.stage([plan for _,plan in plans])
     nodes = [node for root in doc.archive.roots.values() for node in root if node.tag==HP+"p"]
     roles = Counter()
@@ -538,21 +548,50 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     embed_figures(doc,args.pdf,all_records,report,stop,cache=progress.cache)
     if stop():
         raise InterruptedError
-    if breaks and any((r.get("_page_structure") or {}).get("edited") for r in originals):
-        from .book_front import add
+    pictured = {n:r for n,r in all_records.items() if r.get("_page_figures") and n not in art}
+    covered = breaks and any((r.get("_page_structure") or {}).get("edited") for r in originals)
+    if not plans and not pictured:
+        return
+    if pictured or covered:
+        from .book_front import _paragraph, add
+        from .publication_figures import place as place_figures
         with pymupdf.open(args.pdf) as pdf:
             spec = str(getattr(args,"pages",None) or "").strip()
             whole = not spec or set(numbers_for(spec,len(pdf))) >= set(range(1,len(pdf)+1))
         def front():
-            added, report["front"] = add(styles,args,wanted.get(TITLE) or title_of(args.pdf),log,whole=whole)
+            added = 0
+            if pictured:
+                spans = {}
+                for n,ids in indices.items():
+                    entry = finished.get(str(n))
+                    spans[n] = nodes[entry["first"]-1:entry["last"]] if entry else [originally[i] for i in ids]
+                sheet = next((e for root in doc.archive.roots.values() for e in root.iter(HP+"pagePr")),None)
+                high = styles.width*1.4
+                if sheet is not None:
+                    margin = sheet.find(HP+"margin")
+                    high = int(sheet.get("height"))-sum(int(margin.get(k) or 0) for k in ("top","bottom","header","footer"))
+                ids = {p.get("id") for root in doc.archive.roots.values() for p in root.iter(HP+"p")}
+                added, tails = place_figures(styles,{n:all_records[n] for n in all_records if n not in art},spans,
+                                      {n:joined.get(n,0) for n in collapsed},lambda whole_page: _paragraph(styles,"그림 설명","",ids,whole_page),
+                                      report,(styles.width,high),nodes[0])
+                parts.update(name for name in doc.archive.roots if name!=doc.header_name)
+            report["front"] = {}
+            if covered:
+                more, report["front"] = add(styles,args,wanted.get(TITLE) or title_of(args.pdf),log,whole=whole)
+                added += more
             now = [n for root in doc.archive.roots.values() for n in root if n.tag==HP+"p"]
-            if report["front"]:                          # the page table counts the paragraphs of the finished document
+            if added or report["front"]:                 # the page table counts the paragraphs of the finished document
                 places = {id(n):k for k,n in enumerate(now,1)}
                 def place(k,step):
                     while 1<=k<=len(nodes) and id(nodes[k-1]) not in places:
                         k += step
                     return places.get(id(nodes[k-1])) if 1<=k<=len(nodes) else None
-                for entry in finished.values():
+                for n,entry in finished.items():
+                    if pictured and int(n) in tails:     # where a paragraph is divided around a picture
+                        first, last = (places.get(id(p)) for p in tails[int(n)])
+                        if first and last:
+                            entry["first"], entry["last"] = first, last
+                            continue
                     entry["first"], entry["last"] = place(entry["first"],-1) or 1, place(entry["last"],-1) or 1
             report["_front_delta"] = added
             return added

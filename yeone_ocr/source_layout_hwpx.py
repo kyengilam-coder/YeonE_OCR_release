@@ -166,6 +166,15 @@ def _page_layout(source, aligned, *, cover_position, record):
                     box.y0 <= y <= box.y1 and any(f.left < box.x1 and f.right > box.x0 for f in row)
                     for y, row in layout.rows):
                 boxes.append(box)
+    drawn = []
+    for figure in record.get("_page_figures") or ():       # drawings of a scan that no reading names
+        from .pdfio import page_frame
+        left, top, wide, high = page_frame(source.parent, source.number+1, prefer_embedded=record.get("image_frame") != "full-page")
+        x0, y0, x1, y1 = figure["box"]
+        box = pymupdf.Rect(left+x0*wide, top+y0*high, left+x1*wide, top+y1*high)
+        drawn.append(box)
+        if not any((box & other).get_area() > .6*min(box.get_area(), other.get_area()) for other in boxes):
+            boxes.append(box)
     for image in images:
         box = pymupdf.Rect(image["bbox"]) & source.rect
         if .015*w*h < box.get_area() < .55*w*h and not any((box & other).get_area() > .6*box.get_area() for other in boxes):
@@ -183,6 +192,7 @@ def _page_layout(source, aligned, *, cover_position, record):
                               for top,left,bottom,right in grid_boxes(page_image))
         except ImportError:
             pass
+    tables = [table for table in tables if not any((table & figure).get_area() > .6*table.get_area() for figure in drawn)]
     boxes = [box for box in boxes if not box.is_empty
              and not any((box & table).get_area() >= .88*box.get_area() for table in tables)]
     # The pasted artwork already shows its own labels (atom symbols, figure letters). Writing the OCR of
