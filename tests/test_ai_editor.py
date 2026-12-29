@@ -199,3 +199,14 @@ def test_the_books_own_choice_is_kept():
 def test_the_typeface_is_never_installed_by_tests_or_elsewhere_than_windows():
     from yeone_ocr import book_font
     assert book_font.ensure(lambda *_: pytest.fail("installed")) is False and book_font.FILE.is_file()
+
+
+def test_running_text_called_a_contents_is_text_again():
+    from yeone_ocr.ai_editor import assemble
+    prose = ["제2장 산과 물"] + ["물은 낮은 곳으로 흐르고 바람은 골짜기를 지나며"] * 6
+    contents = ["목차"] + [f"제{k}장 산과 물의 이치를 논하는 글 {k}" for k in range(1, 7)]
+    marks = lambda lines: [(k, 0, len(t), "I") for k, t in enumerate(lines)]
+    pages, _aside = assemble({1: contents, 2: prose, 3: prose[1:]}, {1: marks(contents), 2: marks(prose), 3: marks(prose[1:])})
+    assert [pages[n][1] for n in (1, 2, 3)] == ["차례", "본문", "본문"]
+    assert pages[2][3][0].role == "장제목"
+    assert assemble({1: contents[1:]}, {1: marks(contents[1:])})[0][1][1] == "차례"          # without its title and numbers

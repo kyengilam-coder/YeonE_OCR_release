@@ -30,6 +30,7 @@ def grid_boxes(image):
     vertical = cv2.morphologyEx(vertical, cv2.MORPH_OPEN, np.ones((25, 1), np.uint8))
     horizontal = cv2.dilate(horizontal, np.ones((3, 7), np.uint8))
     vertical = cv2.dilate(vertical, np.ones((7, 3), np.uint8))
+    solid = cv2.dilate(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8)), np.ones((3, 1), np.uint8))
     _, _, components, _ = cv2.connectedComponentsWithStats(horizontal | vertical)
     boxes = []
     for x, y, width, height, _ in components[1:]:
@@ -41,6 +42,10 @@ def grid_boxes(image):
                 or np.count_nonzero(cols.sum(axis=0) >= min(.35*height, 39)) < 4
                 or cv2.connectedComponents(rows & cols)[0] < 4):
             continue
+        if height < .05*h:                       # as high as a line of text: only between two printed rules
+            across = np.count_nonzero(solid[y:y+height, x:x+width], axis=1) >= .8*width
+            if not across.any() or np.ptp(np.flatnonzero(across)) < .5*height:
+                continue
         boxes.append([max(0, round(1000*(y-3)/h)), max(0, round(1000*(x-4)/w)),
                       min(1000, round(1000*(y+height+3)/h)), min(1000, round(1000*(x+width+4)/w))])
     return boxes

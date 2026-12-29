@@ -79,3 +79,19 @@ def test_table_digits_and_korean_spaces_survive_pdf_roundtrip(tmp_path, monkeypa
         words = " ".join(own_text(document, 1))
         for text in ("10", "11", "12", "한글 값", "漢字 値"):
             assert text in words and document[0].search_for(text)
+
+
+def test_a_word_of_dense_type_is_not_a_table():
+    import pymupdf
+    from yeone_ocr.source_layout_hwpx import FONT_FILE
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=420, height=595)
+        for k in range(12):
+            page.insert_text((40, 60 + k * 20), "따뜻하다 뒷사람을 章藥의 書書의 골짜기를", fontsize=14, fontname="k", fontfile=str(FONT_FILE))
+        page.draw_rect((40, 400, 340, 420), width=1)
+        page.draw_line((140, 400), (140, 420), width=1)
+        page.draw_line((240, 400), (240, 420), width=1)
+        pix = page.get_pixmap(dpi=150, colorspace=pymupdf.csGRAY)
+    image = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    boxes = grid_boxes(image)
+    assert len(boxes) == 1 and 650 < boxes[0][0] < 700          # the ruled row alone

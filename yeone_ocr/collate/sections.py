@@ -92,6 +92,16 @@ def normalize_name(s: str) -> str:
     return s.lower()
 
 
+def _printed_name(name: str, text: str) -> str:
+    """The title as printed (第一節 總論), where the bookmark of it is written in Hangul (○ 제1절 총론)."""
+    text = (text or "").strip()
+    if not text or len(text) > 200 or not re.search("[㐀-鿿豈-﫿]", text) or normalize_name(name) == normalize_name(text):
+        return ""
+    from ..pdf_outline import in_hangul
+    key = re.sub(r"\d+$", "", normalize_name(name))
+    return text if key and normalize_name(in_hangul(text)).startswith(key) else ""
+
+
 HEADING_STYLE_RE = re.compile(r"제목|개요\s*\d|heading|outline|title", re.I)
 
 
@@ -174,6 +184,9 @@ class HwpxBook:
                     name = sub.get("name") or ""
                     if name:
                         out.append(Anchor("bookmark", name, i, 1))
+                        printed = _printed_name(name, texts[i])
+                        if printed:
+                            out.append(Anchor("bookmark", printed, i, 1))
             sid = el.get("styleIDRef", "0")
             if sid in hs and texts[i].strip():
                 out.append(Anchor("heading", texts[i].strip(), i, hs[sid], dict(self.style_names).get(sid, sid)))

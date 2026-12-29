@@ -394,6 +394,59 @@ def legacy_work_dir(pdf_path: str) -> Path | None:
     return old if f in (None, p.name) else None                       # 같은 이름의 PDF 결과(work/<이름>)는 가리키지 않는다
 
 
+_MENDED = set()
+
+
+def _mended(rec, name):
+    """A record whose regions stand outside the page or have an unknown kind, with those put right: its text is whole.
+    One that cannot be used at all raises ValueError, as an unfinished file does."""
+    merged = rec.get("merged") if isinstance(rec, dict) else None
+    if not isinstance(merged, dict) or not isinstance(merged.get("regions"), list):
+        return rec
+    from .schema import KINDS, PageReading
+    try:
+        PageReading.model_validate(merged)
+        return rec
+    except ValueError:
+        pass
+    import copy
+    merged = copy.deepcopy(merged)
+    whole = len(merged["regions"])
+    merged["regions"] = [region for region in merged["regions"] if isinstance(region, dict)]
+    if whole and not merged["regions"]:
+        raise ValueError("영역 기록이 아님")
+    for k, region in enumerate(merged["regions"]):
+        for field in ("paragraphs", "paras", "table_rows", "rows"):
+            if field in region and region[field] is None:
+                region[field] = []
+        if not str(region.get("id") or "").strip():
+            region["id"] = f"mended-{k + 1}"
+        box = region.get("bbox")
+        try:
+            y0, x0, y1, x1 = (max(0, min(1000, int(v))) for v in box)
+            region["bbox"] = [y0, x0, y1, x1] if y0 != y1 and x0 != x1 else [0, 0, 1000, 1000]
+        except (TypeError, ValueError, OverflowError):
+            region["bbox"] = [0, 0, 1000, 1000]
+        if region.get("kind", region.get("k")) not in KINDS:
+            region.pop("k", None)                             # a kind under which all it holds is set
+            region["kind"] = "단순표" if region.get("table_rows") or region.get("rows") else (
+                "제목" if (region.get("title_text") or region.get("title")) and not (region.get("paragraphs") or region.get("paras")) else "본문")
+    try:
+        PageReading.model_validate(merged)
+    except ValueError:                                       # something else: left to those who read it
+        return rec
+    import hashlib
+    digest = lambda value: hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()      # local_first._digest
+    untouched = rec.get("derived_reading_sha256") == digest(rec["merged"])
+    rec = {**rec, "merged": merged}
+    if untouched:                                            # mended here, not by a person
+        rec["derived_reading_sha256"] = digest(merged)
+    if name not in _MENDED:
+        _MENDED.add(name)
+        WARN(f"주의: 판독 기록 {name} 의 글자 위치나 종류가 잘못 적혀 있어 바로잡아 씁니다." + (f" 알아볼 수 없는 영역 {lost}개는 뺐습니다. 원본과 대조하세요." if (lost := whole - len(merged["regions"])) else " 글은 그대로입니다."))
+    return rec
+
+
 class Work:
     _lock = threading.RLock()      # 여러 쪽을 동시에 판독할 때 state.json 읽기-고치기-쓰기가 겹치지 않게
 
@@ -644,7 +697,7 @@ class Work:
         """기록 파일 하나. 쓰다 만 JSON 이면 readings/broken/ 으로 옮기고 None(그 쪽은 안 읽은 것으로) — 결과 폴더 전체가 못 쓰게 되지 않게.
         손으로 고치다 BOM 이 붙은 기록은 깨진 것이 아니다(utf-8-sig). 앞서 broken/ 에 옮긴 같은 쪽 파일은 덮지 않는다."""
         try:
-            return json.loads(p.read_text(encoding="utf-8-sig"))
+            return _mended(json.loads(p.read_text(encoding="utf-8-sig")), p.name)
         except ValueError:
             if not repair:
                 return None
@@ -652,7 +705,7 @@ class Work:
             dst = free_name(bd / p.name)
             try: os.replace(p, dst)
             except OSError: pass
-            WARN(f"주의: 판독 기록 {p.name} 이(가) 깨져 있어(쓰다 만 JSON) readings/broken/{dst.name} 으로 옮겼습니다. 그 쪽은 다시 판독합니다.")
+            WARN(f"주의: 판독 기록 {p.name} 이(가) 깨져 있어 readings/broken/{dst.name} 으로 옮겼습니다. 그 쪽은 다시 판독합니다.")
             return None
 
     def load_record(self, page: int, *, repair: bool = True) -> dict | None:

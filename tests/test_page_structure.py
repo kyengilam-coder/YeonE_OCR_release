@@ -166,3 +166,58 @@ def test_page_true_layout_uses_the_standard_forms_and_marks():
 ])
 def test_korean_lines_keep_the_space_after_a_particle(first, second, whole):
     assert ps.join_lines([first, second], {"있는데", "위", "하여", "과정을"}) == whole
+
+
+def test_a_chapter_set_like_the_text_stands_alone():
+    from yeone_ocr.page_structure import Line, plan
+    prose = "물은 낮은 곳으로 흐르고 바람은 골짜기를 지나며 나무를 흔든다 옛사람은"
+    def page(*texts, wide=30.0):
+        return [Line(t, k, 0.0, wide if len(t) > 20 else len(t) * 0.8, k * 1.6, k * 1.6 + 1, placed=True) for k, t in enumerate(texts)]
+    for texts in (("卷之一 山水", "第一篇 東春短", prose, prose, prose, prose + "."), ("第一卷 산과 물", "第一章 바람", prose, "짧다.")):
+        kind, _columns, groups = plan({1: page(*texts)})[1]
+        assert kind == "본문" and [g.text for g in groups[:2]] == list(texts[:2]) and all(g.role == "장제목" for g in groups[:2])
+    kind, _columns, groups = plan({1: page(prose, "第三章 산에", prose, prose, prose + ".")})[1]
+    assert not any(g.role == "장제목" for g in groups)                      # in the middle of a sentence
+
+
+def test_a_short_contents_page_is_contents():
+    from yeone_ocr.page_structure import Line, plan
+    texts = "차례", "제1장 산····1", "제2장 물  9"
+    assert plan({1: [Line(t, k, 0.0, 9.0, k * 1.6, k * 1.6 + 1, placed=True) for k, t in enumerate(texts)]})[1][0] == "차례"
+    for title in "목차", "목 차", "찾아보기", "人名索引":
+        texts = title, "강활 12", "당귀 7", "마황 103", "백출 88", "산약 5"
+        lines = [Line(t, k, 0.0, 9.0, k * 1.6, k * 1.6 + 1, placed=True) for k, t in enumerate(texts)]
+        assert plan({1: lines})[1][0] == ("차례" if "목" in title else "색인")
+
+
+def _printed(*texts):
+    from yeone_ocr.page_structure import Line
+    return [Line(t, k, 0.0, 30.0 if len(t) > 20 else len(t) * 0.8, k * 1.6, k * 1.6 + 1, placed=True) for k, t in enumerate(texts)]
+
+
+def test_words_that_name_a_chapter_stay_in_the_text():
+    from yeone_ocr.page_structure import plan
+    prose = "물은 낮은 곳으로 흐르고 바람은 골짜기를 지나며 나무를 흔든다 옛사람은"
+    for said in "3장 남짓한 종이를 접어", "제3장 에서 말한 바와 같이", "第三章所言甚明而後人不察", "卷上 所論與此同":
+        groups = plan({1: _printed(prose, prose, prose + ".", said, prose, prose, prose + ".")})[1][2]
+        assert not any(g.role == "장제목" for g in groups), said
+    pages = plan({1: _printed(prose, prose, prose), 2: _printed("제3장 바람의 노래를 읽고 나서 그는 다시 산으로 들어갔고 물가에", prose, prose, prose + ".")})
+    assert not any(g.role == "장제목" for g in pages[2][2])               # the sentence of the page before goes on
+    text = "天地之間萬物之靈惟人爲貴故養生必順四時而適寒暑和喜怒而安居處"
+    pages = plan({1: _printed(text, text, text, text), 2: _printed("第三章 養生", text, text, text, text)})
+    assert pages[2][2][0].role == "장제목" and pages[2][2][0].text == "第三章 養生"          # a book without punctuation
+
+
+def test_a_verse_without_a_clear_picture_is_left_line_by_line():
+    from yeone_ocr.page_structure import Line, plan
+    for texts in ("제1장 봄", "산에는 꽃이 피네", "꽃이 피네", "갈 봄 여름 없이", "꽃이 피네"), ("제1권 산과 물", "홍길동 지음", "서울출판사"):
+        assert 1 not in plan({1: [Line(t, k) for k, t in enumerate(texts)]})
+
+
+def test_an_index_goes_on_over_the_page_and_a_title_may_stand_below_the_book_name():
+    from yeone_ocr.page_structure import plan
+    names = "강활", "당귀", "마황", "백출", "산약", "생강", "석고"
+    index = [f"{n} {k * 7 + 5}" for k, n in enumerate(names)]
+    pages = plan({1: _printed("찾아보기", *index), 2: _printed(*index), 3: _printed("인구 120", "면적 300", "가구 45")})
+    assert pages[1][0] == pages[2][0] == "색인" and (3 not in pages or pages[3][0] != "색인")
+    assert plan({1: _printed("산과 물의 책", "차례", "제1장 산 1", "제2장 물 9", "제3장 바람 12")})[1][0] == "차례"

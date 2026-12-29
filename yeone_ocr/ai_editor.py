@@ -8,9 +8,11 @@ import hashlib
 import json
 import re
 from collections import Counter
+from statistics import median
 
 from .book_front import CONTENTS
 from .page_structure import Group, _entry, _system, apart, join_lines, letters, unspaced
+from .pdf_outline import named
 
 VERSION = "ai-editor-v1"
 LETTERS = 11000                      # characters of one request
@@ -191,6 +193,8 @@ def _sane(code, text, seen, repeated, early):
     count, korean, han = letters(text), len(_HANGUL.findall(text)), len(_HAN.findall(text))
     if code in HEADS and (count > 45 or re.search(r"[가-힣][.。．]\s*\S", text)):
         return "B"
+    if code == "I" and "\t" not in text and not _entry(text)[1] and (count > 60 or count > 15 and re.search(r"[가-힣][.。．]\s*$", text)):
+        return "B"                                        # a paragraph is no entry of a contents
     if code == "T" and not early:
         return "C"
     if code == "X" and re.match(r"\s*[(（\[［【〔「『《〈]", text):
@@ -208,6 +212,22 @@ def _sane(code, text, seen, repeated, early):
         if han >= 2:
             return "L"                                    # words in a picture
     return code
+
+
+def _no_contents(items):
+    """Pages called a contents without its title, without numbers and in long lines are running text."""
+    listed = {}
+    for item in items:
+        listed.setdefault(item[2], []).append(item)
+    for group in listed.values():
+        entries = [i for i in group if i[0] == "I"]
+        if len(entries) < 5 or median(letters(i[1]) for i in entries) < 13:
+            continue
+        known = sum("\t" in i[1] or bool(_entry(i[1])[1]) or named(i[1]) is not None and letters(i[1]) <= 40 for i in entries)
+        if known < 0.3 * len(entries) and not any(
+                CONTENTS.fullmatch(t) or re.search(r"(?:索引|색인|찾아보기|引得|[\u76ee\ubaa9][차次錄録])$", t) for t in ("".join(i[1].split()) for i in group)):
+            for item in entries:
+                item[0] = "C" if named(item[1]) and re.match(r"\s*[第제]", item[1]) and letters(item[1]) <= 30 else "B"
 
 
 def _mended(items, words):
@@ -294,6 +314,7 @@ def assemble(pages, found, words=None):
             label, tab, folio = label + folio, "", ""
         item[1] = join_lines([tidy[item[2]](t.strip()) for t in label.split("\n") if t.strip()], words) + tab + "".join(folio.split())
         item[0] = _sane(item[0], item[1], seen, repeated, item[2] in opening)
+    _no_contents(items)
     _agree(items)
     items = _mended(items, words)
     titled = {item[2] for item in items if item[0] in "TP"}

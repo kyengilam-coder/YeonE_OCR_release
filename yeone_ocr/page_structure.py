@@ -28,7 +28,7 @@ REF = re.compile(rf"^(?P<label>.*?\S)\s*(?:(?P<gap>(?:{_DOT}\s*){{3,}}|(?:[…�
                  rf"|\s*(?P<ref2>[(（]\s*\d{{1,4}}(?:\s*[-–—~～,，、·]\s*\d{{1,4}})*\s*[)）])|\s{{2,}}(?P<ref3>\d{{1,4}}))$")
 CREDIT = re.compile(rf"^(?P<label>.*?\S)\s*(?:(?:{_DOT}\s*){{3,}}|(?:[…⋯‥]\s*)+|\t+\s*)(?P<ref>[^\d(（].{{0,24}})$")
 REF_ONLY = re.compile(rf"^(?:{_DOT}\s*)*[(（]?\s*\d{{1,4}}(?:\s*[-–—~～,，、·]\s*\d{{1,4}})*\s*[)）]?$")
-CONTENTS = re.compile(r"(?:.{0,12}(?:目[錄录次]|目\s*차|차례|총목차)|(?:table\s*of\s*)?contents)$", re.I)
+CONTENTS = re.compile(r"(?:.{0,12}(?:目[錄录次]|[目목]\s*차|차\s*례)|(?:table\s*of\s*)?contents)$", re.I)
 INDEX = re.compile(r"(?:.{0,14}(?:索引|색인|찾아보기|引得)|index)$", re.I)
 BOOKS = re.compile(r".{0,14}(?:書目|书目|參考文獻|参考文献|引用文獻|참고\s*문헌|도서\s*목록|文獻目錄)$")
 STROKES = re.compile(r"(?:[\[〔【(（]?\s*(?:[ㄱ-ㅎ]|[가나다라마바사아자차카타파하]|[A-Z])\s*[\]〕】)）]?|[\d一二三四五六七八九十廿卅]+\s*[畫画劃划획](?:[至到~\-]?[\d一二三四五六七八九十]*[畫画劃划획]?))$")
@@ -215,13 +215,39 @@ def _entry(text):
     return label, re.sub(r"\s+", "" if re.search(r"\d", ref) and not re.search(r"[A-Za-z가-힣]", ref) else " ", ref.strip())
 
 
-def is_list(lines):
+def _title_at(lines):
+    """Place of the line that calls the page a contents or an index, among its first three; None without one."""
+    return next((k for k, line in enumerate(lines[:3]) if CONTENTS.match(line.flat) or INDEX.match(line.flat)), None)
+
+
+def is_list(lines, before=""):
     """Contents, index and book lists: most lines end in a reference behind a leader (or in brackets)."""
+    title = _title_at(lines)
+    if title is not None and len(lines) > title + 1:         # a short one, under its title
+        rest = [bool(_entry(line.text)[1]) for line in lines[title + 1:]]
+        if sum(rest) >= 0.5 * len(rest):
+            return True
+    if before in ("차례", "색인") and len(lines) >= 6 and sum(bool(_entry(line.text)[1]) for line in lines) >= 0.8 * len(lines):
+        return True                                          # goes on from the page before
     if len(lines) < 4:
         return False
     marks = [bool(_entry(line.text)[1]) for line in lines]
     led = [is_entry(line.text) for line in lines]
     return sum(marks) >= 0.6 * len(lines) and sum(led) >= 0.4 * len(lines) or sum(led) >= 0.5 * len(lines)
+
+
+def _set_apart(lines, before):
+    """In a contents or an index "name 12" is an entry even where one blank only was read before its number."""
+    if not lines or not (before in ("차례", "색인") or _title_at(lines) is not None):
+        return
+    texts = [line.text for line in lines]
+    single = re.compile(r"(?<=[^\s\d]) (?=\d{1,4}$)")
+    if sum(bool(single.search(l.text.strip()) or _entry(l.text)[1]) for l in lines) >= (0.8 if before else 0.5) * len(lines):
+        for line in lines:
+            line.text = single.sub("  ", line.text.strip())
+        if not is_list(lines, before):
+            for line, text in zip(lines, texts):
+                line.text = text
 
 
 def _list_groups(lines, before):
@@ -473,8 +499,18 @@ def _edges(part):
     return left, right, len(going) >= 3 and sum(abs(l.x1 - right) < 2 for l in going) >= 0.8 * len(going)
 
 
-def _body_groups(lines, big, words=None):
+def _prose(lines):
+    """Running text: most of its lines come near the longest, and its sentences end here and there, not line by line as in a verse."""
+    titles = titled(lines)
+    rest = [l for l in lines if id(l) not in titles]
+    long, ended = max((len(l.flat) for l in rest), default=0), sum(bool(END.search(l.text)) for l in rest)
+    near = sum(len(l.flat) >= 0.55 * long for l in rest)
+    return not rest or long >= 14 and near >= (0.4 if any(l.size >= 1.2 for l in lines if id(l) in titles) else 0.6 if len(rest) > 3 else 0.5) * len(rest) and 0 < ended <= 0.5 * len(rest)
+
+
+def _body_groups(lines, big, words=None, goes_on=False):
     """[Group] of a page of running text, or None where the picture gives no clear answer."""
+    from .pdf_outline import named
     placed = [l for l in lines if l.placed]
     if len(placed) < 2 or coverage(lines) < 0.8:
         return None
@@ -523,8 +559,10 @@ def _body_groups(lines, big, words=None):
     brief = lambda l: bool(NUMBERED.match(l.text)) and len(l.flat) <= min(14, 0.45 * usual) and not STOP.search(l.text)
     before = None
     context = ""
+    titles = titled(lines, goes_on)
     for line in lines:
-        if before is None:
+        if before is None or id(line) in titles or id(before) in titles and not (
+                min(line.size, before.size) >= 1.2 and abs(line.size - before.size) < 0.15):      # a large title over two lines
             starts.append(True)
         elif brief(before) or brief(line) and (STOP.search(before.text) or starts[-1]):
             starts.append(True)
@@ -548,20 +586,45 @@ def _body_groups(lines, big, words=None):
     for group in groups:
         group.text = join_lines([l.text for l in group.lines], words)
     _headings(groups, edges, big, pitch)
+    for group in groups:
+        if group.role in ("장제목", "분류") and re.match(r"\s*[第제]", group.text) and not group.lines[0].size >= 1.2 and named(group.text) is None:
+            group.role = "본문"                              # 제3장에서 말하였다
+        if (len(group.lines) == 1 or len(group.lines) == 2 and group.lines[1].size >= 1.2) and id(group.lines[0]) in titles and group.role in ("본문", "소제목", "항목", "약재명", "왼 제목"):
+            group.role, group.joins = titles[id(group.lines[0])], False
     for before, note in notes:
         at = next(k for k, g in enumerate(groups) if any(l is before for l in g.lines))
         groups.insert(at + 1, Group("주석", [note], note.text))
     return groups
 
 
-def _plain_groups(lines, words):
+_SAID = re.compile(r"[所者也矣焉乃而]|(?:다|며|면서|하고|하여|하니|에서|으로|처럼|같이|부터|까지)$|^(?:에서|에는|에도|에게|에|의|은|는|을|를|이|가|와|과|도|만|까지|부터|으로|로)\s")
+
+
+def titled(lines, goes_on=False):
+    """The lines that are the title of a volume, chapter or section and nothing else, in whatever type they were set.
+    ``goes_on``: the page before stopped in the middle of a sentence, whose next line would fill the measure."""
+    from .pdf_outline import named
+    usual = sorted(len(l.flat) for l in lines)[int((0.75 if len(lines) >= 8 else 1) * (len(lines) - 1))] if lines else 0
+    out, before = {}, None
+    for line in lines:
+        name = named(line.text) if re.match(r"\s*(?:[第제卷]|\d{1,3}\s?[장편권]\s)", line.text) and len(line.flat) <= 30 and not re.search(r"[。.!?！？,，;；:：、]\s*$", line.text) else None
+        if name and line.size < 1.2 and (_SAID.search(name[4].strip()) or before is None and goes_on and len(line.flat) >= 0.6 * usual or re.match(r"\s*\d", line.text) and not (before is None or id(before) in out)):
+            name = None                                      # words of the text that name a chapter
+        if name and (before is None or id(before) in out or END.search(before.text) or len(before.flat) < 0.8 * usual) and (
+                len(line.flat) < (0.95 if before is None or id(before) in out else 0.8) * usual or len(lines) < 4 and len(line.flat) <= 24 or line.size >= 1.2):
+            out[id(line)] = "분류" if name[1] == "절" else "장제목"
+        before = line
+    return out
+
+
+def _plain_groups(lines, words, goes_on=False):
     """Paragraphs by their sentences alone, for a vertical page whose places give no clear answer:
     without them its columns would stand in the document one by one."""
-    groups, before = [], None
+    groups, before, titles = [], None, titled(lines, goes_on)
     for line in lines:
         far = [l.x1 for l in lines if l.placed and l.part == line.part]
         short = before is not None and before.placed and far and max(far) - before.x1 > 2.2
-        if before is None or MARK.match(line.text) or NUMBERED.match(line.text) and len(line.flat) <= 24 or len(before.flat) <= 24 and NUMBERED.match(before.text) or (
+        if before is None or id(line) in titles or id(before) in titles or MARK.match(line.text) or NUMBERED.match(line.text) and len(line.flat) <= 24 or len(before.flat) <= 24 and NUMBERED.match(before.text) or (
                 short and END.search(before.text)):
             groups.append(Group("본문", [line]))
         else:
@@ -570,7 +633,9 @@ def _plain_groups(lines, words):
     for k, group in enumerate(groups):
         group.text = join_lines([l.text for l in group.lines], words)
         flat = "".join(group.text.split())
-        if len(group.lines) == 1 and len(flat) <= 24 and k + 1 < len(groups) and not END.search(flat) and (NUMBERED.match(group.text) or SECTION.match(flat) or CHAPTER.match(flat)):
+        if len(group.lines) == 1 and id(group.lines[0]) in titles:
+            group.role = titles[id(group.lines[0])]
+        elif len(group.lines) == 1 and len(flat) <= 24 and k + 1 < len(groups) and not END.search(flat) and (NUMBERED.match(group.text) or SECTION.match(flat) or CHAPTER.match(flat)):
             group.role = "장제목" if CHAPTER.match(flat) else "분류" if SECTION.match(flat) else "소제목"
     return groups
 
@@ -732,15 +797,19 @@ def plan(pages, book_title="", vertical=()):
             (heads if mine else lines).append(line)
         if not lines:
             continue
-        if is_list(lines):
+        listed = before if last == number - 1 else ""
+        _set_apart(lines, listed)
+        if is_list(lines, listed):
             kind, groups = _list_groups(lines, before if last == number - 1 else "")
             before, last = kind, number
             columns = 2 if any(g.columns == 2 for g in groups) else 1
         else:
             big = max((l.size for l in lines if l.placed and len(l.flat) > 1), default=1)
-            groups, kind = _body_groups(lines, big, words), "본문"
-            if not groups and number in vertical:
-                groups = _plain_groups(lines, words)
+            ahead = out.get(number - 1)
+            goes_on = bool(ahead and ahead[0] == "본문" and "본문" in ahead[2][-1].role and not END.search(ahead[2][-1].text))
+            groups, kind = _body_groups(lines, big, words, goes_on), "본문"
+            if not groups and (number in vertical or titled(lines, goes_on) and _prose(lines)):
+                groups = _plain_groups(lines, words, goes_on)
             if not groups:
                 continue
             columns = _text_columns(lines)

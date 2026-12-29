@@ -128,7 +128,7 @@ _DIGITS = "0-9〇○零一二三四五六七八九十百廿卅壹貳參肆伍陸
 _UNITS = {"部": (0, VOLUME), "부": (0, VOLUME), "卷": (1, VOLUME), "권": (1, VOLUME), "編": (2, VOLUME), "编": (2, VOLUME), "편": (2, VOLUME), "篇": (2, VOLUME),
           "章": (3, CHAPTER), "장": (3, CHAPTER), "節": (4, SECTION), "节": (4, SECTION), "절": (4, SECTION)}
 _KOREAN_DIGITS = dict(zip("일이삼사오육칠팔구", range(1, 10)))
-_NAMED = re.compile(rf"[第제]\s*([{_DIGITS}]{{1,5}}|[일이삼사오육칠팔구십]{{1,3}})\s*(?:([부권편장절])(?=$|[\s.:·,(（「『\-–—])|([{''.join(u for u in _UNITS if not '가' <= u <= '힣')}])(?!\s*[{''.join(_UNITS)}]))")
+_NAMED = re.compile(rf"[第제]\s*([{_DIGITS}]{{1,5}}|[일이삼사오육칠팔구십]{{1,3}})\s*(?:([부권편장절])(?=$|[\s.:·,(（「『\-–—])|([{''.join(u for u in _UNITS if not '가' <= u <= '힣')}])(?![{''.join(_UNITS)}](?:$|[\s.,。、]|[가-힣])))")
 _BARE = re.compile(r"(\d{1,3})\s*([부편장절])(?=[\s.:])\s*[.:]?\s*(?=\S)")       # 1장 산의 모양
 _LATIN = re.compile(r"(volume|part|book|chapter|section)\s+(\d{1,3}|[IVXLC]{1,6})\b[\s.:]*", re.I)
 _LATINS = {"volume": (1, VOLUME), "part": (0, VOLUME), "book": (1, VOLUME), "chapter": (3, CHAPTER), "section": (4, SECTION)}
@@ -299,6 +299,8 @@ def lists(records, heads):
         goes_on = page - 1 in filled
         if contents and not goes_on and count + listed < 2 and prose > 8 and not any(_is_contents(t) for _l, t in heads.get(page) or ()):
             contents = None                                  # the word alone, in a page of text
+        if contents and not goes_on and count + listed < 2 and prose > 3 and not any(_is_contents(_EDGE.sub("", t)) for t in lines):
+            contents = None                                  # an edit called it the contents; its text says otherwise
         if not contents and max(count, marks.get(page + 1, 0)) >= 4 and early:
             contents = next((t for t in lines if _CONTENTS_LINE.match(t)), None)       # the first entry ran on behind the title
             contents = contents and "목차"
@@ -420,13 +422,15 @@ def rows_of(heads, total, records=()):
         flat_rows.extend((-1, LIST, name, page) for name in starts.get(page, ()))
         for level, title in found.get(page) or ():
             title = _tidy(title)
+            if len(title) > 40 and (short := re.match(r"(.{2,24}?)\s*[(（]", title)):      # a title with a long remark
+                title = short[1]
             name = named(title)
             if _is_contents(title):
                 if not pages:                                # no text to look at: the headings are all there is
                     if last.get("list", (-9,))[0] < page - 1:
                         flat_rows.append((-1, LIST, title, page))
                     last["list"] = page,
-                elif page not in starts and not any(p in filled for p in (page - 1, page)):
+                elif page not in starts and not any(p in filled for p in (page - 1, page)) and _flat(title) in texts.get(page, ""):
                     flat_rows.append((-1, LIST, title, page))
                 continue
             if _INDEX.fullmatch(title):
@@ -520,6 +524,8 @@ def in_hangul(title):
             text = f"{lead[1]}{'제' if lead[2] else ''}{value}" + ("" if lead[2] or text[lead.end():lead.end() + 1] in ".)）" else ".") + " " * (
                 text[lead.end():lead.end() + 1] not in " .)）") + text[lead.end():]
     text = re.sub(f"(?<=[{_CHINESE}])六(?=[{_CHINESE}])(?<![一二三四五七八九十百第]六)", "육", text).replace("略說", "약설")
+    text = re.sub(rf"([가-힣]+)\s*[(（]?([{_CHINESE}]+)[)）]?(?![가-힣{_CHINESE}])",     # 황기(黃芪): once is enough
+                  lambda m: m[1] if hanja.translate(m[2], "substitution") == m[1] else m[0], text)
     text = hanja.translate(text, "substitution")
     return " ".join(re.sub(r"(?<=[가-힣)])(및)(?=\s)", r" \1", text).split())
 

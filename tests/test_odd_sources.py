@@ -347,3 +347,35 @@ def test_a_file_on_a_network_drive_has_a_uri_sqlite_takes(tmp_path):
     with patch.object(comparison_storage, "Path", Share):
         assert comparison_storage.file_uri("x") == "file:////server/share/a%20b"
     assert comparison_storage.file_uri(tmp_path / "a b") == (tmp_path / "a b").as_uri()
+
+
+def test_a_record_with_places_outside_the_page_keeps_its_text(tmp_path):
+    import json
+    from yeone_ocr.state import Work
+    work = Work(tmp_path)
+    work.readings_dir.mkdir(parents=True, exist_ok=True)
+    region = lambda box, kind="본문": {"id": "a", "kind": kind, "bbox": box, "paragraphs": [{"columns": [{"col_from_right": 0, "text": "산은 높다."}]}]}
+    boxes = [[0, 0, 0, 0], [-1, -20, 1200, 300], None, ["x", 0, 1, 1], [5, 5, 9, 9]]
+    record = {"pdf_page": 1, "merged": {"pdf_page": 1, "regions": [region(b) for b in boxes] + [region([1, 1, 2, 2], "주석")]}}
+    work.record_path(1).write_text(json.dumps(record), encoding="utf-8")
+    from yeone_ocr.schema import PageReading
+    page = PageReading.model_validate(work.load_record(1)["merged"])
+    assert [r.paragraphs[0].columns[0].text for r in page.regions] == ["산은 높다."] * 6
+    assert page.regions[1].bbox == [0, 0, 1000, 300] and page.regions[4].bbox == [5, 5, 9, 9]
+    table = {"id": "", "kind": "표", "bbox": [1, 1, 2, 2], "paragraphs": None, "table_rows": [{"cells": ["인삼", "12"]}]}
+    title = {"id": "t", "kind": "장제목", "bbox": [1, 1, 2, 2], "title_text": "제1장 산"}
+    merged = {"pdf_page": 3, "regions": [table, "?", title]}
+    work.record_path(3).write_text(json.dumps({"pdf_page": 3, "merged": merged, "pipeline": local_first.POLICY, "derived_reading_sha256": local_first._digest(merged)}), encoding="utf-8")
+    kept = work.load_record(3)
+    assert [r["kind"] for r in kept["merged"]["regions"]] == ["단순표", "제목"] and not local_first._protected_record(work, 3, kept)
+    work.record_path(3).unlink()
+    work.record_path(2).write_text(json.dumps({"pdf_page": 2, "merged": {"pdf_page": 2, "regions": ["?"]}}), encoding="utf-8")
+    assert work.load_record(2) is None and [r["pdf_page"] for r in work.records()] == [1]      # set aside, to be read again
+
+
+def test_a_full_drive_is_told_in_plain_words_whoever_was_writing():
+    from yeone_ocr.cli import disk_trouble
+    told = disk_trouble(pymupdf.mupdf.FzErrorSystem("code=2: cannot fwrite: No space left on device"))
+    assert "저장 공간" in told and "저장 공간" in disk_trouble(OSError(27, "File too large"))
+    assert "같은 이름의 파일" in disk_trouble(FileExistsError(17, "File exists", "/a/out"))
+    assert disk_trouble(pymupdf.mupdf.FzErrorFormat("code=7: no objects found")) is None and disk_trouble(ValueError("x")) is None

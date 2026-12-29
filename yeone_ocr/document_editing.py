@@ -609,13 +609,15 @@ def format_paragraph_punctuation(b):
         _replace(b,r'[^\S\r\n]*[:：][^\S\r\n]*$',lambda m,t:'',protect=True)
 
 
-def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rules=HwpxOutputRules(), field_labels=None):
-    """Inline herb headings, keep one blank paragraph, and remap all evidence."""
+def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rules=HwpxOutputRules(), field_labels=None, measured=()):
+    """Inline herb headings, keep one blank paragraph, and remap all evidence.
+
+    ``measured``: pages whose paragraphs were settled by page_structure; none of theirs is cut, joined or set apart here."""
     from .index_layout import join_detached_index_entries
 
     blocks=join_detached_index_entries(deepcopy(blocks)); separated=[]
     for block in blocks:
-        title=(numbered_source_title(block.text,titles) or fused_entry_title(block.text,titles)) if block.type=='para' and not (block.layout.keys() & {'source_contents','front_row'}) else None
+        title=(numbered_source_title(block.text,titles) or fused_entry_title(block.text,titles)) if block.type=='para' and block.page not in measured and not (block.layout.keys() & {'source_contents','front_row'}) else None
         if title:
             end,role=title;head,tail=block.cut(end)
             head.type='heading';head.role=role;head.level={'chapter':1,'section':2,'subsection':3}[role]
@@ -630,17 +632,17 @@ def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rul
     blocks=separated;joined=[]; i=0
     while i<len(blocks):
         b=blocks[i]
-        if (b.type=='heading' and b.role=='entry' and b.layout.get('kind') != 'entry'
-                and i+1<len(blocks) and blocks[i+1].type=='para' and 'source_contents' not in blocks[i+1].layout):
+        if (b.page not in measured and b.type=='heading' and b.role=='entry' and b.layout.get('kind') != 'entry'
+                and i+1<len(blocks) and blocks[i+1].page not in measured and blocks[i+1].type=='para' and 'source_contents' not in blocks[i+1].layout):
             body=blocks[i+1]
             head=deepcopy(b);head.extend(' ')
             b=Block.joined(head,body);b.type='para';b.role='entry';i+=1
         joined.append(b);i+=1
     if output_rules.entry_paragraphs:
         entry_field = field_pattern(field_labels)
-        joined = [part for block in joined for part in _separate_entry_fields(block, entry_field)]
+        joined = [part for block in joined for part in ([block] if block.page in measured else _separate_entry_fields(block, entry_field))]
     output=[]; stats={'entries':0,'removed_line_breaks':0,'blank_paragraphs':0,'removed_character_spaces':0}
-    for b in (part for block in joined for part in ([block] if 'source_contents' in block.layout else _separate_editorial_notes(block, style_notes=output_rules.footnote_groups))):
+    for b in (part for block in joined for part in ([block] if 'source_contents' in block.layout or block.page in measured else _separate_editorial_notes(block, style_notes=output_rules.footnote_groups))):
         if 'source_contents' in b.layout:
             output.append(b)
             continue
@@ -674,11 +676,11 @@ def format_blocks(blocks, names=(), *, punctuation=True, titles=None, output_rul
                 _replace(b,rf'(?<=[{HAN}])[ \t\u3000]+(?=[,，、;；:：。.!?！？』》」)）])',lambda m,t:'',protect=True)
                 _replace(b,rf'(?<=[『《「(（])[ \t\u3000]+(?=[{HAN}])',lambda m,t:'',protect=True)
                 stats['removed_character_spaces']+=before-len(b.text)
-            name=entry_name(b.text,names) if b.type=='para' and b.role not in ('citation_source','quotation') else ''
+            name=entry_name(b.text,names) if b.type=='para' and b.page not in measured and b.role not in ('citation_source','quotation') else ''
             if name:
                 _replace(b,rf'^{re.escape(name)}[ \t\u3000]*',lambda m,t:name+' ')
                 b.role='entry'
-            if b.type=='para' and b.role=='entry':
+            if b.type=='para' and b.role=='entry' and b.page not in measured:
                 if output and output[-1].type!='spacer':
                     output.append(Block(type='spacer',page=b.page));stats['blank_paragraphs']+=1
                 stats['entries']+=1

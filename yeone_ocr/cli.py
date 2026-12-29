@@ -30,6 +30,7 @@ import argparse, functools, inspect, json, re, time, threading
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 from PIL import Image
+import pymupdf
 
 from . import __version__
 from .state import Work, HUMAN_ONLY, STATUSES, legacy_work_dir, write_atomic, write_atomic_with
@@ -2543,7 +2544,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                     variants.update(korean_forms(label) for label in list(variants))
                 fields = sorted(variants, key=lambda label: (-len(label), label))
             blocks,edit_stats=format_blocks(blocks,names,punctuation=bool(norm_options and norm_options.punctuation),
-                                            titles=template_titles, output_rules=output_rules, field_labels=fields)
+                                            titles=template_titles, output_rules=output_rules, field_labels=fields,
+                                            measured={r['pdf_page'] for r in chunk if r.get('_page_structure')})
             blocks=clean_output_blocks(blocks, keep_anchors=bool(preset and preset.source_sha256))
             if not getattr(args,'no_common_layout',False):
                 from .common_layout import apply_common_layout
@@ -3012,8 +3014,8 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
                 doc = original()                              # an untouched copy: page_data reads this one too
             except PermissionError:
                 log(f"오류: {out.name} 을(를) 저장하지 못했습니다 — PDF 뷰어에서 열려 있으면 닫고 다시 실행하십시오."); return 1
-            except (OSError, RuntimeError) as exc:
-                log(f"오류: 문자 PDF 저장 실패: {exc}")
+            except (OSError, RuntimeError, pymupdf.mupdf.FzErrorBase) as exc:
+                log(f"오류: 문자 PDF 저장 실패: {disk_trouble(exc) or exc}")
                 return 1
     finally:
         doc.close()
@@ -4009,9 +4011,18 @@ def plan_test_lines(plans=None, *, gemini_model=None) -> list:
 def disk_trouble(exc) -> str | None:
     """What a person can do about a drive that is full, gone, or not ours to write to; None for any other fault."""
     import errno
+    if not isinstance(exc, OSError):                         # MuPDF gives the words of the system only
+        text = str(exc)
+        if not re.search(r"cannot (?:fwrite|fflush|fclose|open file|create file)", text):
+            return None
+        number = next((n for words, n in (("No space|too large|quota", errno.ENOSPC), ("denied|Read-only", errno.EACCES), ("Input/output error", errno.EIO))
+                       if re.search(words, text, re.I)), None)
+        if number is None:
+            return None
+        exc = OSError(number, text)
     where = f" ({exc.filename2 or exc.filename})" if exc.filename else ""
     code = getattr(exc, "winerror", None)
-    if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)) or code in (39, 112):
+    if exc.errno in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", -1)) or code in (39, 112):
         return f"저장 공간이 모자라 멈췄습니다{where}. 공간을 비운 뒤 다시 실행하면 끝난 쪽부터 이어서 합니다."
     if code in (32, 33):
         return f"다른 프로그램이 파일을 쓰고 있습니다{where}. 그 프로그램에서 닫은 뒤 다시 실행하세요. 끝난 쪽은 저장되어 있습니다."
@@ -4019,6 +4030,8 @@ def disk_trouble(exc) -> str | None:
         return f"파일을 쓸 권한이 없습니다{where}. 다른 프로그램에서 열려 있으면 닫고, 아니면 결과 폴더를 쓸 수 있는 곳으로 바꾼 뒤 다시 실행하세요."
     if code in (21, 53, 59, 64, 67, 1167) or exc.errno in (errno.EIO, errno.ENODEV):
         return f"드라이브나 네트워크 폴더에 닿지 않습니다{where}. 연결을 확인한 뒤 다시 실행하면 끝난 쪽부터 이어서 합니다."
+    if exc.errno in (errno.EEXIST, errno.ENOTDIR) and exc.filename:
+        return f"결과 폴더 자리에 같은 이름의 파일이 있습니다{where}. 그 파일을 옮기거나 이름을 바꾼 뒤 다시 실행하세요."
     if code in (3, 206):
         return f"파일 이름이나 폴더 이름이 너무 깁니다{where}. 책을 이름이 짧은 폴더로 옮기거나 책 이름을 줄인 뒤 다시 실행하세요."
     return None
@@ -4059,7 +4072,7 @@ def main(argv=None):
     except ComparisonError as exc:
         log(f"오류: {exc}")
         return 2
-    except OSError as exc:
+    except (OSError, pymupdf.mupdf.FzErrorBase) as exc:
         if (told := disk_trouble(exc)) is None:
             raise
         log(f"오류: {told}")

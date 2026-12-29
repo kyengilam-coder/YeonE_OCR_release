@@ -325,10 +325,18 @@ def _contents(styles, nodes, role_of, ids, folder, log):
     new, entries = [], []
     if heading is None:
         new.append(_paragraph(styles, "차례 제목", "차례", ids, True))
+        taken = {mark.get("name") for n in nodes if n not in dropped for mark in n.iter(HP + "bookmark")}
+        if any((name or "")[:1] in tuple("◆■●○·") for name in taken):
+            from .hwpx_outline import put
+            put(new[-1][0] if isinstance(new[-1], tuple) else new[-1], "◆ 목차", taken)
+    before = None
     for node, level in heads:
         entry = _paragraph(styles, ENTRY[level - lowest], _plain(_text(node)), ids)
         etree.SubElement(entry[0][0], HP + "tab", width="4000", leader="3", type="2")
         mark = node.find(HP + "run/" + HP + "ctrl/" + HP + "bookmark")
+        if mark is None and before is not None and node.getprevious() is before[0]:      # the name of the chapter above
+            mark = before[1]
+        before = node, mark
         name = mark.get("name") if mark is not None else ""
         entries.append((_reference(entry, "" if _UNSAFE.search(name) else name), node))
         new.append(entry)
