@@ -3812,7 +3812,7 @@ def build_parser():
     p.add_argument("--local-vote", action="store_true", help="(시험) 엔진 3개 이상 중 과반이 같게 읽은 글자를 기준 판독 대신 채택(초록, 되돌릴 수 있음)")
     p.add_argument("--local-columns", action=argparse.BooleanOptionalAction, default=True,
                    help="가로쓰기 두 단 본문 쪽을 문서에서 왼쪽 단·오른쪽 단 차례로 놓음(기본 켬). 표·사진 설명처럼 짧은 조각은 두 단으로 보지 않음. "
-                        "비교 프로젝트의 글 순서는 그대로. 끄려면 --no-local-columns")
+                        "Tesseract는 두 단을 처음부터 나눠 읽음. 끄려면 --no-local-columns")
     p.add_argument("--local-textlayer-witness", action="store_true", help="(시험) PDF에 있던 글자층이 다르게 읽은 글자를 파랑으로 표시")
     p.add_argument("--local-skip-blank", action="store_true", help="(시험) 어두운 화소가 거의 없는 빈 쪽은 엔진을 실행하지 않음")
     p.add_argument("--local-enhance", choices=("none", "contrast"), default="none",
@@ -3859,6 +3859,9 @@ def build_parser():
                    help="AI가 쪽을 읽는 방식. economy(절약, 기본): Claude 구독이면 가장 정확한 모델로 한 번만 읽고 의심 글자를 빨강으로 표시. "
                         "precise(정밀): 두 모델이 따로 읽고 다른 글자를 확대해 재확인(쪽당 요청 보통 3회). 오류 수는 비슷하고 확인할 빨강 표시가 줄어듦. "
                         "Claude 구독이 없으면 economy도 두 번 읽음")
+    p.add_argument("--local-ai-pen", action="store_true",
+                   help="절약에서 밑줄·필기가 보이는 쪽만 선을 지운 그림으로 한 번 더 읽고, 다르게 읽힌 글자를 확대해 확인(기본 끔). "
+                        "그런 쪽의 요청이 약 2.5배로 늘며 줄어드는 오류는 적음")
     p.add_argument("--local-ai-limit", choices=("provisional", "wait", "other"), default="provisional",
                    help="Claude 구독으로 읽다가 한도가 차면. provisional(기본): 다른 구독으로 임시로 읽어 문서를 만들고, 한도가 6시간 안에 풀리면 기다렸다가 "
                         "그 쪽만 Claude로 다시 읽음. wait: 임시로 읽지 않고 풀리면 이어 읽음. other: 다른 구독으로 끝냄(기다리지 않음)")

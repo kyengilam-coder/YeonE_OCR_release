@@ -560,11 +560,72 @@ def _render_uncached(source: Path, destination: Path, page_number: int, dpi: int
         return image.width, image.height
 
 
+def _without_pen(path: Path, details: dict) -> bool:
+    """Lift the lines a reader drew beside the text, in Tesseract's own copy only: it takes a line of print and the
+    line under it for one row of glyphs."""
+    from PIL import Image
+    try:
+        from .pen_lines import without_pen
+        with Image.open(path) as opened:
+            plain, dpi = without_pen(opened), opened.info.get("dpi")
+    except Exception:                                    # without OpenCV, say: the page as it is, as before
+        return False
+    if plain is None:
+        return False
+    plain.save(path, **({"dpi": dpi} if dpi else {}))
+    details["pen_lines"] = "lifted"
+    return True
+
+
+def _one_column(path: Path, details: dict):
+    """(where the pieces stand, size of the picture) once the columns of the page are set below each other in
+    Tesseract's own copy; (None, None) for any other page."""
+    from PIL import Image
+    if os.environ.get("YEONE_OCR_SPLIT_COLUMNS") == "0":  # the reader's "두 단 조판" is off
+        return None, None
+    try:
+        from .text_columns import stacked
+        with Image.open(path) as opened:
+            found, dpi = stacked(opened), opened.info.get("dpi")
+    except Exception:                                    # without OpenCV, say: the page as it is, as before
+        return None, None
+    if found is None:
+        return None, None
+    sheet, places = found
+    sheet.save(path, **({"dpi": dpi} if dpi else {}))
+    details["columns"] = {"pieces": [[p.x, p.y, p.width, p.height] for p in places],
+                          "placed": [[p.left, p.top] for p in places], "boxes": "on the page; tsv: on the joined picture"}
+    return places, sheet.size
+
+
+def _lost_lines(image_path: Path, text: str, tsv: str, argv, details: dict, folder: Path, run):
+    """(text, tsv) with the lines Tesseract lost whole read once more, each by itself."""
+    from .lost_lines import read_again
+
+    def read(sheet):
+        output = folder / "again"
+        command = [argv[0], str(sheet), str(output), *argv[3:]]
+        command[command.index("--psm") + 1] = "13"
+        run(command)
+        return output.with_suffix(".tsv").read_bytes().decode("utf-8")
+    try:
+        text, tsv, first = read_again(image_path, text, tsv, read, folder)
+    except OCRCancelled:
+        raise
+    except Exception:                                    # the page has been read: a second look may fail
+        return text, tsv
+    if first:
+        details["lines_read_again"] = len(first)
+        details["lines_first_read"] = first
+    return text, tsv
+
+
 def _calm(path: Path, details: dict) -> bool:
     """Smooth a page whose paper is grainy, in Tesseract's own copy only.
 
     Tesseract takes the grain of a noisy scan for glyphs: ten times the text, a minute and a half for a page.
-    Clean print measures 0 or 1 (levels away from the median of the neighbours), grainy scans 6 to 8."""
+    Clean print measures 0 or 1 (levels away from the median of the neighbours), grainy scans 6 to 8.
+    Smoothing blurs small print together, so it is light unless the specks then still stand out like print."""
     import numpy as np
     from PIL import Image, ImageFilter
     with Image.open(path) as opened:
@@ -580,17 +641,20 @@ def _calm(path: Path, details: dict) -> bool:
     grain = sorted(grain)[len(grain) // 2]
     if grain < 4:
         return False
-    smooth = page.filter(ImageFilter.GaussianBlur(1.5))
-    values = np.asarray(smooth)
-    paper = float(np.percentile(values, 60))
-    # The ink is measured square by square: a black edge of the scan or a picture must not pass for the print.
     side = 32
-    squares = values[:values.shape[0] // side * side, :values.shape[1] // side * side]
-    squares = squares.reshape(squares.shape[0] // side, side, -1, side).swapaxes(1, 2).reshape(-1, side * side)
-    darkest, middle = squares.min(axis=1), np.median(squares, axis=1)
-    # Coarse grain leaves dark specks in empty squares too: only what is clearly darker than those is print.
-    specks = paper - float(np.percentile(darkest, 75))
-    deepest = paper - float(np.percentile(darkest, 1))
+    for radius in (0.8, 1.5):
+        smooth = page.filter(ImageFilter.GaussianBlur(radius))
+        values = np.asarray(smooth)
+        paper = float(np.percentile(values, 60))
+        # The ink is measured square by square: a black edge of the scan or a picture must not pass for the print.
+        squares = values[:values.shape[0] // side * side, :values.shape[1] // side * side]
+        squares = squares.reshape(squares.shape[0] // side, side, -1, side).swapaxes(1, 2).reshape(-1, side * side)
+        darkest, middle = squares.min(axis=1), np.median(squares, axis=1)
+        # Coarse grain leaves dark specks in empty squares too: only what is clearly darker than those is print.
+        specks = paper - float(np.percentile(darkest, 75))
+        deepest = paper - float(np.percentile(darkest, 1))
+        if specks <= deepest / 4:       # 0.07 to 0.13 for grain, from 0.37 for dark specks and for pages without empty squares
+            break
     if specks > deepest / 2 and float((values < paper - deepest / 2).mean()) > 0.06:
         specks = 0.0                    # print in nearly every square: there are no empty ones to measure specks in
     written = darkest[(darkest < paper - max(25, 2 * specks)) & (middle > paper - 25)]
@@ -603,7 +667,7 @@ def _calm(path: Path, details: dict) -> bool:
     low, high = ink + 0.15 * (paper - ink), paper - 0.25 * (paper - ink)
     table = [round(min(255, max(0, (value - low) * 255 / (high - low)))) for value in range(256)]
     smooth.point(table).convert("RGB").save(path, **({"dpi": dpi} if dpi else {}))
-    details["grain"] = {"level": round(grain, 2), "treatment": "gaussian 1.5, levels"}
+    details["grain"] = {"level": round(grain, 2), "treatment": f"gaussian {radius}, levels"}
     return True
 
 
@@ -702,7 +766,9 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
         image_path, output_base = temporary / "input.png", temporary / "reading"
         preprocessing = {}
         width, height = _render(source, image_path, page_number, dpi, details=preprocessing)
-        calmed = _calm(image_path, preprocessing)
+        calmed = _without_pen(image_path, preprocessing)
+        calmed = _calm(image_path, preprocessing) or calmed
+        places, size = _one_column(image_path, preprocessing) if psm == 6 else (None, None)
         _cancelled(should_stop)
         argv = [info["executable"], str(image_path), str(output_base), *_data_options(tessdata_dir, info["executable"]),
                 "-l", languages, "--oem", "1", "--psm", str(psm),
@@ -713,14 +779,19 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
             tsv = output_base.with_suffix(".tsv").read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
             raise OCRError("인식 결과 텍스트/영역 파일이 없거나 UTF-8이 아닙니다.") from exc
-        if calmed and len("".join(text.split())) < 10:      # smoothing must never cost the page its text
+        if (calmed or places) and len("".join(text.split())) < 10:      # no treatment may cost the page its text
             preprocessing.clear()
             _render(source, image_path, page_number, dpi, details=preprocessing)
+            places, size = _one_column(image_path, preprocessing) if calmed and places else (None, None)
             _run(argv, timeout=timeout, should_stop=should_stop)
             text = output_base.with_suffix(".txt").read_bytes().decode("utf-8")
             tsv = output_base.with_suffix(".tsv").read_bytes().decode("utf-8")
+        left = timeout - (time.monotonic() - start)
+        if psm == 6 and left > 6:                        # the page and what follows must not run out of time for this
+            text, tsv = _lost_lines(image_path, text, tsv, argv, preprocessing, temporary,
+                                    lambda command: _run(command, timeout=min(20.0, left / 3), should_stop=should_stop))
         coordinate_warnings = []
-        words = parse_tsv(tsv, width, height, strict=False, warnings=coordinate_warnings)
+        words = parse_tsv(tsv, *(size if places else (width, height)), strict=False, warnings=coordinate_warnings)
         if coordinate_warnings:
             preprocessing["coordinate_warnings"] = coordinate_warnings
             preprocessing["omitted_word_boxes"] = sum(warning["kind"] == "omitted_box" for warning in coordinate_warnings)
@@ -736,6 +807,15 @@ def recognize_file(path: str | Path, *, languages="kor+chi_tra+eng", page_number
                 vertical=languages.endswith("_vert"), check=check_verification)
             if coordinate_warnings:
                 preprocessing["raw_text_location"] = "engine_metadata.model_result.text"
+        if places:
+            from .text_columns import put_back
+            words, supplement = put_back(words, places), put_back(supplement, places)
+            if coordinate_warnings:
+                preprocessing["coordinate_warnings"] = put_back(coordinate_warnings, places)
+            flat = [word for word in words if word["bbox"][0] >= word["bbox"][2] or word["bbox"][1] >= word["bbox"][3]]
+            if flat:                                     # specks read in the white between the pieces
+                words = [word for word in words if word not in flat]
+                preprocessing["omitted_word_boxes"] = preprocessing.get("omitted_word_boxes", 0) + len(flat)
     if stable_file_sha256(source) != original_hash:
         raise OCRError("인식 중 원본 파일이 변경되어 결과를 적용하지 않습니다.")
     _cancelled(should_stop)

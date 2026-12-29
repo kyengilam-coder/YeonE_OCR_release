@@ -279,6 +279,13 @@ class LocalFirstGuiTests(unittest.TestCase):
         app.v_local_ai_split = Var(False)
         self.assertIn("--no-local-ai-split", gui.App._strategy_opts(app))
 
+    def test_the_second_look_at_marked_pages_is_off_until_chosen(self):
+        gui, app = self.gui, self.app()
+        self.assertIs(gui.DEFAULTS["local_ai_pen"], False)
+        self.assertNotIn("--local-ai-pen", gui.App._strategy_opts(app))
+        app.v_local_ai_pen = Var(True)
+        self.assertIn("--local-ai-pen", gui.App._strategy_opts(app))
+
     def test_split_saved_off_by_1_2_8_is_turned_on_once_and_a_later_choice_is_kept(self):
         gui = self.gui
         old = gui.upgrade_config(dict(gui.DEFAULTS, local_ai_split=False), {"local_ai_split": False})

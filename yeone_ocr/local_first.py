@@ -954,7 +954,8 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
                     found = None
                     if economy and session.plan == "claude":     # it may have moved to another plan meanwhile
                         from .ai_economy import read_economy
-                        found = read_economy(image, raw=raw, log=say, **{k: v for k, v in asked.items() if k != "model"})
+                        found = read_economy(image, raw=raw, log=say, should_stop=cli.CANCEL.is_set,
+                                             pen=bool(getattr(args, "local_ai_pen", False)), **{k: v for k, v in asked.items() if k != "model"})
                     if found is not None:
                         return found
                     if double:
@@ -988,7 +989,8 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
         elif result.get("textless"):
             cli.log(f"  {number}쪽: 글자가 없는 쪽(그림·빈 쪽)으로 읽었습니다")
         elif result.get("economy"):
-            cli.log(f"  {number}쪽: 절약 읽기 · " + ("흐린 쪽 — 표시를 꼼꼼히 확인하세요" if result["quality"]["hard"] else "깨끗한 쪽")
+            cli.log(f"  {number}쪽: 절약 읽기 · " + ("흐린 쪽 — 표시를 꼼꼼히 확인하세요" if result["quality"]["hard"] else "밑줄·필기가 있는 쪽" if result.get("pen") else "깨끗한 쪽")
+                    + (f" · 다르게 읽힌 {len(result['checks'])}곳 확대 재확인 · 고침 {sum(1 for c in result['checks'] if c['applied'])}" if result.get("checks") else "")
                     + f" · 모델 {result['model']} · 요청 {result['calls']}회 · 확인 필요 {len(result['open'])}곳")
         elif double:
             checks = result.get("checks", ())
@@ -1565,6 +1567,8 @@ def _run_command(args, *, work=None, doc=None):
     # engine workers stay loaded across pages.
     from ab_ocr.ocr import input_enhancement
     from ab_ocr.local_engines import easyocr_runtime, fast_horizontal_ocr, line_verification
+    # "두 단 조판" off: Tesseract reads across the columns as well, for a book whose pages are taken for two columns.
+    os.environ["YEONE_OCR_SPLIT_COLUMNS"] = "1" if getattr(args, "local_columns", True) else "0"
     enhancement = getattr(args, "local_enhance", "none")
     enhancement = None if enhancement in (None, "none") else enhancement
     verify = getattr(args, "local_line_verification", False)

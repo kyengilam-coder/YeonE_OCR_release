@@ -43,7 +43,7 @@ DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini",
             "local_gpu_engines": None,                              # None: YEONE_OCR_GPU_ENGINES 를 따름(기본 켬)
             "local_engine_parallel": 0,
             "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": False, "gemini_subscription_model": "", "local_resume": "unfinished",
-            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 8, "book_queue": [], "local_ai_level": "economy", "local_ai_limit": "provisional",
+            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 8, "book_queue": [], "local_ai_level": "economy", "local_ai_pen": False, "local_ai_limit": "provisional",
             "simple_view": True}                                    # 간단히 보기(원본 → 인식 → 결과만) — 명령 띠의 '자세히'로 끈다
 OCR_STRATEGY_LABELS = {"local-first": "로컬 먼저 · 설정에 따라 AI 판독·검증",
                        "local-fast": "빠른 로컬 OCR · AI 사용 안 함",
@@ -2289,6 +2289,7 @@ class App(ResultNavigation, tk.Tk):
         saved_resume = RESUME_LABELS.get(self.cfg.get('local_resume'))
         self.v_local_resume = tk.StringVar(value=saved_resume if saved_resume in RESUME_CHOICES else RESUME_LABELS['unfinished'])
         self.v_local_ai_parallel = tk.StringVar(value=str(self.cfg.get("local_ai_parallel", 3)))
+        self.v_local_ai_pen = tk.BooleanVar(value=bool(self.cfg.get("local_ai_pen", False)))
         self.v_local_ai_split = tk.BooleanVar(value=bool(self.cfg.get("local_ai_split", True)))
         self.v_local_ai_pages = tk.StringVar(value=str(self.cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"])))
         self.v_local_ai_level = tk.StringVar(value=AI_LEVEL_LABELS.get(self.cfg.get("local_ai_level"), AI_LEVEL_LABELS["economy"]))
@@ -2445,7 +2446,7 @@ class App(ResultNavigation, tk.Tk):
             cb = ttk.Checkbutton(parent, text="두 단 본문은 왼쪽 단 먼저", variable=self.v_local_columns)
             Tip(cb, "가로쓰기 두 단 조판에서 엔진이 왼쪽·오른쪽 줄을 번갈아 내놓아 글이 섞이는 것을 바로잡습니다. 각 단이 단 폭을 채우는 "
                     "긴 줄로 이루어진 쪽만 두 단으로 보며, 표 칸·사진 설명처럼 짧은 조각은 그대로 둡니다. 결과 문서의 순서만 바꾸고 비교·교정 창의 "
-                    "판독 순서는 그대로입니다.", self)
+                    "판독 순서는 그대로입니다. Tesseract는 두 단을 처음부터 나눠 읽습니다. 표나 대역을 두 단으로 잘못 읽는 책에서는 끄고 다시 읽으세요.", self)
             return cb
         R["local_columns"] = row(b, "두 단 조판", "가로쓰기 두 단 쪽의 읽기 순서 정리(기본 켬)", local_columns)
 
@@ -2524,6 +2525,14 @@ class App(ResultNavigation, tk.Tk):
                      "Claude 구독이 없으면 절약을 골라도 두 번 읽습니다.", self)
             return box
         R["ai_level"] = row(b, "읽기 방식", "절약은 구독 사용량이 적음 · 정밀은 확인할 표시가 적음", ai_level)
+
+        def ai_pen(parent):
+            cb = ttk.Checkbutton(parent, text="밑줄·필기가 있는 쪽은 한 번 더 확인", variable=self.v_local_ai_pen)
+            Tip(cb, "책에 그은 밑줄이나 필기가 보이는 쪽만, 선을 지운 그림으로 한 번 더 읽고 다르게 읽힌 글자를 확대해 확인합니다. "
+                    "그런 쪽의 Claude 사용량이 약 2.5배가 됩니다. 시험에서 틀린 글자는 56쪽에 30자에서 27자로 조금 줄었습니다. "
+                    "절약에서만 쓰며, 정밀과 쪽 보기의 [다시 읽기…]는 원래 두 번 읽습니다. 이미 끝난 쪽은 켜도 다시 읽지 않습니다.", self)
+            return cb
+        R["ai_pen"] = row(b, "밑줄이 있는 책", "절약에서 쓰는 추가 확인(기본 끔) · 효과는 작고 그런 쪽의 사용량이 약 2.5배", ai_pen)
 
         def ai_limit(parent):
             box = ttk.Combobox(parent, textvariable=self.v_local_ai_limit, values=list(AI_LIMIT_LABELS.values()), state="readonly",
@@ -6861,6 +6870,9 @@ class App(ResultNavigation, tk.Tk):
         level = _label_key(AI_LEVEL_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_level")
         if level == "precise":
             options += ["--local-ai-level", "precise"]
+        variable = vars(self).get("v_local_ai_pen")
+        if bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_pen", False)):
+            options.append("--local-ai-pen")
         variable = vars(self).get("v_local_ai_limit")
         limit = _label_key(AI_LIMIT_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_limit")
         if limit in ("wait", "other"):
@@ -8069,6 +8081,8 @@ class App(ResultNavigation, tk.Tk):
                 self.cfg["local_ai_level"] = _label_key(AI_LEVEL_LABELS, self.v_local_ai_level.get()) or "economy"
             if vars(self).get("v_local_ai_limit") is not None:
                 self.cfg["local_ai_limit"] = _label_key(AI_LIMIT_LABELS, self.v_local_ai_limit.get()) or "provisional"
+            if vars(self).get("v_local_ai_pen") is not None:
+                self.cfg["local_ai_pen"] = bool(self.v_local_ai_pen.get())
             if vars(self).get("v_local_ai_split") is not None:
                 self.cfg["local_ai_split"] = bool(self.v_local_ai_split.get())
             if vars(self).get("v_local_ai_parallel") is not None:

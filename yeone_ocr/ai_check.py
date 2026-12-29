@@ -308,17 +308,20 @@ def _ask(items, mine, image, direction, client, model, strip_images, on_request,
 
 
 def check_page(image, first, second, raw, *, direction, client, model, cache_dir=None, on_request=None,
-               should_stop=lambda: False):
+               should_stop=lambda: False, objections=True):
     """``first`` with its doubtful places settled: {"text", "uncertain", "agreement", "verified", "open", "checks", ...}.
 
     verified: two independent readings agree as a whole, so the reading may stand on its own even
     where the engine read little of the page. open: [start, end) in the text without whitespace that
-    stay doubtful (unclear print, a passage only one reading has)."""
+    stay doubtful (unclear print, a passage only one reading has).
+    objections=False: only where the readings differ is asked about, not what the engine alone saw otherwise."""
     from .ai_page import strips
     mine = _squeeze(first["text"])
     ratio = agreement(first["text"], second["text"]) if second else 0.0
     words = [*first.get("uncertain", ()), *(second or {}).get("uncertain", ())]
     items, long = doubts(first["text"], second["text"] if second else None, words, (raw or {}).get("text"))
+    if not objections:
+        items = [item for item in items if item["kind"] == "readings"]
     for number, item in enumerate(items, 1):
         item["id"] = number
         item.pop("rank", None)
@@ -380,7 +383,11 @@ def check_page(image, first, second, raw, *, direction, client, model, cache_dir
             # Both readings had the same characters: one enlarged look is not enough to overrule them.
             value = printed if item["kind"] == "readings" or votes[1] == votes[0] else before
         elif not clear and item["kind"] == "readings":
-            value = _likelier(item)
+            other = item["options"][1]
+            # On a marked page the enlarged print is seldom clear, yet it and the second reading are two against one.
+            seen = answers.get(item["id"], ("", False, ""))[2]
+            value = (other if not objections and printed and _same(printed, other) and _in_place(seen, printed, mine, item)
+                     else _likelier(item))
         item.update(printed=printed, clear=clear, applied=value != before)
         if value != before:
             changes.append((item["start"], item["end"], value))
