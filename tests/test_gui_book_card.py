@@ -250,6 +250,25 @@ class WorkTabRealTk(unittest.TestCase):
         app._fit_rule_actions(w,10000)
         self.assertEqual([int(w[k].grid_info()['column']) for k in ('pick','rules','more','source')],[0,1,2,3])
 
+    def test_title_is_never_squeezed_into_a_column_of_single_letters(self):
+        app = self.app; w = app._book_cards[0]
+        app._layout_book_head(w, app.px(400))
+        self.assertEqual((w["counts_box"].pack_info()["side"], w["counts_below"]), ("bottom", True))
+        app._layout_book_head(w, app.px(900))
+        self.assertEqual((w["counts_box"].pack_info()["side"], w["counts_below"]), ("right", False))
+        w["title_text"] = "아주 긴 이름의 증류본초 중수정화경사증류비용본초 상권 해설과 주석을 모두 모은 합본"; w["fname_text"] = w["title_text"] + ".pdf"
+        app._fit_book_title(w, app.px(280))
+        self.assertLessEqual(app._font("TITLE").measure(w["title"].cget("text")), 2 * app.px(280))
+        self.assertLessEqual(app._font("BODY").measure(w["fname"].cget("text")), app.px(280))
+        self.assertTrue(w["title"].cget("text").startswith("아주 긴") and w["title"].cget("text").endswith("합본"))
+        app._sync_book_card(0)
+
+    def test_title_drops_the_date_the_app_put_in_the_name(self):
+        title = self.gui.book_title
+        self.assertEqual(title("/b/개보본초.ocr - 261119_084427.pdf"), ("개보본초", "개보", "개보본초.ocr - 261119_084427.pdf"))
+        self.assertEqual(title("/b/본초 2-3.pdf")[0], "본초 2-3")
+        self.assertEqual(title("/b/261119_084427.pdf")[0], "261119_084427")
+
     def state(self, b):
         return str(b.cget("state"))
 

@@ -565,7 +565,7 @@ def _is_han(c: str) -> bool:
 
 
 def book_title(pdf: str) -> tuple[str, str, str]:
-    """원본 경로 → (책 제목, 도장 두 글자, 파일 이름 줄). 제목은 원본 이름에서 확장자와 끝의 '.ocr' 를 뗀 것(「개보본초」),
+    """원본 경로 → (책 제목, 도장 두 글자, 파일 이름 줄). 제목은 원본 이름에서 확장자와 끝의 날짜_시각·'.ocr' 를 뗀 것(「개보본초」),
     도장은 제목의 앞 두 한글·한자(둘이 안 되면 앞 두 글자 — 영문은 대문자). 스크린샷(screenshot-<지문>.png)은 제목 '스크린샷'·도장 '화면'·
     파일 이름 줄 'screenshot-<지문 앞 8자>….png', 이미지 폴더는 폴더 이름이 제목."""
     pdf = (pdf or "").strip()
@@ -577,6 +577,7 @@ def book_title(pdf: str) -> tuple[str, str, str]:
         fp = m.group(1)
         return "스크린샷", "화면", (f"screenshot-{fp[:8]}….png" if len(fp) > 8 else name)
     title = name if p.is_dir() else p.stem
+    title = re.sub(r"(?<=\S)\s*-\s*\d{6}_\d{6}$", "", title)              # 이 앱이 출력 이름 끝에 붙인 날짜_시각
     if not p.is_dir() and title.lower().endswith(".ocr"):
         title = title[:-4]
     title = title or name
@@ -3457,6 +3458,9 @@ class App(ResultNavigation, tk.Tk):
             cf = w["counts_box"] = tk.Frame(top, bg=C["HERO"])                  # 제목 띠 안 — 아래 쪽 보기에 자리를 준다
             cf.pack(side="right", before=tt, padx=(P(12), P(4)))
             w["counts"] = workspace.metrics(self, cf)
+            w["title_box"] = tt
+            top.bind("<Configure>", lambda e: App._layout_book_head(self, w, e.width), add="+")
+            tt.bind("<Configure>", lambda e: App._fit_book_title(self, w, e.width), add="+")
             # 원본 경로(가운데 줄임 · 풍선 전체 경로 · 오른쪽 클릭 '경로 복사')
             pr = w["path_row"] = tk.Frame(ident, bg=C["PANEL"]); pr.grid(row=2, column=0, sticky="ew", pady=(gap, 0))
             L(pr, image=self.icons["folder_muted"]).pack(side="left", padx=(0, P(7)))
@@ -3562,6 +3566,25 @@ class App(ResultNavigation, tk.Tk):
         if w.get('rule_action_columns')==columns: return
         w['rule_action_columns']=columns
         for i,key in enumerate(keys): w[key].grid(row=i//columns,column=i%columns,sticky='w',padx=(0,self.px(8)),pady=(0,self.px(4)))
+
+    def _layout_book_head(self, w: dict, width: int) -> None:
+        """제목 띠: 넓으면 수치를 제목 오른쪽에, 좁으면(< 620) 제목 아래 한 줄로 — 수치가 자리를 먼저 차지해 제목이 한 글자 폭으로 서지 않게."""
+        P = self.px; below = width < P(620)
+        if below == w.get("counts_below"):
+            return
+        w["counts_below"] = below; box = w["counts_box"]
+        box.pack_forget()
+        if below:
+            box.pack(side="bottom", anchor="w", before=w["seal"], pady=(P(12), 0))
+        else:
+            box.pack(side="right", before=w["title_box"], padx=(P(12), P(4)))
+
+    def _fit_book_title(self, w: dict, width: int) -> None:
+        """책 제목은 두 줄까지, 파일 이름은 한 줄 — 넘치면 가운데를 줄인다(전체 경로는 풍선)."""
+        for key, font, lines in (("title", "TITLE", 1.8), ("fname", "BODY", 1)):
+            text = elide_middle(w.get(key + "_text", ""), self._font(font), int(lines * max(width - 4, self.px(40))))
+            if w[key].cget("text") != text:
+                w[key].configure(text=text)
 
     def _layout_book(self, w: dict, width: int) -> None:
         """책 카드 안 두 열(정체 330 : 판 380, 사이 20) ↔ 판을 정체 아래로(안 너비 < 730). 간단히 보기에서는 '이 책의 설정' 판과 결과 저장 줄을 빼고
@@ -3820,8 +3843,8 @@ class App(ResultNavigation, tk.Tk):
                 w["counts_line"]["frame"].grid_remove()
         else:
             App._set_seal(self, w, "seal", chars, large=True)
-            w["title"].configure(text=title or "PDF 열기")
-            w["fname"].configure(text=fname or "판독할 PDF를 선택하세요.")
+            w["title_text"], w["fname_text"] = title or "PDF 열기", fname or "판독할 PDF를 선택하세요."
+            App._fit_book_title(self, w, w["title_box"].winfo_width() if w["title_box"].winfo_width() > 1 else 10 ** 6)
         w["row_title"].configure(text=title or "원본 없음"); w["row_fname"].configure(text=fname)
         counts = d.get("_counts") if tab == self._active_input else None
         vals = [counts.get(k) for k in ("target", "records", "to_read")] if counts and pdf else [None] * 3
