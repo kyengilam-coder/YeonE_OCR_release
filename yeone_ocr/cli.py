@@ -2982,10 +2982,13 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
             log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다.")
             return 130
         found = pdf_outline.summary(outline)
-        log(f"  책갈피 {len(outline)}개 · " + {"원본": "원본 PDF의 책갈피를 그대로 둡니다.", "제목": "판독한 제목으로 만듭니다.",
+        log(f"  책갈피 {len(outline)}개 · " + {"원본": "원본 PDF의 책갈피를 살립니다.", "제목": "판독한 제목으로 만듭니다.",
                                                "새로": "원본 PDF의 책갈피 대신 판독한 제목으로 새로 만듭니다.",
                                                "쪽": "제목을 찾지 못해 쪽 번호로 만듭니다."}[source] + (f" {found}" if found else ""))
         taken = sum(1 for row in outline if len(row) > 4 and row[4].get("own"))
+        added = sum(1 for row in outline if len(row) == 4 and isinstance(row[3], dict) and row[3].get("added"))
+        if added:
+            log(f"  기존 책갈피와 같은 형식으로 빠진 책갈피 {added}개를 채웠습니다.")
         if taken:
             log(f"  원본 PDF에 있던 책갈피 {taken}개의 이름과 위치, 색·굵기, 번호 적는 방식을 참고했습니다.")
         if source in ("제목", "새로") and pdf_outline.LIST not in found:
@@ -3590,7 +3593,7 @@ def build_parser():
 
     def bookmark_policy(p):
         p.add_argument("--bookmarks", choices=["auto", "original", "new"], default="auto",
-                       help="문자 PDF의 책갈피: auto=원본 책갈피가 쓸 만하면 유지하고 아니면 새로 만듦(기본) / original=원본 그대로 / new=권·장·절로 새로 만듦")
+                       help="문자 PDF의 책갈피: auto=기존 책갈피를 살리고 같은 형식으로 빠진 곳을 채움, 쓸 만하지 않으면 새로 만듦(기본) / original=원본 그대로 / new=기존 책갈피를 참고해 새로 만듦")
     def common(p, pages=True):
         p.add_argument("pdf", help="스캔 PDF, 또는 이미지 파일(PNG·JPG·TIFF…, 여러 쪽 TIFF 는 쪽마다)·이미지 폴더(이름의 숫자 순서로 한 권)")
         p.add_argument("--work", help="작업 폴더(기본 work/<PDF 이름>, 이미지는 work/<이름>_<확장자>, 이미지 폴더는 work/<폴더>_이미지)")

@@ -4,6 +4,7 @@ The headings are those the last HWPX was built with, where the page still reads 
 told them apart); of other pages they are found here, on this computer alone."""
 from __future__ import annotations
 
+import itertools
 import hashlib
 import json
 import re
@@ -188,7 +189,7 @@ _NAMED = re.compile(rf"[第제]\s*([{_DIGITS}]{{1,5}}|[일이삼사오육칠팔�
 _BARE = re.compile(r"(\d{1,3})\s*([부편장절])(?=[\s.:])\s*[.:]?\s*(?=\S)")       # 1장 산의 모양
 _LATIN = re.compile(r"(volume|part|book|chapter|section)\s+(\d{1,3}|[IVXLC]{1,6})\b[\s.:]*", re.I)
 _LATINS = {"volume": (1, VOLUME), "part": (0, VOLUME), "book": (1, VOLUME), "chapter": (3, CHAPTER), "section": (4, SECTION)}
-_VOLUME = re.compile(rf"[卷권]\s*(?:[之지]\s*)?([{_DIGITS}]{{1,4}}|[上中下])(?=$|[\s.:·,(（「『])|([上中下])[卷편篇](?=$|[\s.:·,(（])|([상중하])\s*[권편]$")
+_VOLUME = re.compile(rf"[卷권]\s*(?:[之지第제]\s*)?([{_DIGITS}]{{1,4}}|[上中下])(?=$|[\s.:·,(（「『])|([上中下])[卷편篇](?=$|[\s.:·,(（])|([상중하])\s*[권편]$")
 _PARTICLE = re.compile(r"(?:에서|에게|으로|이라|이란|에|의|은|는|이|가|을|를|과|와|도|로|만|부터|까지|처럼)(?:는|도|만|의|부터|고)?(?=$|[\s,.)])")
 _MENTION = re.compile(rf"(?:참조|참고|參照|參考|이하|이상|앞|뒤|제\s*[{_DIGITS}]+\s*[호조항쪽]|제\s*[{_DIGITS}]+\s*[장절편권부](?:에|의|은|는|을|를|과|와|이)|중에서?|끝)(?=$|[\s,.)]|[가-힣])")
 _NUMBERED = re.compile(rf"[(（〔]?(?:第|제)?\s*(?:[{_DIGITS}]{{1,3}}|[①-⑳❶-❿㉠-㉻]|[가-하])\s*(?:[.,、·・)）〕:]|(?<=[①-⑳❶-❿㉠-㉻])|\s)\s*(?=\S)")
@@ -709,7 +710,7 @@ def _put(rows, row):
     rows.insert(at, [rows[at][0] if at < len(rows) else 1, *row[1:]])
 
 
-POLICIES = {"auto": "자동 (원본 책갈피가 쓸 만하면 유지)", "original": "원본 책갈피 그대로", "new": "새로 만들기 (기존 책갈피의 이름·색 참고)"}
+POLICIES = {"auto": "자동 (기존 책갈피를 살리고 빠진 곳 채우기)", "original": "원본 책갈피 그대로", "new": "새로 만들기 (기존 책갈피의 이름·색 참고)"}
 _PAGE_NAME = re.compile(r"\W*(?:p\.?|pp\.?|page|쪽|페이지)?\s*\d+\s*(?:쪽|페이지|p)?\W*", re.I)
 
 
@@ -731,11 +732,22 @@ def poor(own, ours):
 
 def _sound(text):
     """The letters by their Korean sound: 山水論 and 산수론 are one name."""
-    try:
-        import hanja
-        return _flat(hanja.translate(text or "", "substitution"))
-    except ImportError:
-        return _flat(text)
+    from .outline_fill import read
+    return _flat(read(text or "")).lower()
+
+
+def _told_on(row, by_page, text):
+    """Is this bookmark's name on the page it points at, or beside it? 권제3 is there as 卷第三 too."""
+    from .outline_fill import _names
+    near = (row[2] - 1, row[2], row[2] + 1)
+    if any(name[:16] in text.get(n, "") for name in _names(row[1]) for n in near):
+        return True
+    name = named(row[1])
+    return bool(name) and any(re.search(rf"[{_CHINESE}가-힣]", t) and any(
+        number(m[1]) == name[2] and _UNITS[m[2] or name[3]][1] == name[1]
+        for m in re.finditer(rf"[第제]\s*([{_DIGITS}]{{1,5}})\s*([部부卷권編编편篇章장節节절])?", t)
+        if m[2] or re.search(r"[卷권]\s*$", t[:m.start()]) and name[3] == "권")
+        for n in near if n in by_page for region in _lines(by_page[n]) for t in region)
 
 
 def _look(row):
@@ -815,7 +827,8 @@ def like_original(own, rows, records=(), sure=False):
     pairs = [(usable[m], rows[k]) for k, m in sorted(taken.items())]
     twice = {m for _like, m, _k in likely} - matched         # names a heading another of them already names
     alone = [mine for m, mine in enumerate(usable) if m not in matched and m not in twice]
-    seen = {id(r): any(_sound(r[1])[:16] in text.get(p, "") for p in (r[2] - 1, r[2], r[2] + 1)) for r in alone}
+    by_page = {r["pdf_page"]: r for r in records}
+    seen = {id(r): _told_on(r, by_page, text) for r in alone}
     if text and len(usable) >= 3 and len(pairs) + sum(seen.values()) < len(usable) * .4:
         return [r[:4] for r in rows]                         # another book's, or all wrong
     looks = {}                                               # how the original shows a kind of heading
@@ -859,6 +872,172 @@ def like_original(own, rows, records=(), sure=False):
     return rows
 
 
+def _in_order(rows):
+    """The page of each row by its place in the list, for the trees that follow the book; None in one beside it, like a list
+    of the figures after the text. A parent without a page stands where its first child does."""
+    trees = []
+    for k, row in enumerate(rows):
+        if row[0] == 1 or not trees:
+            trees.append([])
+        trees[-1].append(k)
+    pages = [row[2] if row[2] >= 1 else None for row in rows]
+    for tree in trees:
+        for k in reversed(tree):
+            if pages[k] is None:
+                pages[k] = next((pages[n] for n in tree if n > k and rows[n][0] > rows[k][0] and pages[n]), None)
+    ends, best = [], []                                      # the heaviest run of trees, each beginning where the one before ends
+    for tree in trees:
+        own = [pages[k] for k in tree if pages[k]]
+        ends.append((own[0], max(own)) if own else None)
+    for k, tree in enumerate(trees):
+        weight, before = 0, None
+        if ends[k]:
+            for n in range(k):
+                if ends[n] and ends[n][1] - 1 <= ends[k][0] and ends[n][0] <= ends[k][0] and best[n][0] > weight:
+                    weight, before = best[n][0], n
+        best.append((weight + len(tree) if ends[k] else 0, before))
+    keep, k = set(), max(range(len(trees)), key=lambda n: best[n][0], default=None)
+    while k is not None:
+        keep.update(trees[k])
+        k = best[k][1]
+    return [page if k in keep else None for k, page in enumerate(pages)]
+
+
+def _in_its_form(title, like):
+    """卷第四 as the original writes its volumes, 권제4; its own way of counting is taken from the first of ``like``."""
+    from . import outline_fill
+    form = next((m for t in like if (m := re.match(r"(\s*(?:[권卷]\s*)?(?:[제第]\s*)?)(\d{1,3})(\s*[부권편장절卷章節节])?(\s*)", t))), None)
+    name = named(title)
+    if not form or not name:
+        return title
+    rest = _name(name[4])
+    return (form[1] + str(name[2]) + (form[3] or "") + (" " + outline_fill._written(rest, like) if rest else "")).strip()
+
+
+def _unfilled(own):
+    """Does the list itself show that something is not there: a number passed over, a volume without the entries others have?"""
+    numbers, last = {}, None
+    children = {}
+    for k, row in enumerate(own):
+        if name := named(row[1]):
+            before = numbers.get((name[1], row[0]))
+            if before and name[2] > before + 1:
+                return True
+            numbers[name[1], row[0]] = name[2]
+            children.setdefault(row[0], set()).add(k + 1 < len(own) and own[k + 1][0] > row[0])
+    return any(len(kinds) == 2 for kinds in children.values())
+
+
+def filled_in(own, records, ours=(), skip=()):
+    """The original's own rows with what they lack (outline_fill): the names of the book like its own at each level, headings
+    of a kind it has, and, below a volume or chapter it leaves empty, what we found there. Its own rows are not touched.
+
+    A row added has details of the kind the original's have as its fourth item, with "added" among them."""
+    from . import outline_fill
+    own = [row if row[0] == level[0] else level for row, level in zip(own, settled(own))]
+    rows, places = list(own), {}
+    order = {id(row): page for row, page in zip(rows, _in_order(rows))}
+    usable = [row for row in own if not _useless(row[1]) and order[id(row)]]
+    if sum(row[2] >= 1 for row in usable) < 2:
+        return rows
+    looks = {}
+    for row in usable:
+        looks.setdefault(row[0], []).append(_look(row))
+    titles = {depth: [r[1] for r in usable if r[0] == depth] for depth in looks}
+    numbered = {depth for depth, names in titles.items() if sum(bool(outline_fill._LEAD.match(t)) for t in names) > len(names) / 2}
+
+    def details(depth, page):
+        colour, bold, italic = _most(looks[depth])
+        return {"kind": 1, "page": page - 1, "color": colour, "bold": bold, **({"italic": True} if italic else {}), "added": True}
+
+    def key(title):
+        return _sound(outline_fill.bare(title))
+    by_page, read = {r["pdf_page"]: r for r in records}, {}
+
+    def line_of(title, page):
+        """Which line of the page the heading is; before them all if it is not found."""
+        if page not in read:
+            read[page] = [(line.text, key(line.text)) for line in outline_fill.lines_of(by_page[page])] if page in by_page else []
+        name, sound = named(title), key(title)
+        return next((k for k, (text, said) in enumerate(read[page]) if said and (said == sound or len(sound) >= 3 and said.startswith(sound)
+                     or name and (other := named(text)) and other[:3] == name[:3])), -1)
+    fresh = []                                               # (page, line of the page, row)
+    for depth, title, page, at, _example in outline_fill.missing(usable, records, skip, places):
+        fresh.append((page, at, [depth, title, page, details(depth, page)]))
+    taken = usable + [row for _page, _at, row in fresh]
+    have = {(key(row[1]), row[2]) for row in taken}
+    kinds = {}                                               # the kind of heading → the level the original gives it
+    for row in usable:
+        if name := named(row[1]):
+            kinds.setdefault(name[1], []).append(row[0])
+    tops = sorted((order[id(row)], row[0]) for row in usable if named(row[1]))
+    below = {}
+    for top, depth in tops:
+        after = next((page for page, other in tops if page > top and other <= depth), 10 ** 9)
+        below[top, depth, after] = any(row[0] > depth and top <= row[2] < after for row in taken)
+    for row in ours:
+        depth, title, page, kind = row[:4]
+        if kind in (LIST, PAGE, BOOK, FRONT) or page in skip or any((key(title), n) in have for n in (page - 1, page, page + 1)):
+            continue
+        name = named(title)
+        if name:
+            if name[1] not in kinds:
+                continue
+            level = _most(kinds[name[1]])
+            title = _in_its_form(title, [r[1] for r in usable if r[0] == level and (n := named(r[1])) and n[1] == name[1]])
+        else:
+            home = next(((top, d) for (top, d, after), full in below.items() if top <= page < after and not full), None)
+            if not legible(title):
+                continue
+            if home is not None and home[1] + 1 in looks:
+                level = home[1] + 1
+            elif numbered and outline_fill._LEAD.match(title):
+                level = min(numbered)
+            else:
+                continue
+            title = outline_fill._written(title, titles[level]) if len(_flat(title)) <= 20 else title
+        have.add((key(title), page))
+        fresh.append((page, line_of(row[1], page), [level, title, page, details(level, page)]))
+    for (top, depth, after), full in below.items():          # a volume without entries like the others': its small headings
+        if full or depth + 1 not in looks:
+            continue
+        part = [r for r in records if top <= r["pdf_page"] < after]
+        for title, page, at in outline_fill.apart(part, skip):
+            if not any((key(title), n) in have for n in (page - 1, page, page + 1)):
+                fresh.append((page, at, [depth + 1, outline_fill._written(title, titles[depth + 1]), page, details(depth + 1, page)]))
+    meant = {id(row): row[0] for row in rows}                # the level a row is of, wherever it had to be put
+    for page, at, row in sorted(fresh, key=lambda v: (*v[:2], v[2][0])):
+        level = row[0]
+        before = [k for k, other in enumerate(rows) if (there := order[id(other)]) and (
+            there < page or there == page and places.get(id(other), (page, -1))[1] <= at)]
+        spot = before[-1] + 1 if before else next((k for k, other in enumerate(rows) if order[id(other)]), 0)
+        parent = next((k for k in range(spot - 1, -1, -1) if meant[id(rows[k])] < level), None)
+        if level > 1 and parent is None:
+            continue
+        after = next((other for other in rows[spot:] if id(other) in order and not (isinstance(other[3], dict) and other[3].get("added"))), None) if spot < len(rows) else None
+        if after is not None and after[0] > level:           # it would take the original's own entries from where they are
+            continue
+        if name := named(row[1]):
+            end = next((k for k in range(spot, len(rows)) if parent is not None and rows[k][0] <= rows[parent][0]), len(rows))
+            if any((n := named(other[1])) and n[:3] == name[:3] for other in rows[0 if parent is None else parent + 1:end]):
+                continue
+        row[0] = 1 if parent is None else min(level, rows[parent][0] + 1)
+        places[id(row)], order[id(row)], meant[id(row)] = (page, at), page, level
+        rows.insert(spot, row)
+    return rows
+
+
+def with_lists(own, starts):
+    """The contents and the indexes among the original's rows, where it has none."""
+    own = list(own)
+    for page, names in starts.items():
+        for name in names:
+            same = _is_contents if _is_contents(name) else _INDEX.fullmatch
+            if not any(same(_tidy(row[1])) for row in own if name == "목차" or abs(row[2] - page) <= 1):
+                _put(own, [1, name, page, LIST])
+    return own
+
+
 def make(records, doc, folder, load_image, title="", stop=lambda: False, policy="auto"):
     """(rows, where from): "원본", "제목", "쪽" or, in place of poor ones of the original, "새로".
 
@@ -891,19 +1070,30 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False, policy=
         if policy == "new" or len(own) < max(8, total / 8) or sum(_useless(row[1]) for row in own) >= len(own) / 2:
             rows = ours()
             whole = policy != "new" and not poor(own, rows)
+    if whole and policy == "auto" and good > 1:
+        starts, listed, _rows = lists(records, heads)
+        if rows is None:                                     # the pages are looked at again only for what the list shows to lack
+            rows = ours() if not rest or _of_document(folder, prints, records) is not None or _unfilled(own) else []
+        own = filled_in(own, records, rows, listed | set(starts))
     if whole:
-        for page, names in lists(records, heads)[0].items():
-            for name in names:
-                same = _is_contents if _is_contents(name) else _INDEX.fullmatch
-                if not any(same(_tidy(row[1])) for row in own if name == "목차" or abs(row[2] - page) <= 1):
-                    _put(own, [1, name, page, LIST])
-        return own, "원본"
+        return with_lists(own, lists(records, heads)[0]), "원본"
     rows = filled_up(ours() if rows is None else rows, total)
     own = [row for row in own if 1 <= row[2] <= total]
     if any(not _useless(row[1]) for row in own):
-        rows = like_original(own, [r for r in rows if r[3] != PAGE], records, sure=policy == "new")
-        rows = filled_up(rows, total)
+        found = [r for r in rows if r[3] != PAGE]
+        rows = filled_up(like_original(own, found, records, sure=policy == "new"), total)
+        by_page = {r["pdf_page"]: r for r in records}
+        text = {n: _sound("".join(t for region in _lines(r) for t in region)) for n, r in by_page.items()}
+        real = [r for r in own if not _useless(r[1])]
+        told = [r for r in real if r[2] not in by_page or _told_on(r, by_page, text)]
+        if policy == "new" and len(told) >= max(3, .6 * len(real)):       # a good list: ours are put into it, not it into ours
+            starts, listed, _rows = lists(records, heads)
+            base = [r for k, r in enumerate(real) if any(r is t for t in told) or _is_contents(r[1]) or re.search("[목록錄录目]$", _name(r[1]))
+                    or any(c is t for c in itertools.takewhile(lambda c: c[0] > r[0], real[k + 1:]) for t in told)]      # 묶음 over its entries
+            better = filled_in(base, records, found, listed | set(starts))
+            if len(better) >= len(rows):
+                rows = with_lists(better, starts)
     elif good == 1 and _name(own[0][1]):
         _put(rows, own[0])
-    named_ = not all(row[3] in (PAGE, LIST) for row in rows if isinstance(row[3], str))
+    named_ = any(isinstance(row[3], dict) or row[3] not in (PAGE, LIST) for row in rows)
     return rows, "쪽" if not named_ else "새로" if good > 1 else "제목"
