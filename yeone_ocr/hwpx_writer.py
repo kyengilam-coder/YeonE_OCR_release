@@ -373,6 +373,12 @@ class TemplateLook:
         dropped = {"sections": 0, "headers": 0, "footers": 0, "controls": 0, "paragraphs": 0}   # 양식에서 뺀 것(cli 가 알린다)
         for extra in list(doc.sections[1:]):
             doc.remove_section(extra); dropped["sections"] += 1
+        if dropped["sections"]:
+            # python-hwpx now holds two copies of the package list: pictures added later go into one, and saving writes the other,
+            # which names only the first of them. Read back, there is one again.
+            from io import BytesIO
+            doc = HwpxDocument.open(BytesIO(doc.to_bytes()))
+            sec0 = doc.sections[0]
         stories = lambda: [len(sec0.element.findall(f".//{HP}ctrl/{HP}{k}")) for k in ("header", "footer")]   # 한글이 읽는 머리말·꼬리말(hp:ctrl 안)
         before = stories()
         rep = sec0.clear_body(on_control_content="strip")             # 본문과 글·개체가 든 머리말·꼬리말을 비운다(쪽 설정은 그대로)

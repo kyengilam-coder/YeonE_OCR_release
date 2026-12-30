@@ -282,3 +282,22 @@ def test_a_name_in_latin_letters_never_leaves_with_a_drawing():
     assert record["_page_figures"]
     ps.around_figures(record, [(f"local-line-{k}", t) for k, t in enumerate(texts)], lambda _n: page.image)
     assert len(above) + 1 not in record["_inside_figures"]
+
+
+@pytest.mark.parametrize("sections", [1, 3])
+def test_a_template_of_several_sections_takes_every_picture(tmp_path, sections):
+    """The sections after the first are taken out of the template; the pictures put in later must all stay on the package's list."""
+    from hwpx import HwpxDocument
+    template = tmp_path / "양식.hwpx"
+    doc = HwpxDocument.new()
+    for _ in range(sections - 1):
+        doc.add_section()
+    doc.save_to_path(str(template))
+    doc.close()
+    source, work, _read = book(tmp_path, False)
+    path = build(source, work, False, "--layout", "flow", "--template", str(template))
+    with ZipFile(path) as z:
+        parts = {name for name in z.namelist() if name.startswith("BinData/")}
+        listed = {item.get("href") for item in etree.fromstring(z.read("Contents/content.hpf")).iter("{*}item")}
+        assert len(parts) == 4 and parts <= listed
+        assert sum(name.startswith("Contents/section") for name in z.namelist()) == 1
