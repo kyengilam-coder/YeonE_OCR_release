@@ -538,8 +538,16 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     if getattr(args,"hwpx_bookmarks","legacy")!="none":
         from . import hwpx_outline, pdf_outline
         style = lambda node: doc.style_names.get(node.get("styleIDRef"),"")
+        source = {}                                      # the page of the original each paragraph came from
+        for n,ids in indices.items():
+            entry = finished.get(str(n))
+            for node in (nodes[entry["first"]-1:entry["last"]] if entry else [originally[i] for i in ids]):
+                source.setdefault(id(node),n)
+        kept = []
         kinds = hwpx_outline.arrange(nodes,lambda node: style(node).removeprefix("출판 ") if style(node).startswith("출판 ") else "",
-                                     pdf_outline.korean(all_records.values()))
+                                     pdf_outline.korean(all_records.values()),lambda node: source.get(id(node)),
+                                     getattr(args,"_page_headings",None) or (),kept)
+        args._bookmarks = kept
         if kinds:
             parts.update(name for name in doc.archive.roots if name!=doc.header_name)
             log(f"편집 정교화 · 책갈피 {len(kinds)}개 "+pdf_outline.summary([[1,'',1,kind] for kind in kinds]))

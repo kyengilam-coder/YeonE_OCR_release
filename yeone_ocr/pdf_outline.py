@@ -70,21 +70,74 @@ def headings(record):
 
 def keep(folder, prints, records):
     """Remember the headings of the pages of a document."""
-    from .state import write_atomic
-    pages = _saved(folder)
+    pages, document = _saved(folder), _saved(folder, "document")
     pages.update({str(r["pdf_page"]): {"text": prints.get(r["pdf_page"]), "heads": headings(r)} for r in records})
+    _keep(folder, pages, document)
+
+
+def line_marks(records):
+    """{page: a short mark of each line}, to tell a corrected page from one that was read anew."""
+    import zlib
+    return {str(r["pdf_page"]): [zlib.crc32(_flat(t).encode("utf-8", "replace")) & 0xffffff for region in _lines(r) for t in region if _flat(t)] for r in records}
+
+
+def keep_document(folder, prints, rows, marks=None):
+    """Remember the bookmarks a document got, [[depth, title, page, kind]]: the PDF of the same reading takes the same.
+    A document of some pages does not take the place of the whole book's."""
+    pages = {str(n): digest for n, digest in prints.items()}
+    old = _saved(folder, "document").get("text")
+    if isinstance(old, dict) and set(pages) < set(old):
+        return
+    _keep(folder, _saved(folder), {"text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
+
+
+def _keep(folder, pages, document):
+    from .state import write_atomic
     try:
-        write_atomic(folder / NAME, json.dumps({"version": VERSION, "pages": pages}, ensure_ascii=False))
+        write_atomic(folder / NAME, json.dumps({"version": VERSION, "pages": pages, "document": document}, ensure_ascii=False))
     except OSError:
         pass
 
 
-def _saved(folder):
+def _saved(folder, part="pages"):
     try:
         saved = json.loads((folder / NAME).read_text(encoding="utf-8"))
-        return dict(saved["pages"]) if saved["version"] == VERSION else {}
-    except (OSError, ValueError, KeyError, TypeError):
+        return dict(saved.get(part) or {}) if saved["version"] == VERSION else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
+
+
+def _heads(page, digest):
+    """The headings saved for a page that still reads the same, or None."""
+    if isinstance(page, dict) and page.get("text") == digest and isinstance(page.get("heads"), list):
+        return [h for h in page["heads"] if isinstance(h, list) and len(h) == 2 and isinstance(h[0], int) and isinstance(h[1], str)]
+    return None
+
+
+def known(folder, prints, records):
+    """{page: headings}: as the pages are told apart now, or, for one that was not, as an earlier run (with an AI) found them."""
+    saved = _saved(folder)
+    return {n: headings(r) if r.get("_page_structure") else _heads(saved.get(str(n)), prints.get(n)) or headings(r) for r in records for n in (r["pdf_page"],)}
+
+
+def _of_document(folder, prints, records):
+    """The bookmarks of the last document, where these pages still read as they did then: of a page corrected since, its titles."""
+    saved = _saved(folder, "document")
+    texts, rows = saved.get("text"), saved.get("rows")
+    if not isinstance(texts, dict) or not isinstance(rows, list) or not prints or not all(str(n) in texts for n in prints):
+        return None
+    good = [[r[0], r[1], r[2], r[3]] for r in rows if isinstance(r, list) and len(r) == 4 and isinstance(r[0], int) and isinstance(r[1], str)
+            and r[2] in prints and r[3] in LOOKS]
+    changed = [r for r in records if texts.get(str(r["pdf_page"])) != prints[r["pdf_page"]]]
+    if len(changed) > 1 + len(prints) / 10:
+        return None
+    before, now = saved.get("lines") or {}, line_marks(changed)
+    for record in changed:                                   # some letters corrected: most lines are as they were
+        page, text = record["pdf_page"], _flat("".join(t for region in _lines(record) for t in region))
+        old, new = set(before.get(str(page)) or ()), set(now[str(page)])
+        if not old or len(old & new) < max(len(old), len(new)) / 2 or any(r[2] == page and r[3] != LIST and _flat(r[1])[:20] not in text for r in good):
+            return None
+    return good or None
 
 
 def _found(records, doc, load_image, cache, title, stop):
@@ -92,7 +145,10 @@ def _found(records, doc, load_image, cache, title, stop):
     from copy import deepcopy
     from .page_structure import eligible, structure_records
     from .schema import PageReading
+    from .old_readings import as_lines
     copies = deepcopy(records)
+    for record in copies:
+        as_lines(record)
     known = [r for r in copies if eligible(r)]
     if known:
         try:
@@ -147,7 +203,7 @@ _LIST_NAME = re.compile(rf"(?:(?:내용|세부|상세|전체|본문|주요|간�
 _CONTENTS_LINE = re.compile(r"\W*(?:目\s*[次錄録录]|목\s*차|차\s*례)")
 _WIDE = {0xFF10 + k: str(k) for k in range(10)}
 _EDGE = re.compile(r"^[\s\-–—―~·・.…]+|[\s\-–—―~·・.…:;]+$")
-_CHINESE = "㐀-鿿豈-﫿"
+_CHINESE = "\u3400-\u9fff\uf900-\ufaff"
 
 
 def number(text):
@@ -379,8 +435,86 @@ def _worth(title, level):
     return not re.search(r"(?:\S\s){3,}\S(?:\s|$)", title)        # single letters set apart: the labels of a picture
 
 
+# Who made the book, set apart like a heading: 홍길동 지음, 한국○○학회 편.
+_WRITER = re.compile(r"^(?:\S+\s+){1,3}(?:편저|공저|편역|지음|엮음|옮김|저|역|著|編|編著|譯)$|(?:회|연구소|연구실|편집부|편찬실)\s+편$")
+_NO_VERB = re.compile(r"(?:마을|가을|노을|고을|개울|거울|서울|겨울|하늘은|바늘|비늘)$")
+_SCRAP_SIGNS = re.compile(r"[\\<>^@|_{}=#$~]|(?<!\S)[;:,.\-*'/]+(?!\S)")
+_SCRAP_CHARS = re.compile(r"(?<!\S)\d(?!\S)|(?<![A-Za-z])[A-Z]{1,3}(?![A-Za-z])")
+_PAIRS = {"(": ")）", "（": ")）", "「": "」", "『": "』", "[": "]］", "［": "]］", "〔": "〕", "《": "》", "〈": "〉"}
+
+
+def _crossed(title):
+    """天 (地』: a bracket shut by one of another kind. Brackets within brackets are right."""
+    open_ = []
+    for c in title:
+        if c in _PAIRS:
+            open_.append(c)
+        elif c in ")）」』]］〕》〉" and open_:
+            if c not in _PAIRS[open_.pop()]:
+                return True
+    return False
+
+
+def legible(title):
+    """Could these signs be a heading at all? An engine makes 'eeeeee', '山 9 水 7 火' or 'ErE' out of a drawing."""
+    flat = _flat(title)
+    if not re.search(r"[^\W\d]", flat):
+        return False
+    if named(title):
+        return True
+    if len(flat) >= 4 and len(set(flat)) <= 1 + len(flat) // 8 or re.search(r"([^\W\d])\1{4,}", flat) or _crossed(title):
+        return False
+    if all(c.isascii() for c in flat):
+        if not re.search("[A-Za-z]{2}|[A-Z]&[A-Z]", title) or title[0].islower() and title[1:2].islower():
+            return False
+        if " " in title and not re.search("[A-Za-z]{3}|[0-9&]", title):      # HO c EE
+            return False
+        return len(flat) > 3 or not re.search("[a-z][A-Z]|[A-Z][a-z][A-Z]", flat)
+    body = title if re.match(r"[가-힣]\s", title) or re.search(rf"[{_CHINESE}]\s+\d", title[:4]) else _NUMBERED.sub("", title, count=1)
+    marks = len(_SCRAP_SIGNS.findall(body)) + (0 if re.search("[가-힣]{2}", body) else len(_SCRAP_CHARS.findall(body)))
+    return marks <= 1
+
+
+def _ends_as_verb(title):
+    if re.search(r"(?:을|를|은|는)$", title):
+        return not _NO_VERB.search(title)
+    if re.search(r"(?:면서|지만|므로|니까|하여|되어|있어|없어|않아|이며|하며|되며|으며|하고|되고|있고|없고|않고|에서|에게)$", title):
+        return True
+    if not re.search(r"[가-힣]다$", title):
+        return False
+    if re.search(r"[을를]\s+\S+다$", title):
+        return True
+    return title[-2] in "하있없이되같" or (ord(title[-2]) - 0xAC00) % 28 in (4, 17, 20)         # 한다, 합니다, 했다: not 바다
+
+
+def running_text(title):
+    """A line out of a paragraph, set apart on the page or not: 바람이란 … 이해할 수 있어."""
+    title = _name(title)
+    numbered = _NUMBERED.match(title) and not re.match(r"[가-힣]\s", title)      # 강 등의 … is no number
+    return not named(title) and not numbered and len(title.split()) >= 5 and len(_flat(title)) >= 14 and bool(
+        _ends_as_verb(title) or re.search(r"[가-힣][.。]$", title))
+
+
 def rows_of(heads, total, records=()):
     """[[depth, title, page, kind]]. ``heads``: {page: [[level, title]]} as the document sets them."""
+    return nested(ranked(heads, total, records))
+
+
+def nested(flat_rows):
+    """[(rank, kind, title, page)] as [[depth, title, page, kind]]."""
+    out, stack = [], []
+    for k, (rank, kind, title, page) in enumerate(flat_rows):
+        while stack and stack[-1] >= rank:
+            stack.pop()
+        out.append([len(stack) + 1, title, page, kind])
+        after = next((r[1] for r in flat_rows[k + 1:] if r[1] != FRONT), None)
+        if kind not in (LIST, FRONT) and not (kind == BOOK and after == LIST):      # a preface has nothing below it
+            stack.append(rank)
+    return out
+
+
+def ranked(heads, total, records=()):
+    """[(rank, kind, title, page)] in the order of the book."""
     pages = {r["pdf_page"]: r for r in records}
     starts, filled, contents = lists(records, heads) if pages else ({}, set(), [])
     names = [n for t, _p in contents if (n := named(t))]
@@ -475,20 +609,15 @@ def rows_of(heads, total, records=()):
     count = sum(r[1] in (VOLUME, CHAPTER, SECTION) and named(r[2]) is not None for r in flat_rows)
     if count >= 3 and len(plain) < max(20, 2 * count):       # a book of chapters; one of many entries (drugs, recipes) keeps them
         flat_rows = [r for k, r in enumerate(flat_rows) if k not in set(plain)]
-    out, stack = [], []
-    for k, (rank, kind, title, page) in enumerate(flat_rows):
-        while stack and stack[-1] >= rank:
-            stack.pop()
-        out.append([len(stack) + 1, title, page, kind])
-        after = next((r[1] for r in flat_rows[k + 1:] if r[1] != FRONT), None)
-        if kind not in (LIST, FRONT) and not (kind == BOOK and after == LIST):      # a preface has nothing below it
-            stack.append(rank)
-    return out
+    return [r for r in flat_rows if r[1] == LIST or legible(r[2]) and not running_text(r[2])]
 
 
 def entries(heads, total, records=()):
     """[[depth, title, page, kind]] for the PDF; the pages themselves where the book gives too few headings."""
-    out = rows_of(heads, total, records)
+    return filled_up(rows_of(heads, total, records), total)
+
+
+def filled_up(out, total):
     if len([r for r in out if r[3] != LIST]) >= max(2, total / 30) or total == 1 and out:
         return out
     pages = [[1, name, page, PAGE] for name, page in spans(total)]     # a book without headings still opens at any place
@@ -539,7 +668,14 @@ def dress(rows, hangul=False):
             continue
         title = _name(title) or f"{page}쪽"
         colour, bold = LOOKS[rest[0] if rest else ITEM]
-        out.append([depth, in_hangul(title) if hangul else title, page, {"kind": 1, "page": page - 1, "color": colour, "bold": bold}])
+        extra = rest[1] if len(rest) > 1 else {}             # after the original's own (like_original)
+        colour, bold, italic = extra.get("look") or (colour, bold, False)
+        if hangul and not extra.get("title") and not extra.get("hanja"):
+            title = in_hangul(title)
+        if extra.get("form") and (match := re.match(r"제(\d+)([부권편장절])\s+(?=\S)", title)):
+            lead, gap, after = extra["form"]
+            title = f"{lead}{match[1]}{gap}{match[2]}{after or ' '}{title[match.end():]}"
+        out.append([depth, title, page, {"kind": 1, "page": page - 1, "color": colour, "bold": bold, **({"italic": True} if italic else {})}])
     return settled(out)
 
 
@@ -573,8 +709,160 @@ def _put(rows, row):
     rows.insert(at, [rows[at][0] if at < len(rows) else 1, *row[1:]])
 
 
-def make(records, doc, folder, load_image, title="", stop=lambda: False):
-    """(rows, where from): "원본", "제목" or "쪽". The original's own bookmarks stay; a contents or an index they lack is added."""
+POLICIES = {"auto": "자동 (원본 책갈피가 쓸 만하면 유지)", "original": "원본 책갈피 그대로", "new": "새로 만들기 (기존 책갈피의 이름·색 참고)"}
+_PAGE_NAME = re.compile(r"\W*(?:p\.?|pp\.?|page|쪽|페이지)?\s*\d+\s*(?:쪽|페이지|p)?\W*", re.I)
+
+
+def _useless(title):
+    """A page number, a file name, a sentence or no letter at all: no name of a part of the book."""
+    title = _name(title)
+    return (not _flat(title) or bool(_PAGE_NAME.fullmatch(title)) or "\ufffd" in title or running_text(title) or len(title) > LONGEST
+            or bool(re.fullmatch(r".*\.(?:jpe?g|png|tiff?|bmp|pdf)", title, re.I)))
+
+
+def poor(own, ours):
+    """Do the original's own bookmarks tell less of the book than its headings do? Never without headings to put in their place."""
+    real = [r for r in ours if len(r) > 3 and r[3] not in (LIST, PAGE)]
+    if len(real) >= 2 and sum(_useless(row[1]) for row in own) >= len(own) / 2:
+        return True
+    main = [r for r in real if r[3] in (VOLUME, CHAPTER, SECTION)]
+    return len(main) >= 6 and len(own) < len(main) / 3
+
+
+def _sound(text):
+    """The letters by their Korean sound: 山水論 and 산수론 are one name."""
+    try:
+        import hanja
+        return _flat(hanja.translate(text or "", "substitution"))
+    except ImportError:
+        return _flat(text)
+
+
+def _look(row):
+    details = row[3] if len(row) > 3 and isinstance(row[3], dict) else {}
+    colour = tuple(round(float(c), 3) for c in details.get("color") or (0, 0, 0))
+    return colour, bool(details.get("bold")), bool(details.get("italic"))
+
+
+_FORM = re.compile(r"((?:제|第)?\s*)\d+(\s*)([부권편장절])([\s.:·,)\-]*)(?=\S)")
+_PLAIN_LOOK = ((0.0, 0.0, 0.0), False, False)
+
+
+def _most(values):
+    from collections import Counter
+    return Counter(values).most_common(1)[0][0] if values else None
+
+
+def _begins(ours, theirs):
+    """Is 시호 the start of 2. 시호 Bupleuri Radix, which says more?"""
+    plain = lambda text: re.sub(r"[(（\[〔][^)）\]〕]*[)）\]〕]", " ", re.sub(r"^\s*[\d.()（）]+\s*", "", text))      # 시호(柴胡)
+    words = lambda text: [_sound(w) for w in plain(text).split() if _sound(w)]
+    if len(_flat(theirs)) >= len(_flat(ours)):
+        return False
+    ours, theirs = words(ours), words(theirs)
+    return bool(theirs) and len("".join(theirs)) >= 2 and ours[:len(theirs)] == theirs
+
+
+def _good_looks(looks):
+    """Can the headings be read, and their levels told apart, in the original's colours?"""
+    kinds = {kind: _most(found) for kind, found in looks.items() if kind != LIST}
+    pale = lambda c: .299 * c[0] + .587 * c[1] + .114 * c[2] > .75
+    if any(pale(look[0]) for look in kinds.values()):
+        return False
+    if any(len(found) >= 4 and found.count(_most(found)) < len(found) / 2 for found in looks.values()):      # every one in another colour
+        return False
+    return len(kinds) < 2 or len(set(kinds.values())) > 1
+
+
+def like_original(own, rows, records=(), sure=False):
+    """Our rows made after the original's own bookmarks: the names it already has, where they point, their colours and weight,
+    and the way it writes 제1장. One of its own that we did not find is put in at its level; with ``sure`` only if its page has it.
+
+    Bookmarks that mostly name nothing on their pages are left out of account, and so are looks nobody can read or tell apart.
+    A row may get a fifth item: {"title": as the original writes it, "look": (colour, bold, italic), "form": ..., "hanja": True}."""
+    usable = [r for r in own if not _useless(r[1])]
+    if not usable:
+        return rows
+    rows = [[*r, {}] if len(r) == 4 else list(r) for r in rows]
+    text = {r["pdf_page"]: _sound("".join(t for region in _lines(r) for t in region)) for r in records}
+    sounds = [_sound(r[1]) for r in rows]
+    from difflib import SequenceMatcher
+    likely = []
+    for m, mine in enumerate(usable):
+        name, sound = named(mine[1]), _sound(mine[1])
+        for k, row in enumerate(rows):
+            if row[3] == PAGE or abs(row[2] - mine[2]) > 1:
+                continue
+            theirs = named(row[1])
+            like = SequenceMatcher(None, sound, sounds[k], autojunk=False).ratio() if sound and sounds[k] else 0
+            if name and theirs:
+                like = max(like, .75) if name[:3] == theirs[:3] else 0
+            elif row[3] == LIST and (_is_contents(row[1]) and _is_contents(mine[1]) or _INDEX.fullmatch(row[1]) and _INDEX.fullmatch(_tidy(mine[1]))):
+                like = max(like, .9)
+            elif theirs and theirs[4] and _sound(theirs[4]) == sound:         # 총론 for 제1장 총론
+                like = .95
+            elif _begins(row[1], mine[1]):
+                like = .9
+            elif len(sound) >= 4 and (sounds[k].startswith(sound) or sounds[k].endswith(sound)):
+                like = max(like, .8)
+            if like - .01 * abs(row[2] - mine[2]) >= .69:
+                likely.append((like - .01 * abs(row[2] - mine[2]), m, k))
+    taken, matched = {}, set()                               # the surest pairs first
+    for _like, m, k in sorted(likely, key=lambda v: (-v[0], v[1], v[2])):
+        if m not in matched and k not in taken:
+            matched.add(m)
+            taken[k] = m
+    pairs = [(usable[m], rows[k]) for k, m in sorted(taken.items())]
+    twice = {m for _like, m, _k in likely} - matched         # names a heading another of them already names
+    alone = [mine for m, mine in enumerate(usable) if m not in matched and m not in twice]
+    seen = {id(r): any(_sound(r[1])[:16] in text.get(p, "") for p in (r[2] - 1, r[2], r[2] + 1)) for r in alone}
+    if text and len(usable) >= 3 and len(pairs) + sum(seen.values()) < len(usable) * .4:
+        return [r[:4] for r in rows]                         # another book's, or all wrong
+    looks = {}                                               # how the original shows a kind of heading
+    levels = {}                                              # its level → our level and kind
+    for mine, row in pairs:
+        looks.setdefault(row[3], []).append(_look(mine))
+        levels.setdefault(mine[0], []).append((row[0], row[3]))
+        row[2], row[4] = mine[2], {"own": True}
+        if not (named(row[1]) and not named(mine[1]) or _begins(row[1], mine[1])):       # its number is worth more than the bare name
+            row[1], row[4] = _name(mine[1]), {"title": True, "own": True}
+    depth_of = {}
+    for row in rows:
+        depth_of.setdefault(row[3], []).append(row[0])
+    for mine in alone:
+        name = named(mine[1])
+        if sure and text and not seen[id(mine)]:
+            continue
+        if _is_contents(mine[1]) or _INDEX.fullmatch(_tidy(mine[1])):
+            kind = LIST
+        elif name:
+            kind = name[1]
+        else:
+            kind = _most([kind for _d, kind in levels.get(mine[0], ()) if kind != LIST]) or (CHAPTER if mine[0] == 1 else GROUP)
+        depth = 1 if kind == LIST else _most(depth_of.get(kind)) or _most([d for d, _k in levels.get(mine[0], ())]) or mine[0]
+        looks.setdefault(kind, []).append(_look(mine))
+        at = next((k for k, r in enumerate(rows) if r[2] > mine[2] or r[2] == mine[2] and r[0] > depth), len(rows))
+        rows.insert(at, [depth, _name(mine[1]), mine[2], kind, {"title": True, "own": True}])
+    styled = any(_look(r) != _PLAIN_LOOK for r in usable) and _good_looks(looks)
+    forms = [(m[1], m[2], m[4]) for r in usable if (m := _FORM.match(_name(r[1])))]
+    chinese = [bool(re.search(f"[{_CHINESE}]", r[1])) for r in usable]
+    source = {id(row): mine for mine, row in pairs}
+    for row in rows:
+        extra = row[4]
+        if styled and row[3] in looks:
+            extra["look"] = _look(source[id(row)]) if id(row) in source else _most(looks[row[3]])
+        if not extra.get("title"):
+            if forms:
+                extra["form"] = _most(forms)
+            if sum(chinese) > len(chinese) / 2:
+                extra["hanja"] = True
+    return rows
+
+
+def make(records, doc, folder, load_image, title="", stop=lambda: False, policy="auto"):
+    """(rows, where from): "원본", "제목", "쪽" or, in place of poor ones of the original, "새로".
+
+    The original's own bookmarks stay where they are any good; a contents or an index they lack is added."""
     try:
         own = doc.get_toc(simple=False)
     except Exception:
@@ -584,22 +872,38 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False):
     prints, saved = fingerprints(records), _saved(folder)
     heads, rest = {}, []
     for record in records:
-        page = saved.get(str(record["pdf_page"]))
-        if isinstance(page, dict) and page.get("text") == prints[record["pdf_page"]] and isinstance(page.get("heads"), list):
-            heads[record["pdf_page"]] = [h for h in page["heads"] if isinstance(h, list) and len(h) == 2 and isinstance(h[0], int) and isinstance(h[1], str)]
+        found = _heads(saved.get(str(record["pdf_page"])), prints[record["pdf_page"]])
+        if found is not None:
+            heads[record["pdf_page"]] = found
         else:
             rest.append(record)
-    if good > 1 and good >= len(own) / 2:
+
+    def ours():
+        rows = _of_document(folder, prints, records)
+        if rows is None:
+            if rest:
+                heads.update(_found(rest, doc, load_image, folder / "page-structure", title, stop))
+            rows = rows_of({n: h for n, h in heads.items() if n <= total}, total, [r for r in records if r["pdf_page"] <= total])
+        return [r for r in rows if r[2] <= total]
+    whole = good > 1 and good >= len(own) / 2 or policy == "original" and good
+    rows = None
+    if whole and policy != "original":                       # a full list of names needs no second look at the pages
+        if policy == "new" or len(own) < max(8, total / 8) or sum(_useless(row[1]) for row in own) >= len(own) / 2:
+            rows = ours()
+            whole = policy != "new" and not poor(own, rows)
+    if whole:
         for page, names in lists(records, heads)[0].items():
             for name in names:
                 same = _is_contents if _is_contents(name) else _INDEX.fullmatch
                 if not any(same(_tidy(row[1])) for row in own if name == "목차" or abs(row[2] - page) <= 1):
                     _put(own, [1, name, page, LIST])
         return own, "원본"
-    if rest:
-        heads.update(_found(rest, doc, load_image, folder / "page-structure", title, stop))
-    rows = entries({n: h for n, h in heads.items() if n <= total}, total, [r for r in records if r["pdf_page"] <= total])
-    for row in own:                                          # one or two of the original's own stand among ours
-        if 1 <= row[2] <= total and _name(row[1]) and not any(_flat(row[1]) == _flat(r[1]) and abs(r[2] - row[2]) <= 1 for r in rows):
-            _put(rows, row)
-    return rows, "쪽" if all(row[3] in (PAGE, LIST) for row in rows if isinstance(row[3], str)) else "제목"
+    rows = filled_up(ours() if rows is None else rows, total)
+    own = [row for row in own if 1 <= row[2] <= total]
+    if any(not _useless(row[1]) for row in own):
+        rows = like_original(own, [r for r in rows if r[3] != PAGE], records, sure=policy == "new")
+        rows = filled_up(rows, total)
+    elif good == 1 and _name(own[0][1]):
+        _put(rows, own[0])
+    named_ = not all(row[3] in (PAGE, LIST) for row in rows if isinstance(row[3], str))
+    return rows, "쪽" if not named_ else "새로" if good > 1 else "제목"

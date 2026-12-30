@@ -1,0 +1,104 @@
+"""Readings of earlier versions, seen the way today's typesetting wants them. The files are never changed.
+
+A folder that was moved, or came from another computer, still names its comparison project by the old path; and before the
+local engines, an AI read whole paragraphs, whose cells are the printed lines."""
+from __future__ import annotations
+
+from pathlib import Path, PureWindowsPath
+
+_TEXT = {"본문", "제목", "설명문"}
+
+
+def at_home(record, folder):
+    """The record with its comparison project found beside it where the path it was written with is gone."""
+    local = record.get("local_first") if isinstance(record, dict) else None
+    path = local.get("project_path") if isinstance(local, dict) else None
+    if not path or not isinstance(path, str):
+        return record
+    try:
+        if Path(path).is_file():
+            return record
+    except (OSError, ValueError):
+        pass
+    name = PureWindowsPath(path).name                        # splits at / and \\ alike
+    here = Path(folder) / "comparison" / name
+    if name and here.is_file():
+        return {**record, "local_first": {**local, "project_path": str(here)}}
+    return record
+
+
+def _moved_note(note, moved):
+    for key in ("col_index", "col"):
+        for name, _text, at in moved.get(note.get("region_id"), ()):
+            if key in note and note[key] == at:
+                return {**note, "region_id": name, key: 0}
+    return note
+
+
+def as_lines(record):
+    """Rewrite the paragraphs of an old AI reading as one region per printed line; True when that was done.
+
+    Only a page of plain text and headings: small commentary between the lines and tables keep the form they were read in."""
+    if (record.get("local_first") or record.get("_lines_of_paragraphs")
+            or any(str(r.get("id", "")).startswith("local-line-") for r in (record.get("merged") or {}).get("regions") or ())):
+        return False                                         # lines already, with their places
+    from .schema import IMAGE_KINDS, SKIP_KINDS
+    regions = (record.get("merged") or {}).get("regions") or []
+    out, moved, titles, count = [], {}, {}, 0
+    for region in regions:
+        kind = region.get("kind")
+        if kind in IMAGE_KINDS or kind in SKIP_KINDS:
+            out.append(region)
+            continue
+        if kind not in _TEXT or region.get("table_rows"):
+            return False
+        paragraphs = region.get("paragraphs") or []
+        cells = [cell for p in paragraphs for cell in sorted(p.get("columns") or (), key=lambda c: c.get("col_from_right", 0))]
+        numbered = list(enumerate(cells))
+        title = (region.get("title_text") or "").strip()
+        if title and kind == "제목":                          # its text; the paragraphs under it are a copy at most
+            whole = "".join("".join((c.get("text") or "").split()) for c in cells)
+            if whole != "".join(title.split()):
+                numbered = [(-1, {"text": title})]
+        elif title and title not in "".join(c.get("text") or "" for c in cells):
+            numbered = [(-1, {"text": title}), *numbered]
+        numbered = [(at, cell) for at, cell in numbered if (cell.get("text") or "").strip()]
+        for at, cell in numbered:
+            count += 1
+            name = f"local-line-{count}"
+            moved.setdefault(region.get("id"), []).append((name, cell["text"], at))
+            if kind == "제목" or at < 0:
+                titles[name] = region.get("title_level") or 2 if kind == "제목" else 3
+            out.append({**region, "id": name, "kind": "본문", "bbox": [0, 0, 1000, 1000], "title_text": "", "title_level": 0, "table_rows": [],
+                        "paragraphs": [{"columns": [{"col_from_right": 1, "text": cell["text"]}], "continues_from_previous": False}]})
+    if count < 6:                                            # too few to tell a page apart by
+        return False
+    record["_as_read"] = {"merged": record["merged"]}
+    for key, notes in list(record.items()):                  # what was noted of a letter is found by its region and column
+        if not isinstance(notes, list) or not any(isinstance(n, dict) and n.get("region_id") in moved for n in notes):
+            continue
+        record["_as_read"][key] = notes
+        record[key] = [_moved_note(note, moved) if isinstance(note, dict) else note for note in notes]
+    merged = {**record["merged"], "regions": out}
+    if merged.get("uncertain"):
+        import re
+        flat = lambda t: re.sub(r"[\W_]|疑", "", t or "")
+        kept = []
+        for item in merged["uncertain"]:
+            lines = moved.get(item.get("region_id"))
+            if lines:
+                context = flat(item.get("context"))
+                item = {**item, "region_id": next((name for size in (len(context), 6, 4, 2) for name, text, _at in lines if size > 1 and context[:size] and context[:size] in flat(text)), lines[0][0])}
+            kept.append(item)
+        merged["uncertain"] = kept
+    record["merged"], record["_lines_of_paragraphs"], record["_line_titles"] = merged, True, titles
+    return True
+
+
+def as_read(record):
+    """Back to its paragraphs: the page was not told apart."""
+    if record.pop("_lines_of_paragraphs", None):
+        record.update(record.pop("_as_read"))
+        record.pop("_line_titles", None)
+        for figure in record.get("_page_figures") or ():
+            figure.pop("read", None)

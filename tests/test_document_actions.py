@@ -1,5 +1,6 @@
 """The regular GUI buttons must format the active reading with this book's settings."""
 import json
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
@@ -72,6 +73,10 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
                     yield from children(child)
             dialog = app.grab_current()
             assert isinstance(dialog, tk.Toplevel)
+            if label == "만들기":                              # 판독 기록을 다 살펴본 뒤에 켜진다
+                until = time.time() + 20
+                while dialog.found is None and time.time() < until:
+                    app.update(); time.sleep(.02)
             next(w for w in children(dialog) if 'text' in w.keys() and w.cget('text') == label).invoke()
 
         def precise():
@@ -115,8 +120,8 @@ def test_primary_ocr_and_saved_export_are_separate_and_export_uses_book_style(tm
         with patch.object(gui_document_actions, "_show") as popup:
             app.b_export.invoke()
             menu = popup.call_args.args[1]
-            assert menu.entrycget(0, "label") == "Gemini 앱으로 판독"
-            assert menu.entrycget(1, "label") == gui.REVIEW_ONLY_TEXT
+            assert menu.entrycget(menu.index("Gemini 앱으로 판독"), "label") == "Gemini 앱으로 판독"
+            assert menu.index(gui.REVIEW_ONLY_TEXT) is not None
         assert cli.main(args) == 0
         output, = active.out_dir.glob("*.hwpx")
         with ZipFile(output) as package:

@@ -1,6 +1,7 @@
 """Exercise the actual Tk controls without launching any OCR or model worker."""
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tkinter import TclError, Text, ttk
 from unittest.mock import Mock
@@ -199,7 +200,10 @@ def _local_and_export(app):
     work = Work(app.pdf(), app.work())
     work.save_record(1, rec(1, [text_region("body", ["기존 판독"])]))
     app.b_hwpx_export.invoke()
-    next(w for w in _children(app.grab_current()) if isinstance(w, ttk.Button) and w.cget("text") == "만들기").invoke()
+    dialog, until = app.grab_current(), time.time() + 20
+    while str(dialog.b_make.cget("state")) == "disabled" and time.time() < until:
+        app.update(); time.sleep(.02)
+    dialog.b_make.invoke()
     args = app.start.call_args.args[0]
     assert args[0] == "build" and "--reuse-records" in args and "--hwpx-auto-layout" in args
     parsed = cli.build_parser().parse_args(args)

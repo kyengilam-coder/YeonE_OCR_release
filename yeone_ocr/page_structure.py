@@ -1054,16 +1054,32 @@ def _texts(record):
 
 
 def eligible(record):
-    return bool((((record.get("local_first") or {}).get("ai_page") or {}).get("used") or engine_columns(record))
+    by_ai = ((record.get("local_first") or {}).get("ai_page") or {}).get("used") or record.get("_lines_of_paragraphs")
+    if not by_ai and record.get("mode") != "vertical" and len([r for r in (record.get("merged") or {}).get("regions") or () if r.get("paragraphs")]) < 6:
+        return False                                          # a few lines of an engine: nothing to tell apart
+    return bool((by_ai or engine_places(record) or _engine_text(record))
                 and not record.get("_output_repairs") and record.get("source_row_layout") != "measured")
 
 
 def engine_columns(record):
     """A vertical page read by a local engine alone: its regions are the printed columns, with their places."""
-    if record.get("mode") != "vertical" or ((record.get("local_first") or {}).get("ai_page") or {}).get("used"):
+    return record.get("mode") == "vertical" and engine_places(record)
+
+
+def engine_places(record):
+    """A page read by a local engine alone: its regions are the printed lines, with their places."""
+    if ((record.get("local_first") or {}).get("ai_page") or {}).get("used"):
         return False
     regions = [r for r in (record.get("merged") or {}).get("regions") or () if r.get("paragraphs")]
-    return bool(regions) and all(str(r.get("id", "")).startswith("local-line-") and len(r.get("bbox") or ()) == 4 for r in regions)
+    if not regions or not all(str(r.get("id", "")).startswith("local-line-") and len(r.get("bbox") or ()) == 4 for r in regions):
+        return False
+    # Corrected lines may have no place of their own: then the ink tells it, as for the lines of an AI.
+    return record.get("mode") == "vertical" or not any((r["bbox"][2] - r["bbox"][0]) * (r["bbox"][3] - r["bbox"][1]) > 900000 for r in regions)
+
+
+def _engine_text(record):
+    """A horizontal page of printed lines that lost their places when a person corrected them."""
+    return record.get("mode") != "vertical" and bool(record.get("local_first")) and bool(_texts(record))
 
 
 def apart(texts):
@@ -1090,12 +1106,15 @@ def unspaced(text):
 
 
 def _placed(record, lines, size):
-    """[Line] of the columns of a vertical page at the places its engine gives, running from right to left."""
+    """[Line] at the places the engine gives; the columns of a vertical page run from right to left."""
     width, height = size
     boxes = {}
     for i, region in enumerate(record["merged"]["regions"]):
         y0, x0, y1, x1 = region.get("bbox") or (0, 0, 0, 0)
-        boxes[i] = y0 * height / 1000, (1000 - x1) * width / 1000, y1 * height / 1000, (1000 - x0) * width / 1000
+        if record.get("mode") == "vertical":
+            boxes[i] = y0 * height / 1000, (1000 - x1) * width / 1000, y1 * height / 1000, (1000 - x0) * width / 1000
+        else:
+            boxes[i] = x0 * width / 1000, y0 * height / 1000, x1 * width / 1000, y1 * height / 1000
     # Whether the engine sets every glyph apart shows on the page, not in one line: "이 두 산 사이" is a phrase.
     spread = apart(text for _i, text in lines)
     found = [(Line(unspaced(text.strip()) if spread else text.strip(), k), boxes[i]) for k, (i, text) in enumerate(lines) if text.strip()]
@@ -1105,7 +1124,7 @@ def _placed(record, lines, size):
     tall = median(b[3] - b[1] for _l, b in found)
     ratios = [(b[2] - b[0]) / _length(l.text) for l, b in found if _length(l.text) >= 6]
     em = median(ratios) if len(ratios) >= 3 else tall
-    em = min(max(em, 0.6 * tall), 1.6 * tall)
+    em = min(max(em, (0.6 if record.get("mode") == "vertical" else 0.35) * tall), 1.6 * tall)     # rows set wide apart get tall boxes
     for line, box in found:
         _place(line, box, em, lambda b: b)
         line.page_box = tuple(round(v) for v in record["merged"]["regions"][lines[line.index][0]]["bbox"])
@@ -1126,8 +1145,9 @@ def _measured(record, texts, load_image, cache, words=(), covered=()):
     if engine_columns(record):
         with load_image(number) as image:
             return _placed(record, texts, image.size), [], 0
+    engine = engine_places(record)
     lines = [t for _i, t in texts]
-    key = hashlib.sha256(json.dumps([VERSION, vertical, lines, *([covered] if covered else [])], ensure_ascii=False).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([VERSION, vertical, lines, *([covered] if covered else []), *(["engine", [r.get("bbox") for r in record["merged"]["regions"]]] if engine else [])], ensure_ascii=False).encode()).hexdigest()
     joined = hashlib.sha256(json.dumps([sorted(words), getattr(words, "digest", "")], ensure_ascii=False).encode()).hexdigest()
     path = cache / f"p{number:03d}{'-bare' if covered else ''}.json" if cache else None
     try:
@@ -1144,9 +1164,11 @@ def _measured(record, texts, load_image, cache, words=(), covered=()):
             from .page_tables import tables_of
             tables, image = tables_of(image, lines, words)
         inside = {i for first, last, _table in tables for i in range(first, last)}
-        found = measure(_photoless(image) if photo else image, ["" if i in inside else line for i, line in enumerate(lines)], "vertical" if vertical else "horizontal")
+        left = ["" if i in inside else line for i, line in enumerate(lines)]
+        found = (_placed(record, [(i, line) for (i, _t), line in zip(texts, left)], image.size) if engine else
+                 measure(_photoless(image) if photo else image, left, "vertical" if vertical else "horizontal"))
     for line in found:
-        if line.page_box:
+        if line.page_box and not engine:
             x0, y0, x1, y1 = line.page_box
             line.page_box = tuple(round(v) for v in (1000 * y0 / height, 1000 * x0 / width, 1000 * y1 / height, 1000 * x1 / width))
         for name in ("x0", "x1", "y0", "y1", "size", "type"):
@@ -1168,7 +1190,7 @@ def line_spots(record, texts, lines, tables):
     long = {line.index: max(line.page_box[3] - line.page_box[1], 1.4 * (line.page_box[2] - line.page_box[0])) / max(0.5, _length(line.text)) for line in placed}
     usual = median(long.values()) if long else 0
     for line in placed:
-        if engine_columns(record) or 0.5 * usual < long[line.index] < 2 * usual:       # a line an AI read is only where its length fits
+        if engine_places(record) or 0.5 * usual < long[line.index] < 2 * usual:       # a line an AI read is only where its length fits
             y0, x0, y1, x1 = line.page_box
             where[line.index] = tuple(v / 1000 for v in (x0, y0, x1, y1))
     return where
@@ -1184,7 +1206,7 @@ def around_figures(record, texts, load_image, cache=None, words=()):
     where = line_spots(record, texts, *found[:2])
     figures = record["_page_figures"] = [f for f in record["_page_figures"] if not of_text(f, [(w, t) for w, (_i, t) in zip(where, texts)])]
     boxes = [f["box"] for f in figures if not f.get("keep")]
-    if engine_columns(record) or not boxes or [tuple(b) for b in boxes] == [WHOLE]:
+    if engine_places(record) or not boxes or [tuple(b) for b in boxes] == [WHOLE]:
         return found
 
     def bare(number):
@@ -1239,6 +1261,7 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
     record["_page_structure"] = {"kind", "columns", "groups": [[role, columns, joins, letters]]}.
     ``editor``: takes {page: [line]} and the book's words, gives {page: (lines, kind, columns, groups)} (ai_editor).
     Returns {page: kind}; a page whose picture gives no clear answer is left as it was."""
+    from .old_readings import as_read
     texts, pages, tables, photos = {}, {}, {}, {}
     chosen = [r for r in records if eligible(r)]
     words = words_of(t for r in chosen for _i, t in _texts(r) or ())
@@ -1269,6 +1292,11 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 if record.get("_page_figures"):
                     texts[number], pages[number], tables[number] = _without_figures(record, lines, *found[:2])
     plans = plan({n: lines for n, lines in pages.items() if lines}, title, {r["pdf_page"] for r in chosen if r.get("mode") == "vertical"})
+    from .garbled import garbled_pages
+    noise = set(garbled_pages(chosen))
+    for record in chosen:
+        if found := plans.get(record["pdf_page"]):
+            found[2][:] = _plain_titles(_told_titles(record, texts[record["pdf_page"]], found[2], words), record["pdf_page"] in noise)
     edited = {}
     if editor:
         # Pictures and tables need the page itself; a contents page measured line by line has its columns already.
@@ -1303,7 +1331,47 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
     for record in chosen:
         if record.get("_page_figures") and record["pdf_page"] in texts:
             _place_figures(record, texts.get(record["pdf_page"]), plans.get(record["pdf_page"]), edited.get(record["pdf_page"]))
+    for record in chosen:
+        if not record.get("_page_structure"):
+            as_read(record)
+        elif record.pop("_lines_of_paragraphs", None):
+            record.pop("_as_read", None)
+            record.pop("_line_titles", None)
     return {number: kind for number, (kind, _columns, _groups) in plans.items()}
+
+
+_TITLE_ROLES = {"권제목", "장제목", "분류", "소제목", "약재명", "항목", "왼 제목", "작은 제목", "세부 제목"}
+
+
+def _plain_titles(groups, noise=False):
+    """What only looks like a heading, a scrap out of a drawing or a sentence set apart, is text."""
+    from .pdf_outline import named, running_text
+    for group in groups:
+        if group.role in _TITLE_ROLES and not named(group.text) and (noise or running_text(group.text)):
+            group.role = "본문"
+    return groups
+
+
+def _told_titles(record, texts, groups, words):
+    """The headings an earlier reading named itself, where the page did not show them."""
+    told = record.get("_line_titles")
+    if not told:
+        return groups
+    level = [told.get(record["merged"]["regions"][i]["id"]) for i, _t in texts]
+    out = []
+    for group in groups:
+        if group.role not in ("본문", "작은 본문", "큰 본문") or not any(level[line.index] for line in group.lines):
+            out.append(group)
+            continue
+        runs = []
+        for line in group.lines:
+            if not runs or runs[-1][0] != level[line.index]:
+                runs.append((level[line.index], []))
+            runs[-1][1].append(line)
+        for k, (depth, lines) in enumerate(runs):
+            role = {1: "장제목", 2: "분류"}.get(depth, "소제목") if depth else group.role
+            out.append(Group(role, lines, join_lines([l.text for l in lines], words), columns=group.columns, joins=group.joins and not k and not depth))
+    return out
 
 
 def _without_figures(record, texts, lines, tables):

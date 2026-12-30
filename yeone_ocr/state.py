@@ -697,7 +697,8 @@ class Work:
         """기록 파일 하나. 쓰다 만 JSON 이면 readings/broken/ 으로 옮기고 None(그 쪽은 안 읽은 것으로) — 결과 폴더 전체가 못 쓰게 되지 않게.
         손으로 고치다 BOM 이 붙은 기록은 깨진 것이 아니다(utf-8-sig). 앞서 broken/ 에 옮긴 같은 쪽 파일은 덮지 않는다."""
         try:
-            return _mended(json.loads(p.read_text(encoding="utf-8-sig")), p.name)
+            from .old_readings import at_home
+            return at_home(_mended(json.loads(p.read_text(encoding="utf-8-sig")), p.name), self.dir)
         except ValueError:
             if not repair:
                 return None

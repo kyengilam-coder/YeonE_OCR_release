@@ -23,8 +23,12 @@ def choose_export(app, pdf_only=False, *, precise=False):
     """Choose a saved reading folder and show the output location before export."""
     if app.running or not app._need_pdf():
         return
+    if not precise:
+        from .gui_reissue import open_dialog
+        open_dialog(app, "pdf" if pdf_only else "hwpx")
+        return
     dialog = tk.Toplevel(app)
-    dialog.title("정밀 재인식" if precise else ("문자 PDF 만들기" if pdf_only else "HWPX로 출력"))
+    dialog.title("정밀 재인식")
     dialog.transient(app)
     frame = ttk.Frame(dialog, padding=16)
     frame.pack(fill="both", expand=True)
@@ -64,15 +68,14 @@ def choose_export(app, pdf_only=False, *, precise=False):
             ttk.Button(sources, text=label, command=lambda p=path: set_folder(p)).pack(side="left")
     set_folder(current)
     ttk.Label(frame, textvariable=output, wraplength=520).grid(row=3, column=0, columnspan=2, sticky="w", pady=8)
-    if precise:
-        formats = ttk.Frame(frame)
-        formats.grid(row=4, column=0, sticky="w")
-        for label, value in (("원본 배치 HWPX", False), ("문자 PDF", True)):
-            ttk.Radiobutton(formats, text=label, variable=as_pdf, value=value).pack(side="left")
+    formats = ttk.Frame(frame)
+    formats.grid(row=4, column=0, sticky="w")
+    for label, value in (("원본 배치 HWPX", False), ("문자 PDF", True)):
+        ttk.Radiobutton(formats, text=label, variable=as_pdf, value=value).pack(side="left")
     buttons = ttk.Frame(frame)
     buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
     ttk.Button(buttons, text="취소", command=dialog.destroy).pack(side="left", padx=6)
-    ttk.Button(buttons, text="정밀 재인식 시작" if precise else "만들기", command=submit).pack(side="left")
+    ttk.Button(buttons, text="정밀 재인식 시작", command=submit).pack(side="left")
     dialog.bind("<Escape>", lambda event: dialog.destroy())
     dialog.grab_set()
 
@@ -84,6 +87,11 @@ def export_menu(app, button):
     if app.running or not app._need_pdf():
         return
     menu = tk.Menu(app, tearoff=False)
+    from .gui_reissue import open_dialog
+    menu.add_command(label="HWPX와 문자 PDF 한 번에 만들기…", command=lambda: open_dialog(app, "both"),
+                     state="normal" if recorded_pages(app.selected_result_work()) else "disabled")
+    menu.add_command(label="읽은 책 여러 권 다시 출력하기…", command=lambda: open_dialog(app, "both", many=True))
+    menu.add_separator()
     gemini = tk.Menu(menu, tearoff=False)
     gemini.add_command(label="남은 쪽을 Gemini 앱용 PDF로 내보내기…", command=lambda: _gemini_export(app))
     gemini.add_command(label="복사한 Gemini 판독 가져오기", command=lambda: _gemini_import(app, clipboard=True))

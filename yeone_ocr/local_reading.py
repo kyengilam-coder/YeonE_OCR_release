@@ -22,12 +22,15 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
     from .ocr_disagreement import narrow_saved_grades
     from .local_first import _person_text
     from ab_ocr.ocr import _cancelled
-    projects={};output=[];ai_inventory={}
+    projects={};output=[];ai_inventory={};lost=[]
     for record in records:
         _cancelled(should_stop)
         reference=(record.get('local_first') or {}).get('project_path')
         if not reference:
             output.append(record);continue
+        if not Path(reference).exists():
+            # The folder was moved without its comparison project: the reading itself is whole, a person's later corrections are not here.
+            lost.append(record['pdf_page']);output.append(record);continue
         key=str(Path(reference).resolve())
         if key not in projects:
             projects[key]=ComparisonProject.load(key,source_path=source,paged=True,lazy_pages=True)
@@ -57,6 +60,10 @@ def corrected_output_records(records, source, *, protected_pages=None, compariso
                                  spread=any(e.get('reason')=='ai-page' for e in page.get('edits') or ()))
         current=copy.deepcopy(record);_move_grades(current,text);current['merged']['regions']=reading.model_dump()['regions']
         output.append(annotate_cosmetic_commas(current,page) if include_automatic else current)
+    if lost:
+        from .garbled import spans
+        from .state import WARN
+        WARN(f"주의: 교정 기록(comparison 폴더)을 찾지 못해 {spans(sorted(lost))}쪽은 읽은 글 그대로 씁니다. 직접 고친 글이 있었다면 결과 폴더 전체를 옮겨 다시 출력하세요.")
     return output
 
 

@@ -2023,7 +2023,7 @@ def _mark_figures(work, doc, records, args):
 def _figure_places(work, doc, record, dpi):
     """[box or None] of the regions of a page an AI read, whose lines have their places from the ink (None: another page)."""
     from . import page_structure
-    if not record.get("_page_figures") or not page_structure.eligible(record) or page_structure.engine_columns(record):
+    if not record.get("_page_figures") or not page_structure.eligible(record) or page_structure.engine_places(record):
         return None
     texts = page_structure._texts(record)
     boxes = [None] * len(record["merged"]["regions"])
@@ -2279,6 +2279,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
         log(f'오류: 교정 기록을 적용하지 못했습니다: {exc} — 문서를 만들지 않았습니다.');return False
     if not interim:
+        from . import pdf_outline
+        prints, line_marks = pdf_outline.fingerprints(records), pdf_outline.line_marks(records)
         records = _chem_output_records(doc, records, args)
     bookmark_policy = 'legacy' if interim else getattr(args, 'hwpx_bookmarks', 'legacy')
     edit_document = not interim and not getattr(args, 'no_document_editing', False)
@@ -2304,9 +2306,13 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             args.hwpx_auto_layout = args.hwpx_publication = False
             log("세로쓰기 · 줄의 위치를 아는 쪽이 없어 편집 정교화 없이 만듭니다.")
     typeset = False
-    if not interim:
-        from . import pdf_outline
-        prints = pdf_outline.fingerprints(records)
+    args._bookmarks = args._page_headings = None
+    if (not interim and edit_document and layout == 'flow' and not auto_layout and not template
+            and getattr(args, 'hwpx_publication', False) and getattr(args, 'hwpx_auto_layout', False)):
+        from .automatic_output import applicable
+        from .old_readings import as_lines
+        if applicable(args) and not getattr(args, 'hwpx_layout_ai', None) and (count := sum(map(as_lines, records))):
+            log(f"예전 방식으로 읽은 {count}쪽도 인쇄된 줄로 풀어 새 편집에 맞춥니다.")
     if not interim and not _mark_figures(work, doc, records, args):
         return False
     if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
@@ -2319,6 +2325,10 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         from .page_figures import INSIDE, keep_texts, settle_regions
         if typeset:                                            # publication.apply sets them between its paragraphs
             pdf_outline.keep(work.dir, prints, [r for r in records if r.get("_page_structure")])
+            try:
+                args._page_headings = pdf_outline.ranked(pdf_outline.known(work.dir, prints, records), len(doc), as_read)
+            except Exception:                              # the document has its own headings
+                args._page_headings = ()
             for record in records:
                 if any("letters" not in figure for figure in record.get("_page_figures") or ()):
                     settle_regions(record)
@@ -2658,6 +2668,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             + (f" · 문맥 바탕 {anyc.get('corpus_chars', 0):,}자/{anyc.get('corpus_pages', 0)}쪽(1차·2차 일치 글)" if ctx else " · 문맥 추정 끔")
             + (" — 검수 등급과 미확정 한자 선택은 본문 색상으로 표시" if not args.no_highlight else " — 검수 색상 끔"))
     if not interim:
+        if getattr(args, "_bookmarks", None):
+            pdf_outline.keep_document(work.dir, prints, args._bookmarks, line_marks)
         review_counts['missing_styles'] = len(missing_styles)
         if hard and (look := _source_look(work, doc, as_read, args, document_stem, note_evidence is not None)):
             written.append(look)
@@ -2965,14 +2977,18 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         from . import pdf_outline
         try:
             outline, source = pdf_outline.make([records[n] for n in todo], doc, work.dir, lambda n: _load_page_image(work, doc, n, dpi)[0],
-                                               Path(args.pdf).stem, CANCEL.is_set)
+                                               Path(args.pdf).stem, CANCEL.is_set, getattr(args, "bookmarks", None) or "auto")
         except InterruptedError:
             log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다.")
             return 130
         found = pdf_outline.summary(outline)
         log(f"  책갈피 {len(outline)}개 · " + {"원본": "원본 PDF의 책갈피를 그대로 둡니다.", "제목": "판독한 제목으로 만듭니다.",
+                                               "새로": "원본 PDF의 책갈피 대신 판독한 제목으로 새로 만듭니다.",
                                                "쪽": "제목을 찾지 못해 쪽 번호로 만듭니다."}[source] + (f" {found}" if found else ""))
-        if source == "제목" and pdf_outline.LIST not in found:
+        taken = sum(1 for row in outline if len(row) > 4 and row[4].get("own"))
+        if taken:
+            log(f"  원본 PDF에 있던 책갈피 {taken}개의 이름과 위치, 색·굵기, 번호 적는 방식을 참고했습니다.")
+        if source in ("제목", "새로") and pdf_outline.LIST not in found:
             log("  목차와 색인을 찾지 못해 책갈피에 넣지 못했습니다. 책에 있으면 그 쪽의 판독을 확인하세요.")
         outline = pdf_outline.dress(outline, pdf_outline.korean([records[n] for n in todo]))
         log(f"▶ 검색 가능한 PDF: 판독 기록이 있는 {len(todo)}쪽에 보이지 않는 글자층을 넣습니다 → {out}")
@@ -3572,6 +3588,9 @@ def build_parser():
     from .comparison_cli import command as comparison_command
     local.set_defaults(fn=comparison_command)
 
+    def bookmark_policy(p):
+        p.add_argument("--bookmarks", choices=["auto", "original", "new"], default="auto",
+                       help="문자 PDF의 책갈피: auto=원본 책갈피가 쓸 만하면 유지하고 아니면 새로 만듦(기본) / original=원본 그대로 / new=권·장·절로 새로 만듦")
     def common(p, pages=True):
         p.add_argument("pdf", help="스캔 PDF, 또는 이미지 파일(PNG·JPG·TIFF…, 여러 쪽 TIFF 는 쪽마다)·이미지 폴더(이름의 숫자 순서로 한 권)")
         p.add_argument("--work", help="작업 폴더(기본 work/<PDF 이름>, 이미지는 work/<이름>_<확장자>, 이미지 폴더는 work/<폴더>_이미지)")
@@ -3689,6 +3708,7 @@ def build_parser():
                        help="내용별 짜임 규칙: basic(기본 · 제목·문단 스타일) · regions(영역 종류만) · kaibao(本草 조문 — 開寶本草·證類 계열) · 또는 규칙 JSON 파일 경로(README '짜임 규칙 파일 만들기')")
         p.add_argument("--structure", choices=["auto", "bencao", "none"], default=None, help=argparse.SUPPRESS)   # 예전 이름: auto=kaibao · bencao=kaibao(약재명 늘) · none=regions
         p.add_argument("--no-bold", action="store_true", help="내용별 문서에서 쪽 이미지의 획 굵기를 재지 않음 — 굵은 글씨·보통 글씨(本草: 本經·別錄) 가르기와 판독이 빠뜨린 약재명 뒤 빈칸 찾기를 하지 않음(양식 HWPX 가 있고 짜임 규칙에 약재명 떼기(entry)가 있을 때만 잼)")
+        bookmark_policy(p)
         p.add_argument("--textlayer-pdf", action="store_true",
                        help="HWPX와 같은 기본 이름·시각으로 검색 가능한 PDF도 만듦")
         p.add_argument('--source-review', action='store_true', help='원본 이미지 교차 판독 후 오독 후보와 각주 뒤 경계를 검수')
@@ -3905,6 +3925,7 @@ def build_parser():
     p.add_argument("--pdf-only", action="store_true", help="판독·3차 판별 뒤 검색 가능한 PDF만 만듦(문서 조립·자동 교정·HWPX 중간 저장 생략)")
     p = sub.add_parser("textlayer", help="검색 가능한 PDF: 판독 기록의 글을 원본 PDF에 보이지 않는 글자층으로 넣어 새 PDF로 저장"); common(p); mixed_recheck(p)
     p.add_argument("--out", help="저장할 PDF 경로(기본 결과 폴더 out/<이름> - YYMMDD_HHMMSS.pdf)")
+    bookmark_policy(p)
     p.add_argument("--keep-old-layer", action="store_true",
                    help="원본에 있던 숨은 글자층(다른 OCR)을 지우지 않고 둠. 기본은 판독 기록이 있는 쪽에서 지운다(검색이 두 번 걸리지 않게)")
     p.set_defaults(fn=cmd_textlayer)

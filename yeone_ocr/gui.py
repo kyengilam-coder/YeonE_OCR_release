@@ -7524,6 +7524,11 @@ class App(ResultNavigation, tk.Tk):
             App._complete_collate_selection(self)
         self.refresh_table()
         command = getattr(self.tracker, "command", "")
+        if vars(self).get("_reissue"):
+            from .gui_reissue import finished
+            if finished(self, kind, status):
+                self._last_writer = None; self.open_after = None
+                return
         if kind == "stopped":
             books = vars(self).get("_books")
             if books is not None and (books.active or books.waiting):    # 남은 책은 목록에 그대로 — 이 책을 다시 읽으면 이어진다
@@ -8774,7 +8779,7 @@ class App(ResultNavigation, tk.Tk):
     def _offer_update(self):
         worker = getattr(self, "_worker", None)
         books = vars(self).get("_books")
-        if books is not None and books.active:                            # 책과 책 사이에도: 이 창이 답을 기다리면 다음 책이 시작되지 않는다
+        if vars(self).get("_reissue") or books is not None and books.active:                            # 책과 책 사이에도: 이 창이 답을 기다리면 다음 책이 시작되지 않는다
             return
         if (not self._update_pending or self.running or self._update_installing or self._update_prompt_open
                 or getattr(self, "_closing", False) or (worker is not None and worker.is_alive())):

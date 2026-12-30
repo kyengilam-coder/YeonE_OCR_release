@@ -34,9 +34,11 @@ def test_engine_columns_become_paragraphs_and_graded_headings():
     assert "".join(text.split()) == "".join("".join(t.split()) for t, _s in COLUMNS)
 
 
-def test_horizontal_engine_pages_keep_their_own_way():
+def test_horizontal_engine_pages_are_told_apart_too():
     page = record()
     page["mode"] = "horizontal_zh"
+    assert eligible(page)
+    page["merged"]["regions"][0]["id"] = "r1"                 # not the lines of an engine
     assert not eligible(page)
 
 

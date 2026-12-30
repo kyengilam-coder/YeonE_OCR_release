@@ -100,3 +100,13 @@ def test_the_printed_title_is_found_behind_its_hangul_bookmark():
     assert _printed_name("○        제1절 총론", "第一節 總論") == "第一節 總論"
     assert _printed_name("●    제1장 총론 (2)", "第一章 總論") == "第一章 總論"
     assert _printed_name("○ 제2절 산", "第一節 總論") == "" and _printed_name("第一節 總論", "第一節 總論") == "" and _printed_name("12쪽", "산") == ""
+
+
+def test_headings_the_pages_give_join_the_list_once():
+    nodes, role = paragraphs(("장제목", "제1장 약물"), ("본문", "1. 계피 Cinnamomi Cortex"), ("본문", "글 2. 석고 Gypsum 글"), ("장제목", "제2장 응용"))
+    page = {id(n): p for n, p in zip(nodes, (1, 1, 2, 3))}
+    others = [(3, "장", "제1장 약물", 1), (6, "항목", "1. 계피 Cinnamomi Cortex", 1), (6, "항목", "2. 석고 Gypsum", 2), (6, "항목", "3. 없는 약", 2), (3, "장", "제2장 응용", 3)]
+    kept = []
+    arrange(nodes, role, True, lambda n: page[id(n)], others, kept)
+    assert [r[1:3] for r in kept] == [["제1장 약물", 1], ["1. 계피 Cinnamomi Cortex", 1], ["2. 석고 Gypsum", 2], ["제2장 응용", 3]]
+    assert len(names(nodes)) == 4

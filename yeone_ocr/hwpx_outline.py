@@ -51,6 +51,11 @@ def _clear(node, text):
             node.remove(run)
 
 
+def _named_by_mark(node, text):
+    same = re.sub(r"\s", "", text)
+    return any(re.sub(r"\s", "", re.sub(r" \(\d+\)$", "", mark.get("name", ""))) == same for mark in node.iter(HP + "bookmark"))
+
+
 def label(depth, title, kind):
     title = title if len(title) <= LONGEST else title[:LONGEST - 1].rstrip() + "…"
     return SIGNS[kind] + (INDENT * (depth - 1) or " ") + title
@@ -151,6 +156,8 @@ def _rows(items):
             if len(title) > 40 and (short := re.match(r"(.{2,24}?)\s*[(（]", title)):
                 title = short[1]
             name = rules.named(title)
+            if not name and role not in _ENTRIES and (not rules.legible(title) or rules.running_text(title) or rules._WRITER.search(title)):
+                continue
             if name:
                 rank, kind = name[:2]
             elif rules._BACK.search(title) and len(title) <= 14 and level <= 4 or role in ("명단 제목", "판권 제목"):
@@ -179,15 +186,63 @@ def _rows(items):
     return rows
 
 
-def arrange(nodes, role_of, hangul):
-    """Name the headings of the document as a tree. Returns the kinds of the bookmarks set."""
+def _with_missing(rows, items, places, others):
+    """The headings with those the reading of the pages gives besides: a contents, an index, a volume, a chapter, a section or a numbered entry
+    [(rank, kind, title, page)] that no paragraph of the document was set as."""
+    if not others:
+        return rows
+    page_at = lambda row: places[row[3]]
+    out = list(rows)
+    for rank, kind, title, page in others:
+        name = rules.named(title)
+        numbered = kind == ITEM and bool(rules._NUMBERED.match(title))        # 1. 계피: only where the text itself has it
+        if kind not in (LIST, BOOK) and not (name and kind in (VOLUME, CHAPTER, SECTION)) and not numbered or (
+                kind == BOOK and any(r[1] == BOOK for r in out)):
+            continue
+        near = [r for r in out if page_at(r) is not None and abs(page_at(r) - page) <= 1]
+        if kind == LIST:
+            contents = rules._is_contents(title)
+            if any(r[1] == LIST and bool(rules._is_contents(r[2])) == bool(contents) and (contents or page_at(r) == page or rules._flat(r[2]) == rules._flat(title))
+                   for r in (out if contents and title == "목차" else near)):
+                continue
+        elif any(name and (n := rules.named(r[2])) and n[2:3] == name[2:3] and n[0] == name[0] or rules._alike(r[2], title) >= .7 for r in near):
+            continue
+        here = [k for k, at in enumerate(places) if at == page]
+        if not here:
+            continue
+        flat = rules._flat(title)[:12]
+        place = next((k for k in here if flat and rules._flat(items[k][2]).startswith(flat)), None)
+        if place is None:
+            place = next((k for k in here if flat and flat in rules._flat(items[k][2])), None)
+        if place is None and (numbered or kind == BOOK or any(r[3] == here[0] for r in out) and kind != LIST):
+            continue
+        place = here[0] if place is None else place
+        out.append((rank, kind, title, place, "본문"))
+    return sorted(out, key=lambda r: r[3])
+
+
+def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=None):
+    """Name the headings of the document as a tree. Returns the kinds of the bookmarks set.
+
+    ``page_of``: the page of the original a paragraph came from; ``others``: the headings found on the pages themselves
+    (pdf_outline.ranked); ``kept`` takes the finished list, for the PDF of the same book."""
     items = [(node, role, text) for node in nodes if (text := _text(node)) and (role := role_of(node)) is not None]
-    rows = _rows(items)
+    # A heading of a page that kept its first look has a bookmark that names it, and no style of ours.
+    if any(role in _LEVELS for _node, role, _text_ in items):
+        items = [(node, "소제목" if not role and _named_by_mark(node, text) else role, text) for node, role, text in items]
+    places = [page_of(node) for node, _role, _text_ in items]
+    rows = _with_missing(_rows(items), items, places, others)
     if not rows:
         return []
+    if kept is not None and all(places[r[3]] is not None for r in rows):
+        kept.extend(rules.nested([(rank, kind, title, places[place]) for rank, kind, title, place, _role in rows]))
     for node, role, text in items:
         if role in _LEVELS or role == "작은 제목":
             _clear(node, text)
+    marked = {r[3] for r in rows}
+    for k in marked:
+        if items[k][1] == "본문":
+            _clear(items[k][0], items[k][2])
     taken = {mark.get("name") for node in nodes for mark in node.iter(HP + "bookmark")}
     stack, marks = [], []
     for k, (rank, kind, title, place, _role) in enumerate(rows):
