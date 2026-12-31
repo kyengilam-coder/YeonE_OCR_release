@@ -265,9 +265,95 @@ def test_the_title_of_the_book_stays_beside_its_volumes():
 
 def test_two_indexes_on_one_page_keep_their_own_parts():
     found = titles(reading(1, "제1장 산", BODY), reading(20, "病名索引", "一畫", "二畫", "藥名索引", "一畫", "二畫"), reading(21, "十畫", "三畫"))
-    assert [t for _l, t, _p in found] == ["제1장 산", "病名索引", "一畫", "二畫", "藥名索引", "一畫", "二畫", "三畫"]
+    assert [t for _l, t, _p in found] == ["제1장 산", "病名索引", "一畫", "二畫", "藥名索引", "一畫", "二畫", "三畫", "十畫"]
 
 
 def test_pages_of_the_contents_in_any_dress():
     for tail in (" 215", "(215쪽)", " (215면)", "[215]", "〔215〕", " / 215", "(215)."):
         assert pdf_outline._entry("『靑山』穀部卷第十五" + tail) == [("『靑山』穀部卷第十五", 215)], tail
+
+
+def numbered_book():
+    """A book in 简体 whose document is in 正體: a contents of two columns read across with its pages wide apart, a table before it, names of volumes
+    cut short, forty herbs numbered through the volumes that each list theirs first, and an index of two columns."""
+    parts = ["总说上", "鸟云部", "龙马部", "草部", "果部"]
+    herbs = [f"{a}{b}" for a in "甲乙丙丁" for b in "云雨风雪山水火土木石"]
+    title = lambda k: f"《青山本草》{parts[k]}卷第{'一二三四五'[k]}"
+    of = lambda k: range(k * 8 + 1, k * 8 + 9)
+    pages = [reading(1, "《青山本草》卷次统计", "卷2 鸟云部 8 1 (12)", "卷4 草部 8 0 (9)", BODY)]
+    contents = [[title(k), *(f"{n}. {herbs[n - 1]}新补……( {5 + k * 4} ）{n + 4}. {herbs[n + 3]}别录…（{6 + k * 4}）" for n in list(of(k))[:4])] for k in range(5)]
+    pages += [reading(2, "目 录", *contents[0], *contents[1]), reading(3, *contents[2], *contents[3]), reading(4, *contents[4], "《青山本草》目录终")]
+    cut = {1: "《青山本草 》鸟部卷第二 鸟部", 2: "《青山本 草》马部卷第三", 4: "《青山本草》部卷第"}
+    for k in range(5):
+        page = 5 + k * 4
+        pages.append(reading(page, cut.get(k, title(k)), f"[{parts[k][0]}上]", *(f"{n}. {herbs[n - 1]}新补 {n + 4} . {herbs[n + 3]}别录" for n in list(of(k))[:4])))
+        for j in range(3):
+            pages.append(reading(page + 1 + j, *([f"[{parts[k][0]}上]"] if not j else []),
+                                 *sum(([f"{n} . {herbs[n - 1][0]} {herbs[n - 1][1]}味甘，平，无毒。主寒热。", BODY] for n in list(of(k))[j * 3:j * 3 + 3]), [])))
+    pages += [reading(25, "药名索引", "甲云…… 1 三 画 甲雪…… 4", "二 画 甲雨…… 2", "[一1]"), reading(26, "十四画[|][——]", "十二画 甲土…… 8")]
+    heads = {1: [[2, "卷2 鳥雲部 8 1"], [2, "卷4 草部 8 0"]], 3: [[2, title(2)], [5, "17. 乙火新補"]], 25: [[3, "藥名索引"], [4, "二畫"]], 26: [[4, "十四畫[|][——]"]]}
+    for k in range(5):
+        heads[5 + k * 4] = [[2, cut.get(k, title(k))], [5, f"[{parts[k][0]}上]"]]
+        heads[6 + k * 4] = [[5, f"[{parts[k][0]}上]"], [5, f"{k * 8 + 1}. {herbs[k * 8]}"]]
+    return pages, heads, herbs
+
+
+class Formed:
+    traditional = korean_forms = punctuation = True
+
+
+def test_a_book_in_other_letters_and_two_columns_is_whole():
+    pages, heads, herbs = numbered_book()
+    form = pdf_outline.document_form(Formed)
+    ranked = pdf_outline.ranked(heads, 26, pages, form)
+    rows = [r[:3] for r in pdf_outline.nested(ranked)]
+    names = ["總說上", "鳥雲部", "龍馬部", "草部", "果部"]
+    assert [r for r in rows if "卷第" in r[1]] == [[1, form(f"『青山本草』{name}卷第{'一二三四五'[k]}"), 5 + k * 4] for k, name in enumerate(names)]
+    items = [r for r in rows if r[1][:1].isdigit()]
+    assert [r[1] for r in items] == [f"{n}. {form(name)}" for n, name in enumerate(herbs, 1)]
+    assert [r[2] for r in items] == [6 + k * 4 + j // 3 for k in range(5) for j in range(8)] and {r[0] for r in items} <= {2, 3}
+    assert rows[-5:] == [[1, "藥名索引", 25], [2, "二畫", 25], [2, "三畫", 25], [2, "十二畫", 26], [2, "十四畫", 26]]
+    assert [r for r in rows if r[2] < 5] == [[1, "목차", 2]]                    # neither the table nor a line of the contents
+    assert len(rows) == 1 + 5 + 5 + 40 + 5                                      # one [草上] in each volume, over its entries
+
+
+def test_the_reading_alone_gives_the_same_book():
+    pages, heads, herbs = numbered_book()
+    assert len([r for r in titles(*pages, heads=heads) if r[1][:1].isdigit()]) == 40
+
+
+def test_numbers_that_begin_anew_are_no_entries_of_the_book():
+    pages = [reading(n, *(f"{k}. 甲{'云雨风雪山水火土木石'[k % 10]} 味甘" for k in range(1, 9)), BODY) for n in range(1, 9)]
+    assert pdf_outline.running_entries({p["pdf_page"]: p for p in pages}, set(), 99) == ({}, set())
+
+
+def test_a_title_the_text_ran_into_is_cut_among_short_ones():
+    rows = [(6, pdf_outline.ITEM, f"{c}毒", 1) for c in "甲乙丙丁戊己庚辛"]
+    assert pdf_outline.without_text([*rows, (6, pdf_outline.ITEM, "石毒, 俄頃飮之名", 1)])[-1][2] == "石毒"
+    assert pdf_outline.without_text([*rows, (6, pdf_outline.ITEM, "中風, 半身不遂", 1)])[-1][2] == "中風, 半身不遂"
+    assert pdf_outline.without_text([*rows, (6, pdf_outline.ITEM, "大蒜(葫, 葫蒜)", 1)])[-1][2] == "大蒜(葫, 葫蒜)"
+    assert pdf_outline.without_text([(6, pdf_outline.ITEM, "論陰陽, 寒熱", 1)])[0][2] == "論陰陽, 寒熱"
+
+
+def test_numbers_alone_make_no_entry():
+    """Problems with their key, works cited and brackets in the text are no entries and no contents."""
+    problems = [reading(n + 1, *([f"제{n // 5 + 1}장 세포의 이해"] if n % 5 == 0 else []), *(f"{n * 4 + k}. {'갑을병정'[k - 1]}{'동서남북중'[n % 5]}의 정의를 쓰시오" for k in range(1, 5)), "이 글은 앞의 물음을 풀어 쓴 것이다.") for n in range(15)]
+    key = [reading(16, "정답 및 해설", *(f"{k}. 정답 ③" for k in range(1, 61))), reading(17, *(f"{k}. 김철수, 『산의 책』, 2001." for k in range(61, 99)))]
+    assert [t[1] for t in titles(*problems, *key)] == ["제1장 세포의 이해", "제2장 세포의 이해", "제3장 세포의 이해"]
+    prose = "이 약은 몸을 덥게 하여 찬 기운을 흩어 준다."
+    book = [reading(1, "차례", "제1장 총론 (3)", "제2장 각론 (9)"),
+            *(reading(n, *({3: ["제1장 총론"], 9: ["제2장 각론"]}.get(n, [])), f"人蔘({n + 8}) 甘草({n + 10})", f"人蔘({n + 9}) 甘草({n + 11})", prose, prose, prose) for n in range(2, 15))]
+    assert titles(*book) == [[1, "목차", 1], [1, "제1장 총론", 3], [1, "제2장 각론", 9]]
+
+
+def test_a_title_of_the_document_is_kept_whole():
+    names = [f"그 {'봄여름갈겨울산물불흙쇠'[k % 10]}의 끝에서 {'갑을병정'[k // 10]}" for k in range(40)]
+    pages = [reading(1, "차례", *(f"{k}. {t} …… {k + 1}" for k, t in enumerate(names, 1))), *(reading(k + 1, f"{k}. {t}", "글을 쓴다는 것은 산을 오르는 일이다.") for k, t in enumerate(names, 1))]
+    for level in (3, 4):
+        rows = titles(*pages, heads={k + 1: [[level, f"{k}. {t}"]] for k, t in enumerate(names, 1)})
+        assert [t for _l, t, _p in rows][1:] == [f"{k}. {t}" for k, t in enumerate(names, 1)]
+
+
+def test_a_volume_before_the_contents_stays_where_it_does_not_come_again():
+    pages = [reading(1, "제1권 봄", BODY), reading(2, "목차", "제1권 봄", "제2권 여름", "제3권 가을", "제4권 겨울"), *(reading(k, t, BODY) for k, t in ((6, "제2권 여름"), (10, "제3권 가을"), (14, "제4권 겨울")))]
+    assert [1, "제1권 봄", 1] in titles(*pages)

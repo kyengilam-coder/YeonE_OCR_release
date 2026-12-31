@@ -206,9 +206,17 @@ def _agreed(rows, items, places, others):
             return False
         return k <= ended.get(page, k) or rules._flat(row[2]) in told_later
     rows = [r for r in rows if not listed(r)]
+    early = getattr(others, "early", ())
+    rows = [r for r in rows if r[1] != VOLUME or (places[r[3]], rules._flat(r[2])) not in early]
     parts = [page for rank, _kind, _title, page in others if rank == rules.IN_INDEX]
     if parts:
         rows = [r for r in rows if r[1] == LIST or not rules.strokes(r[2]) or places[r[3]] is None or not min(parts) <= places[r[3]] <= max(parts)]
+    given = {(page, rules._running(title)[0]) for page, title in getattr(others, "running", ())}
+    lists = getattr(others, "lists", ())
+    where = {value for _page, value in given}
+    again = {rules._grouped(r[2]) for r in rows if places[r[3]] not in lists}
+    rows = [r for r in rows if not ((n := rules._running(r[2])) and (places[r[3]], n[0]) in given and r[1] not in (LIST, BOOK))
+            and (places[r[3]] not in lists or r[1] in (LIST, BOOK) or rules.named(r[2]) or not (n and n[0] in where or rules._grouped(r[2]) in again))]
     volumes = {}
     for _rank, kind, title, page in others:
         if kind == VOLUME and rules._parted(rules._tidy(title)):
@@ -228,7 +236,11 @@ def _agreed(rows, items, places, others):
             if row[1] == VOLUME:
                 done.add(page)
         out.append(row)
-    return out
+    for k in range(len(out) - 1, 0, -1):
+        if places[out[k][3]] == places[out[k - 1][3]] and rules._repeats(out[k][2], out[k - 1][2]):
+            del out[k]
+    beside = {(page, rules._flat(title)) for rank, kind, title, page in others if kind == VOLUME and not rules.named(title)}
+    return [(1, VOLUME, *r[2:]) if (places[r[3]], rules._flat(r[2])) in beside else r for r in out]
 
 
 def _with_missing(rows, items, places, others):
@@ -238,18 +250,27 @@ def _with_missing(rows, items, places, others):
         return rows
     page_at = lambda row: places[row[3]]
     out = _agreed(rows, items, places, others)
-    reached = -1
+    used = set()
     for rank, kind, title, page in others:
         if rank == rules.IN_INDEX:
-            place = next((k for k, at in enumerate(places) if at == page and k > reached and rules.strokes(items[k][2]) == title), None)
+            place = next((k for k, at in enumerate(places) if at == page and (k, title) not in used and title in rules.strokes_in(items[k][2])), None)
             if place is not None:
-                reached = place
+                used.add((place, title))
                 out.append((rank, kind, title, place, "본문"))
             continue
+        running = (page, title) in getattr(others, "running", ()) and rules._running(title)
         name = rules.named(title)
         numbered = kind == ITEM and bool(rules._NUMBERED.match(title))        # 1. 계피: only where the text itself has it
-        if kind not in (LIST, BOOK) and not (name and kind in (VOLUME, CHAPTER, SECTION)) and not numbered or (
+        if not running and kind not in (LIST, BOOK) and not (name and kind in (VOLUME, CHAPTER, SECTION)) and not numbered or (
                 kind == BOOK and any(r[1] == BOOK for r in out)):
+            continue
+        if n := running:      # 131. 甲草: at the paragraph that begins with it
+            place = next((k for k, at in enumerate(places) if at == page and (m := rules._running(items[k][2])) and m[0] == n[0]), None)
+            if place is None:
+                name = rules._flat(n[1])
+                place = next((k for k, at in enumerate(places) if at == page and len(name) >= 2 and rules._flat(items[k][2]).lstrip("0123456789").startswith(name)), None)
+            if place is not None and not any(r[3] == place and r[1] == ITEM for r in out):
+                out.append((rank, kind, title, place, "본문"))
             continue
         near = [r for r in out if page_at(r) is not None and abs(page_at(r) - page) <= 1]
         if kind == LIST:
@@ -270,7 +291,12 @@ def _with_missing(rows, items, places, others):
             continue
         place = here[0] if place is None else place
         out.append((rank, kind, title, place, "본문"))
-    return sorted(out, key=lambda r: r[3])
+    out.sort(key=lambda r: r[3])
+    for page in {page_at(r) for r in out if r[0] == rules.IN_INDEX}:         # two columns read across: 三畫 stands before 二畫
+        at = [k for k, r in enumerate(out) if r[0] == rules.IN_INDEX and page_at(r) == page]
+        for k, row in zip(at, sorted((out[k] for k in at), key=lambda r: rules.number(r[2][:-1]))):
+            out[k] = row
+    return out
 
 
 def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=None):
@@ -283,7 +309,7 @@ def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=
     if any(role in _LEVELS for _node, role, _text_ in items):
         items = [(node, "소제목" if not role and _named_by_mark(node, text) else role, text) for node, role, text in items]
     places = [page_of(node) for node, _role, _text_ in items]
-    rows = _with_missing(_rows(items), items, places, others)
+    rows = rules.without_text(_with_missing(_rows(items), items, places, others))
     if not rows:
         return []
     if kept is not None and all(places[r[3]] is not None for r in rows):

@@ -2337,7 +2337,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
         if typeset:                                            # publication.apply sets them between its paragraphs
             pdf_outline.keep(work.dir, prints, [r for r in records if r.get("_page_structure")])
             try:
-                args._page_headings = pdf_outline.ranked(pdf_outline.known(work.dir, prints, records), len(doc), as_read)
+                args._page_headings = pdf_outline.ranked(pdf_outline.known(work.dir, prints, records), len(doc), as_read,
+                                                            pdf_outline.document_form(normalization_options(args)))
             except Exception:                              # the document has its own headings
                 args._page_headings = ()
             for record in records:

@@ -149,3 +149,24 @@ def test_headings_beside_the_contents_and_the_volume_stay():
     assert built((1, "권제목", "『靑山』草部卷第一"), (1, "장제목", "『別錄』"), (9, "권제목", "『靑山』穀部卷第二")) == [
         "■ 『靑山』草部卷第一", "●    『別錄』", "■ 『靑山』穀部卷第二"]
     assert built((1, "장제목", "제1장 산"), (1, "분류", "一畫"), (4, "분류", "二畫"), (20, "색인 제목", "索引"), (20, "본문", "一畫"))[1:3] == ["·    一畫", "·    二畫"]
+
+
+def test_the_document_and_the_pages_name_the_same_book():
+    from test_pdf_outline import Formed, numbered_book
+    from yeone_ocr import pdf_outline as rules
+    pages, heads, _herbs = numbered_book()
+    form = rules.document_form(Formed)
+    ranked = rules.ranked(heads, 26, pages, form)
+    rows, at = [], []
+    for page in rules._formed(pages, form):
+        left = [(level, form(title)) for level, title in heads.get(page["pdf_page"], ())]
+        for text in (t for region in rules._lines(page) for t in region):
+            head = next((h for h in left if rules._flat(text).startswith(rules._flat(h[1])[:10])), None)
+            if head:
+                left.remove(head)
+            rows.append((("색인 제목" if "索引" in text else {2: "권제목", 3: "장제목"}.get(head[0], "약재명")) if head else "본문", head[1] if head else text))
+            at.append(page["pdf_page"])
+    nodes, role = paragraphs(*rows)
+    page_of, kept = dict(zip(nodes, at)), []
+    arrange(nodes, role, False, page_of.get, ranked, kept)
+    assert [r[:3] for r in kept] == [r[:3] for r in rules.nested(ranked)]
