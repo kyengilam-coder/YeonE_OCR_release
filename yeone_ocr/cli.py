@@ -1965,6 +1965,14 @@ def _structured_records(work, doc, records, args, *, ask=True):
         args._book_words = kept.get("words")
     except InterruptedError:
         return False
+    except Exception:                                    # the book is still made, as it was read
+        import traceback
+        from .old_readings import as_read
+        for record in records:
+            if not record.get("_page_structure"):
+                as_read(record)
+        log("주의: 쪽 짜임 분석을 마치지 못해 일부 쪽은 기존 방식으로 정리합니다. 아래 오류를 알려 주시면 고치겠습니다.\n" + traceback.format_exc())
+        kinds = {r["pdf_page"]: r["_page_structure"]["kind"] for r in records if r.get("_page_structure")}
     from collections import Counter
     counts = Counter(kinds.values())
     log("쪽 짜임 · " + (" · ".join(f"{kind} {count}쪽" for kind, count in counts.items()) or "판단한 쪽 없음")

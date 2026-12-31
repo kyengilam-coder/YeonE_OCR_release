@@ -8,6 +8,7 @@
 Nothing here changes a letter."""
 from __future__ import annotations
 
+import copy
 import re
 
 _HAN = "\u3400-\u9fff\uf900-\ufaff"
@@ -79,6 +80,60 @@ def footnotes(lines):
     return lines[:start], notes
 
 
+_HEADS = {"권제목", "장제목", "분류", "소제목", "작은 제목", "약재명", "항목", "왼 제목"}
+
+
+def _bracketed(text):
+    """Is the whole paragraph one remark in brackets?"""
+    text, depth = text.strip(), 0
+    for k, letter in enumerate(text):
+        depth += (letter in "(（") - (letter in ")）")
+        if depth <= 0:
+            return k > 0 and k == len(text) - 1
+    return False
+
+
+def _runs_on(pages):
+    """The labelled qualities of an entry go on over the page, whatever stands between: its notes, or a mark of the AI's."""
+    for number, groups in pages.items():
+        text = [g for g in pages.get(number - 1, ()) if g.role not in ("쪽머리", "주석", "각주")]
+        head = next((g for g in groups if g.role != "쪽머리"), None)
+        if head is None or head.joins or not text or head.role != "본문" or text[-1].role != "본문" or opens(head.text):
+            continue
+        if qualities(text[-1].text) and not ended(text[-1].text) and LABEL.match(head.text.strip()):
+            head.joins, head.role, text[-1].role = True, "약성 개요", "약성 개요"
+
+
+def agree(edited, book=False):
+    """The AI's editing {page: [group]} set as the rest of the book is.
+
+    A book that is nearly all originals, without a translation or a commentary, has none to frame. In a book of drugs a name over its qualities is the entry,
+    a remark in brackets is small text of the entry and no note of the page."""
+    pages = {n: edited[n] for n in sorted(edited)}
+    groups = [g for page in pages.values() for g in page if g.role != "쪽머리"]
+    letters = "".join(g.text for g in groups)
+    framed, plain = (sum(len(g.text) for g in groups if g.role in roles) for roles in (("원문",), ("본문", "번역문", "인용")))
+    if (book or framed > 9 * plain) and len(re.findall("[가-힣]", letters)) < 0.03 * len(re.findall(f"[가-힣{_HAN}]", letters)):
+        for group in groups:
+            if group.role in ("원문", "번역문"):
+                group.role = "본문"
+    if not book:
+        return
+    for group in groups:
+        if group.role == "주석" and _bracketed(group.text):
+            group.role = "작은 본문"
+    text = [g for g in groups if g.role not in ("주석", "각주")]
+    for group, below in zip(text, text[1:]):
+        if group.role in _HEADS and len("".join(group.text.split())) <= 8 and below.role not in _HEADS and qualities(below.text):
+            group.role, group.entry = "약재명", True
+    before = None
+    for group, below in zip(text, text[1:]):
+        if group.role == "장제목" and getattr(below, "entry", False) and (before is None or before.role in ("책 제목", "권제목", "표제 저자", "서명")):
+            group.role = "분류"                              # right under the title of the volume: no page of its own
+        before = group
+    _runs_on(pages)
+
+
 def split(texts, groups, group_type, book=False):
     """(texts, groups): the name of an entry is its heading, its qualities stand below it as one paragraph.
 
@@ -86,15 +141,14 @@ def split(texts, groups, group_type, book=False):
     out, cuts = [], {}
     for group in groups:
         name = opens(group.text) if group.role in ("본문", "작은 본문", "큰 본문", "소제목", "약재명", "항목") else ""
-        line = group.lines[0]
-        if name:
+        if name and group.lines:
+            line = group.lines[0]
             text = texts[line.index][1]
             match = _NAME.match(text)
             if match and "".join(match[1].split()) == "".join(name.split()) and line.index not in cuts:
-                from dataclasses import replace
                 cuts[line.index] = match.end(1)
-                head = replace(line, text=match[1].strip())
-                rest = replace(line, text=text[match.end(1):].strip())
+                head, rest = copy.copy(line), copy.copy(line)      # a measured line, or a piece of one the AI's editing made
+                head.text, rest.text = match[1].strip(), text[match.end(1):].strip()
                 rest.second = True
                 if out and out[-1].role in ("약재명", "항목", "소제목", "왼 제목") and not opens(out[-1].text) and not getattr(out[-1], "entry", False):
                     out[-1].role = "분류"                    # right over an entry: what the entries below it are

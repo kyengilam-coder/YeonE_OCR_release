@@ -391,10 +391,11 @@ _LIMIT = re.compile(r"usage limit|(?<!rate )limit reached|hit your\b[^.\n]{0,40}
 
 def _classify(text: str) -> str | None:
     low = text.lower()
-    if any(k in low for k in ("not logged in", "/login", "login expired", "authentication_failed",
-                              "invalid api key", "oauth token has expired")):
+    limit = _LIMIT.search(low)
+    if not limit and any(k in low for k in ("not logged in", "/login", "claude auth login", "login expired", "authentication_failed",
+                                            "invalid api key", "oauth token has expired")):
         return problem("account", "Claude Code 로그인이 필요하거나 만료되었습니다. " + LOGIN_HINT)
-    if _LIMIT.search(low):
+    if limit:
         return problem("limit", "Claude 구독 사용량 한도(5시간 또는 주간)에 도달했습니다. 한도가 초기화되면 다시 씁니다.")
     return None
 

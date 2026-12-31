@@ -3864,7 +3864,7 @@ class App(ResultNavigation, tk.Tk):
                              ("云/雲", self.v_yun), ("중문부호", self.v_punctuation)) if v is not None and v.get()]
         fix = "자동 교정 4가지" if len(on) == 4 else ("자동 교정: " + " · ".join(on) if on else "자동 교정 끔")
         also = (["DOCX"] if book_option(self, "docx", self.v_docx.get()) else []) + (["문자 PDF"] if App._companion_pdf(self) else [])
-        summary = f"공통 설정  {self.v_provider.get()} {self.v_model.get().strip()} · {fix}"
+        summary = f"공통 설정  {App._ai_summary(self)} · {fix}"
         if "v_hwpx_auto_layout" in vars(self) and self.pdf():
             from .gui_hwpx_layout import Publication, enabled
             if enabled(self):

@@ -1029,6 +1029,10 @@ def test_claude_limit_words_and_unknown_failures_are_told_apart():
     assert failure("Claude Code", 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}', claude._classify, "f").kind == "temporary"
     assert failure("Claude Code", "Claude usage limit reached. Your limit will reset at 3pm.", claude._classify, "f").kind == "limit"
     assert failure("Claude Code", "Not logged in · Please run /login", claude._classify, "x").kind == "account"
+    expired = failure("Claude Code", "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login`",
+                      claude._classify, "x")
+    assert expired.kind == "account" and "로그인" in str(expired)
+    assert failure("Claude Code", "Failed to authenticate: getaddrinfo ENOTFOUND", claude._classify, "x").kind == "temporary"
 
 
 def test_a_number_in_an_unrelated_failure_is_not_a_sign_in_or_limit_problem():

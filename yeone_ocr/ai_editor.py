@@ -283,6 +283,10 @@ def assemble(pages, found, words=None):
                     items.append(["Z", text, number, [(line, first, end)], False])
                     opened = items[-1]
                     continue
+                if code == "J" and opened is None and (going is None or going[0] not in RUNNING):       # over the notes at the foot of the page before
+                    above = next((i for i in reversed(items) if i[0] not in "NXZ"), None)
+                    if above is not None and above[0] in RUNNING and above[2] == number - 1:
+                        going = above
                 if opened is None and going and going[2] == number and going[0] in RUNNING:
                     opened = going                        # after a printed page number: the same paragraph
                 if opened is None:

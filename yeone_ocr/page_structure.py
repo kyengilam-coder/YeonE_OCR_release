@@ -11,6 +11,7 @@ looked at as lines running from right to left. No model is asked.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import re
 from statistics import median
@@ -1393,6 +1394,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
         edited = editor({r["pdf_page"]: [t for _i, t in texts[r["pdf_page"]]] for r in plain}, words)
     # A book of drugs: remarks in brackets below an entry are set small wherever they stand.
     drugs = sum(bool(page_entries.opens(g.text)) for found in plans.values() for g in found[2]) >= 2
+    page_entries.agree({n: found[3] for n, found in edited.items()}, drugs)
+    cut = {}
     for record in chosen:
         number = record["pdf_page"]
         if number in edited:
@@ -1409,7 +1412,12 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
             plans[number] = "도판", 1, labels
         if found := plans.get(number):
             if not grids and found[0] == "본문":
-                texts[number], found[2][:] = page_entries.split(texts[number], found[2], Group, drugs)
+                try:
+                    lines = texts[number]
+                    texts[number], found[2][:] = page_entries.split(lines, copy.deepcopy(found[2]), Group, drugs)
+                    cut[number] = _came_from(lines, texts[number])
+                except Exception:                        # the page keeps its groups as they were
+                    pass
             kept = {k: record[k] for k in ("merged", "local_grades", "_local_grades") if k in record}
             try:
                 _rewrite(record, texts[number], *found, grids or ())
@@ -1422,7 +1430,7 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 plans.pop(number)
     for record in chosen:
         if record.get("_page_figures") and record["pdf_page"] in texts:
-            _place_figures(record, texts.get(record["pdf_page"]), plans.get(record["pdf_page"]), edited.get(record["pdf_page"]))
+            _place_figures(record, texts.get(record["pdf_page"]), plans.get(record["pdf_page"]), edited.get(record["pdf_page"]), cut.get(record["pdf_page"]))
     for record in chosen:
         if not record.get("_page_structure"):
             as_read(record)
@@ -1494,7 +1502,18 @@ def _without_figures(record, texts, lines, tables):
                                                        for a, b, t in tables]
 
 
-def _place_figures(record, texts, plan, edited):
+def _came_from(lines, pieces):
+    """[line each piece was cut from], for lines cut in place."""
+    out, k, used = [], 0, 0
+    for _region, text in pieces:
+        out.append(k)
+        used += len(text)
+        if used >= len(lines[k][1]):
+            k, used = k + 1, 0
+    return out
+
+
+def _place_figures(record, texts, plan, edited, cut=None):
     """figure["letters"]: how much of the page's running text stands before the picture (publication_figures.place)."""
     for figure in record["_page_figures"]:
         before = figure.pop("after", None)
@@ -1502,6 +1521,7 @@ def _place_figures(record, texts, plan, edited):
             figure["letters"] = sum(letters(t) for k, (_i, t) in enumerate(texts) if k < before)
             continue
         origin = [k for k, _piece in edited[0]] if edited else range(len(texts))
+        origin = [origin[k] for k in cut] if cut else origin
         figure["letters"] = sum(letters(texts[line.index][1]) for group in plan[2] if group.role != "쪽머리"
                                 for line in group.lines if origin[line.index] < before)
 

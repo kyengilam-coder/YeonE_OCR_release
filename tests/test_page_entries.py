@@ -1,4 +1,6 @@
 """Entries of a book of drugs, the notes at the foot of a page and lines filled letter by letter (made-up text)."""
+import copy
+import json
 from dataclasses import dataclass, field
 
 import pytest
@@ -104,3 +106,85 @@ def test_old_hangul_of_the_book_is_no_call_of_a_note(tmp_path):
     doc, styles, _args, root = book(tmp_path, [("본문", old + "甲" + chr(native_notes._FIRST) + "乙")])
     assert native_notes.place(styles, [p for p in root if p.tag == HP + "p"], [(1, "하나")]) == 1
     assert old in "".join(root.itertext())
+
+
+def edited(marks, *pages):
+    """The groups of made-up pages as the AI's answer divides them."""
+    from yeone_ocr import ai_editor
+
+    class Client:
+        def request(self, **_):
+            return json.dumps({"marks": marks}), True, "end_turn", {}, "m"
+
+    return ai_editor.edit(dict(enumerate(pages, 1)), Client(), "m")[0]
+
+
+BOOK = (["金部", "甲草[屬]金[體]輕[色]白", "甲草主治①諸病, 又能", "① 諸: 別本作衆."],
+        ["去風濕.", "乙木[屬]木[體]重[色]靑", "乙木主治諸風.", "(炒用.)", "丙石[屬]土[體]重"],
+        ["[色]黃[味]甘 入脾經", "丙石主治諸瘡."])
+
+
+def test_the_ai_divided_page_is_split_into_entries_too():
+    """1.2.100 stopped here: the pieces the AI's editing makes are no measured lines."""
+    from yeone_ocr.page_structure import Group as Real
+    lines, _kind, _columns, groups = edited("1 S\n2 B\n3 B\n4 N", BOOK[0])[1]
+    texts, out = entries.split(lines, groups, Real, True)
+    assert [g.role for g in out][:4] == ["분류", "약재명", "약성 개요", "본문"]
+    assert "".join(t for _r, t in texts) == "".join(BOOK[0])
+    assert [l.index for g in out for l in g.lines] == list(range(len(texts)))
+
+
+def test_the_ai_edited_book_is_set_as_the_others():
+    found = edited("1 C\n2 S\n2 O @[屬]金\n3 O\n4 N\n5 J\n6 S\n6 O @[屬]木\n7 O\n8 N\n9 S\n9 O @[屬]土\n10 O\n11 O", *BOOK)
+    pages = {n: f[3] for n, f in found.items()}
+    entries.agree(pages, True)
+    assert [g.role for g in pages[1]] == ["분류", "약재명", "본문", "본문", "주석"]
+    assert pages[2][0].joins and pages[2][0].role == "본문"        # the note between them parts no sentence
+    assert [g.role for g in pages[2]][1:] == ["약재명", "본문", "본문", "작은 본문", "약재명", "약성 개요"]
+    assert pages[3][0].joins and pages[3][0].role == "약성 개요"
+
+
+def test_an_original_beside_its_translation_stays_an_original():
+    found = edited("1 O\n2 R", ["甲草主治諸病.", "갑초는 여러 병을 다스린다."])
+    entries.agree({1: found[1][3]})
+    assert [g.role for g in found[1][3]] == ["원문", "번역문"]
+
+
+def test_a_page_that_cannot_be_split_keeps_its_groups(monkeypatch):
+    from PIL import Image
+    from yeone_ocr import page_structure
+    monkeypatch.setattr(entries, "split", lambda *_a: 1 / 0)
+    regions = [dict(id=f"local-line-{k}", kind="본문", paragraphs=[dict(columns=[dict(text=t)])]) for k, t in enumerate(BOOK[1] * 2)]
+    record = dict(pdf_page=1, mode="horizontal_zh", local_first=dict(ai_page=dict(used=True)), merged=dict(regions=regions))
+    page_structure.structure_records([record], lambda _n: Image.new("L", (800, 1100), 255), editor=lambda pages, _w: edited("1 B\n2 B", *pages.values()))
+    assert record["_page_structure"]["edited"]
+
+
+def test_only_the_ai_says_that_a_sentence_goes_on_over_the_notes():
+    page = ["이 책은 널리 읽혔다.①", "① 초판 서문을 볼 것."]
+    assert not edited("1 B\n2 N\n3 B", page, ["둘째 문단이 새로 시작한다."])[2][3][0].joins
+    assert edited("1 B\n2 N\n3 J", page, ["이어지는 글이다."])[2][3][0].joins
+
+
+def test_originals_among_a_commentary_stay_originals():
+    page = [Group("원문", [], "太陽之爲病脈浮頭項强痛而惡寒凡此皆是也"), Group("본문", [], "此言太陽病之提綱也")]
+    entries.agree({1: page})
+    assert [g.role for g in page] == ["원문", "본문"]
+
+
+def test_a_numbered_note_is_no_remark():
+    assert entries._bracketed("(炒用(酒洗).)") and not entries._bracketed("(1) 見本草 (卷三)")
+
+
+def test_a_picture_keeps_its_place_on_a_page_cut_into_entries():
+    from PIL import Image
+    from yeone_ocr import page_structure
+    regions = [dict(id=f"local-line-{k}", kind="본문", bbox=[0, 0, 1000, 1000], paragraphs=[dict(columns=[dict(text=t)])]) for k, t in enumerate(BOOK[1] + ["丙石主治諸瘡."])]
+    pages = [dict(pdf_page=n, mode="horizontal_zh", local_first=dict(ai_page=dict(used=True)), merged=dict(pdf_page=n, regions=copy.deepcopy(regions)),
+                  _page_figures=[dict(box=[.6, .6, .9, .9], file="x")]) for n in (1, 2)]
+    marks = "\n".join(f"{k} B" for k in range(1, 13))
+    page_structure.structure_records(pages, lambda _n: Image.new("L", (800, 1100), 255), editor=lambda p, _w: edited(marks, *p.values()))
+    total = sum(page_structure.letters(t) for t in BOOK[1] + ["丙石主治諸瘡."])
+    assert all(p["_page_structure"]["edited"] and 0 <= p["_page_figures"][0]["letters"] <= total for p in pages)
+    lines = [(0, "甲草[屬]金"), (1, ""), (2, "乙")]
+    assert page_structure._came_from(lines, [(0, "甲草"), (0, "[屬]金"), (1, ""), (2, "乙")]) == [0, 0, 1, 2]
