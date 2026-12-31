@@ -147,7 +147,7 @@ def editor_blocked(app):
     cfg = vars(app).get("cfg", {})
     held = lambda name, key, usual: vars(app)[name].get() if vars(app).get(name) is not None else cfg.get(key, usual)
     strategy = _label_key(OCR_STRATEGY_LABELS, held("v_ocr_strategy", "ocr_strategy", "local-first"))
-    if strategy == "local-fast" or strategy == "local-first" and not held("v_local_ai_review", "local_ai_review", True):
+    if strategy == "local-fast" or strategy in ("local-first", "local-plans") and not held("v_local_ai_review", "local_ai_review", True):
         return "AI를 쓰지 않는 인식 설정"
     if not held("v_local_ai_subscription", "local_ai_subscription", True):
         return "구독 사용 꺼짐"

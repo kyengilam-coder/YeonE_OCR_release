@@ -150,7 +150,6 @@ def _tell(mine, others, ink, em):
 def _beside(stroke, ink, em):
     """Print close by one side of the stroke, along most of it. A short one with print on both sides is made of glyph
     strokes that touch from one glyph to the next."""
-    import numpy as np
     reach, half = int(.45 * em), stroke.width / 2 + 2
     left = right = seen = 0
     for k in range(0, len(stroke.middle), max(1, int(.25 * em))):

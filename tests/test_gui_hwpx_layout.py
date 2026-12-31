@@ -91,7 +91,8 @@ def _exercise(tmp_path, monkeypatch):
                 with pytest.MonkeyPatch.context() as menus:
                     menus.setattr(gui.tk.Menu, "tk_popup", Mock())
                     window._post_menu()
-                    window._menu.invoke("빠른 시작")
+                    menu = window._menu
+                    menu.nametowidget(menu.entrycget("도움말", "menu")).invoke("빠른 시작")
                     window.update()
                     assert window.b_welcome_pdf.winfo_viewable() and window.b_quick_close.winfo_viewable()
                     assert window._book_cards[0]["title"].winfo_viewable()

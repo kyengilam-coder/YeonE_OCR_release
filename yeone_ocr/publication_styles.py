@@ -25,17 +25,17 @@ COMPACT = LEADERS | {"참고문헌", "그림 설명", "그림 속 글자", "서�
 _GROUPS = {
     **dict.fromkeys(CHAPTERS, "chapter"),
     "책 제목": "title", "분류": "section", "부록 소제목": "section",
-    "어휘": "note", "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "작은 제목": "item", "세부 제목": "item", "주석": "note", "소문": "note",
+    "어휘": "note", "약재명": "item", "항목": "item", "왼 제목": "item", "소제목": "item", "작은 제목": "item", "세부 제목": "item", "주석": "note", "각주": "note", "소문": "note",
     "약성 개요": "summary", "중앙 개요": "summary", "그림 설명": "caption", "표 제목": "caption", "인용": "quote",
     **dict.fromkeys(("차례 항목", "색인 항목", "서목 항목", "차례 하위", "차례 하위 항목", "차례 한 단", "색인 한 단", "서목 한 단",
                      "새 차례 권", "새 차례 장", "새 차례 절"), "toc"),
 }
 # Hancom's own meaning, the reverse of what the names say: BREAK_WORD moves whole words (어절) to the next line and
 # stretches the justified line before, KEEP_WORD fills the line letter by letter (글자), as its own documents have it.
-LETTERS, WORDS = "KEEP_WORD", "BREAK_WORD"
+LETTERS = "KEEP_WORD"
 _BODY = {"본문", "계속", "해설", "원문", "번역문"}
 # Running text fills its lines on both sides, as print does.
-EVEN = _BODY | {"작은 본문", "큰 본문", "주석", "소문", "인용", "약성 개요"}
+EVEN = _BODY | {"작은 본문", "큰 본문", "주석", "각주", "소문", "인용", "약성 개요"}
 PAPER_MM = {"A4": (210, 297), "B5": (176, 250), "A5": (148, 210)}
 _SIDES = ("left", "right", "top", "bottom")
 
@@ -162,6 +162,7 @@ class Appearance:
             "소문": (small, 155, 0, 200),
             "표 제목": (max(small, b-100), 145, 260, 120),
             "주석": (max(850,small-50), 145, 180, 100),
+            "각주": (max(850,small-50), 140, 0, 60),
             "주석 표제": (small, 145, 400, 200),
             "인용": (max(b-60,small), 158, 180, 290),
             "어휘": (max(b-150,small), 150, 0, 60),
@@ -300,12 +301,12 @@ class Styles(Appearance):
             br.attrib.update({"keepWithNext": str(int(intro or role == "표 제목")),
                               "keepLines": str(int(intro or role in COMPACT or role in ("서명","날짜"))),
                               "widowOrphan": str(int(not intro and role not in COMPACT)),
-                              "pageBreakBefore": "0", "breakNonLatinWord": WORDS if self.align(role) == "CENTER" or role == "원문" and self.align(role) != "JUSTIFY" else LETTERS, "breakLatinWord": "BREAK_WORD"})
+                              "pageBreakBefore": "0", "breakNonLatinWord": LETTERS, "breakLatinWord": "BREAK_WORD"})
         inset = b if role in ("약성 개요","인용","주석","소문","서명","날짜") else 0
         indent = (round(self.indent*b) if role in ("본문","해설","작은 본문","큰 본문") else
                   -2*height if role=="참고문헌" else
                   -2*height if role == "어휘" else
-                  -height if role in ("주석","차례 항목","차례 하위 항목","서목 항목","색인 항목") or role in WIDE else 0)
+                  -height if role in ("주석","각주","차례 항목","차례 하위 항목","서목 항목","색인 항목") or role in WIDE else 0)
         if role in ("원문", "번역문"):
             inset, indent = b if role == "원문" else 0, 0
         if role == "어휘":

@@ -28,7 +28,6 @@ def record_text(record) -> str:
 
 def trimmed(picture):
     """The page without its empty margins, so that the print is as large as the pane allows."""
-    from PIL import Image
     small = picture.convert("L").reduce(max(1, picture.width // 400))
     lo, hi = small.getextrema()
     if hi - lo < 40:

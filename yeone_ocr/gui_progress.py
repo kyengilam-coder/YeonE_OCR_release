@@ -212,7 +212,7 @@ def band_view(cmd: str, *, phase: str, idx: int = -1, done: int = 0, total: int 
             key = item["key"]
             if key == "read":
                 item["name"] = "글자 읽기"
-                item["lines"] = item["lines"][:1] + [[("로컬 먼저 · 어려운 구간만 API", "cap")]]
+                item["lines"] = item["lines"][:1] + [[("AI 계정 · 어려운 구간만 API", "cap")]]
                 item["receipt"] = True
             elif key == "adjudicate":
                 item["name"] = "의심 확인"

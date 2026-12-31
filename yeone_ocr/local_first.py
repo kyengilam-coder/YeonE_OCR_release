@@ -590,7 +590,7 @@ def _record(project, number, args, work, started, review, extras=None):
         from .ai_check import compose
         current, red, ai_page_summary = compose(raw["text"], page_ai)
         ai_page_summary.update({k: page_ai[k] for k in ("mode", "model", "uncertain", "cached", "checks", "check_failure",
-                                                        "economy", "quality", "provisional", "textless")
+                                                        "economy", "quality", "provisional", "textless", "by_api")
                                 if k in page_ai})
     elif page_ai and page_ai.get("text"):
         from .ai_page import merge
@@ -864,6 +864,8 @@ def _resolve_ai_defaults(args, cli):
             getattr(args, name, None) is None for name in SUBSCRIPTION_DEFAULTS)):
         if auth_mode(getattr(args, "local_ai_auth", None)) != "api":
             plan = subscriptions.pick(getattr(args, "local_ai_plan", None))[0]
+            if plan is None and page_ai != 'off' and _api_fallback(args) is not None:
+                plan = "api"
     use = plan is not None
     chosen = SUBSCRIPTION_DEFAULTS if use else PLAIN_DEFAULTS
     for name, value in chosen.items():
@@ -872,18 +874,25 @@ def _resolve_ai_defaults(args, cli):
             setattr(args, name, value)
     if use and getattr(args, "local_ai_auth", None) in (None, "auto"):
         args.local_ai_auth = "subscription"
-    if use:
+    if use and plan != "api":
         cli.log(f"  {subscriptions.NAMES[plan]} 구독에 로그인되어 있어 AI 판독을 함께 합니다(쪽 판독 + 의심 구간 검증, "
                 "구독 사용량에서 차감). 끄려면 --local-ai-page off --local-ai-auth api")
     return {name.removeprefix("local_"): value for name, value in chosen.items()}
 
 
-def _api_fallback(args, calls, environment_key, split_keys):
-    """Compatibility entry point. Old settings cannot enable paid subscription fallback.
+def _by_hand(session, args):
+    """What the person can choose while it runs, or chose earlier in this run (read again in a later round)."""
+    from . import api_chain, cli
+    if session.api is None:
+        session.spare = api_chain.from_args(args, cli, by_hand=True)
+    session.keep_choice()
 
-    Explicit --local-ai-auth api is handled separately by the caller.
-    """
-    return None
+
+def _api_fallback(args):
+    """The API keys a run goes on to when no signed-in plan is left (--local-ai-api-fallback), or None."""
+    from . import cli
+    from .api_chain import from_args
+    return from_args(args, cli)
 
 
 def _ai_page_reader(args, project, work, cli, session=None, api=None):
@@ -896,25 +905,27 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
     from .claude_subscription import RequestRejected, SubscriptionError
     if session is None:
         plan, reason = subscriptions.pick(getattr(args, "local_ai_plan", None))
-        if not plan:
+        if not plan and api is None:
             cli.log("  AI 쪽 판독을 하지 않습니다: " + (reason or "구독 계정 연결을 확인하세요."))
             return None
-        session = subscriptions.Session(plan, getattr(args, "local_ai_plan", None), api=api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
-                                        should_stop=cli.CANCEL.is_set, alone=plan == "claude" and _limit_policy(args) != "other")
+        alone = plan == "claude" and _limit_policy(args) != "other"
+        session = subscriptions.Session(plan or None, getattr(args, "local_ai_plan", None), api=None if alone else api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
+                                        should_stop=cli.CANCEL.is_set, alone=alone)
+        _by_hand(session, args)
         subscriptions.activate(session)
     double = mode == "prefer" and bool(getattr(args, "local_ai_double", False))
     plan = session.plan
     others = _Provisional(args, cli) if session.alone and _limit_policy(args) == "provisional" else None
     economy = double and _economy(args) and plan == "claude"
     client = session                     # moves to the next plan, then the API key, when a plan runs out
-    model = subscriptions.model(plan, None)
+    model = subscriptions.model(plan or "claude", None)
     if plan == "gemini" and session.gemini_model:
         model = session.gemini_model
     direction = "horizontal" if args.mode == "horizontal_zh" else "vertical"
     import os
     # Readings are keyed by page image, model and prompt; a shared folder (measurement sets) reuses them.
     cache = Path(os.environ.get("YEONE_OCR_AI_PAGE_CACHE") or work.dir / "ai-page")
-    cli.log(f"  AI 쪽 판독({mode}): {subscriptions.NAMES[plan]} 구독 · "
+    cli.log(f"  AI 쪽 판독({mode}): {session.describe()} · "
             + ("절약 읽기(쪽마다 한 번)" if economy else f"모델 {model}")
             + " · 같은 조건의 저장 판독 우선 사용 · 없을 때 새 요청")
     if economy and not getattr(args, "local_all_engines", False):
@@ -925,12 +936,12 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
         from ab_ocr.ocr import render_page
         from .ai_page import read_page
         from .comparison_ai import AIReviewCancelled
-        if not session.available and others is None:
+        if session.local or not session.available and others is None:
             return None
         def count_request():
             with cli.LOG_LOCK:
                 cli.LOCAL_PAGE_CALLS += 1
-            cli.log(f'  {number}쪽: 저장 판독 없음 — AI 쪽 판독 새 요청({session.short() if session.plan else "임시 판독"})')
+            cli.log(f'  {number}쪽: 저장 판독 없음 — AI 쪽 판독 새 요청({"임시 판독" if others is not None and session.plan is None else session.short()})')
         def retry_invalid():
             if session.plan is None or cli.CANCEL.is_set():
                 return False
@@ -952,12 +963,18 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
 
                 def measured():
                     found = None
+                    if session.available and session.plan is None and session.api is not None:
+                        from .ai_economy import read_by_api
+                        from .api_chain import MODEL_NAME
+                        return read_by_api(image, raw=raw, log=say, **{**asked, "model": MODEL_NAME})
                     if economy and session.plan == "claude":     # it may have moved to another plan meanwhile
                         from .ai_economy import read_economy
                         found = read_economy(image, raw=raw, log=say, should_stop=cli.CANCEL.is_set,
                                              pen=bool(getattr(args, "local_ai_pen", False)), **{k: v for k, v in asked.items() if k != "model"})
                     if found is not None:
                         return found
+                    if session.plan is None:
+                        return None
                     if double:
                         from .ai_check import read_checked
                         from .ai_economy import READER, SECOND
@@ -969,6 +986,8 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
                     try:
                         result = measured()
                     except (SubscriptionError, TimeoutError) as exc:
+                        if session.local:
+                            return None                   # switched to the local engines while it waited
                         if others is None or isinstance(exc, RequestRejected) or cli.CANCEL.is_set():
                             raise
                         say(f"Claude 구독이 답하지 못해 다른 구독으로 임시로 읽습니다 — {str(exc)[:160]}")
@@ -982,12 +1001,14 @@ def _ai_page_reader(args, project, work, cli, session=None, api=None):
             cli.log(f"  {number}쪽: AI 쪽 판독 실패 — {exc} (엔진 판독만 씀)")
             return None
         cli.log(f"  {number}쪽: AI 쪽 판독 {len(result['text'])}자"
-                + (" (저장된 판독)" if result.get("cached") else f"({session.short() if session.plan else '임시 판독'})")
+                + (" (저장된 판독)" if result.get("cached") else f"({'임시 판독' if others is not None and session.plan is None else session.short()})")
                 + (f" · {result['cache_warning']}" if result.get("cache_warning") else ""))
         if result.get("provisional"):
             cli.log(f"  {number}쪽: 임시 판독({' · '.join(result['provisional'])}) · 확인 필요 {len(result['open'])}곳 — Claude 구독이 다시 열리면 새로 읽습니다")
         elif result.get("textless"):
             cli.log(f"  {number}쪽: 글자가 없는 쪽(그림·빈 쪽)으로 읽었습니다")
+        elif result.get("by_api"):
+            cli.log(f"  {number}쪽: 한 번 읽기 · 모델 {result['model']} · 확인 필요 {len(result['open'])}곳")
         elif result.get("economy"):
             cli.log(f"  {number}쪽: 절약 읽기 · " + ("흐린 쪽 — 표시를 꼼꼼히 확인하세요" if result["quality"]["hard"] else "밑줄·필기가 있는 쪽" if result.get("pen") else "깨끗한 쪽")
                     + (f" · 다르게 읽힌 {len(result['checks'])}곳 확대 재확인 · 고침 {sum(1 for c in result['checks'] if c['applied'])}" if result.get("checks") else "")
@@ -1098,16 +1119,23 @@ class _AiWorkers:
             return cls([{"plan": "api", "session": None, "reader": None, "pages": per}], stage,
                        failed_page, cli.log, should_stop=cli.CANCEL.is_set, **hooks)
         from . import subscriptions
-        plans = [session.plan]
+        plans = [session.plan] if session.plan else []
         if getattr(args, "local_ai_split", False):
             plans += [plan for plan in subscriptions.order(getattr(args, "local_ai_plan", None))
                       if plan != session.plan and plan not in subscriptions.exhausted()
                       and subscriptions.status(plan)["usable"]]
+        if not plans:                                    # no plan from the start: the API keys alone
+            per = fitted(1)
+            cli.log(f"  AI 판독·검증: {session.describe()} · {per}쪽씩 함께 맡습니다.")
+            reader = None if getattr(args, 'local_review_only', False) else _ai_page_reader(args, project, work, cli, session, api)
+            return cls([{"plan": "api", "session": session, "reader": reader, "pages": per}], stage, failed_page, cli.log,
+                       should_stop=cli.CANCEL.is_set, **hooks)
         per = fitted(len(plans))
         crews = []
         for plan in plans:
             plan_session = session if plan == session.plan else subscriptions.Session(
                 plan, plan, api=api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log, record_provider=session.record_provider, should_stop=cli.CANCEL.is_set)
+            plan_session.local, plan_session.spare = session.local, session.spare
             reader = None if getattr(args, 'local_review_only', False) else _ai_page_reader(args, project, work, cli, plan_session, api)
             crews.append({"plan": plan, "session": plan_session, "reader": reader, "pages": per})
         subscriptions.activate(session, [crew["session"] for crew in crews])     # the window shows every connection
@@ -1466,7 +1494,7 @@ def _pages_to_repair(work, project, completed, count, cli):
                 "문서는 그다음에 만듭니다.")
     if found and len(records) > 9 and len(found) > MOST * len(records):
         cli.log(f"주의: 판독이 깨진 쪽이 {len(found)}쪽으로 너무 많아 AI가 다시 읽지 않습니다. "
-                "인식 방식을 「로컬 먼저」로 바꾸고 이어서 할 때를 「남은 쪽 OCR + 보류 검증」으로 두어 책 전체를 다시 읽으세요.")
+                "설정 → 읽는 방법을 「AI 계정으로 읽기」로 바꾸고 이어서 할 때를 「남은 쪽 OCR + 보류 검증」으로 두어 책 전체를 다시 읽으세요.")
         return sorted({*waiting, *many})
     if found:
         cli.log(f"▶ 판독이 깨진 {len(found)}쪽({spans(found)}쪽)은 AI가 원본 그림에서 다시 읽습니다(구독 사용량에서 쪽마다 요청 한 번쯤). "
@@ -1501,6 +1529,9 @@ def _plan_ready(args):
 def command(args, *, work=None, doc=None):
     """Run. In the fast way with the AI's help, pages that came out as noise are then read whole by the AI."""
     from . import cli
+    from . import subscriptions
+    args._api_held = []                         # copied with the arguments into every round
+    subscriptions.chosen(None)
     if (getattr(args, "ocr_strategy", None) != "local-fast-review" or getattr(args, "local_review_only", False)
             or not getattr(args, "local_ai_review", True) or not _plan_ready(args)):
         return _command_with_engines(args, work=work, doc=doc)
@@ -1608,7 +1639,6 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
         return 2
     command_cap = getattr(args, "max_calls", 0)
     cap = min(cap, command_cap) if command_cap else cap
-    api_cap = cap                       # paid calls: also the budget when a run falls back from the plans to the key
     if getattr(args, "local_ai_auth", None) == "subscription":
         cap = getattr(args, "local_ai_subscription_calls", 0)
         if type(cap) is not int or cap < 0:
@@ -1658,7 +1688,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             writes.enter_context(work.status_batch())
         cli.log(f"▶ 로컬 우선 인식: {len(pages)}쪽 · 의심 구간 검증 상한 {str(cap) + '회' if cap else '없음(서비스 한도 적용)'} · "
                 f"쪽 AI 판독 {getattr(args, 'local_ai_page', 'off')} · "
-                f"검증 제안 자동 반영 {'켬' if getattr(args, 'local_ai_accept', False) else '끔'} · 유료 API 상한 {api_cap}회")
+                f"검증 제안 자동 반영 {'켬' if getattr(args, 'local_ai_accept', False) else '끔'}")
         review_enabled = bool(getattr(args, "local_ai_review", True))
         # One snapshot of the confusion ledger for the whole run: every page's plan sees the same
         # learned characters, and this run's corrections join the ledger only when it ends.
@@ -1667,7 +1697,9 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
         if learned is not None:
             cli.log(f"  엔진 혼동 장부: 이 엔진들이 자주 틀린 글자 {sum(r.risky for r in learned.rows)}개를 신뢰도와 상관없이 검증에 보탭니다")
         from . import subscriptions
-        api = _api_fallback(args, api_cap, environment_key, split_keys)
+        api = _api_fallback(args)
+        if api is not None and _limit_policy(args) == "other":
+            cli.log(f"  읽는 순서: 구독 계정(Claude → ChatGPT → Gemini) → API({api.names()} · 이번 실행 최대 {api.calls}회, 요금 청구) → 로컬 엔진")
         keys = split_keys(args.reader, environment_key(args.reader)) if review_enabled else []
         key = keys[0] if keys else ""
         session = None
@@ -1683,13 +1715,19 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                 if plan == "gemini" and getattr(args, "local_gemini_model", None):
                     args.model = args.local_gemini_model
                 key = subscriptions.KEYS[plan]
-                session = subscriptions.Session(plan, getattr(args, "local_ai_plan", None), api=api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
-                                                should_stop=cli.CANCEL.is_set, alone=plan == "claude" and _limit_policy(args) != "other")
+                alone = plan == "claude" and _limit_policy(args) != "other"       # waits for Claude: buys nothing meanwhile
+                session = subscriptions.Session(plan, getattr(args, "local_ai_plan", None), api=None if alone else api, gemini_model=getattr(args, "local_gemini_model", None), log=cli.log,
+                                                should_stop=cli.CANCEL.is_set, alone=alone)
+                _by_hand(session, args)
                 subscriptions.activate(session)     # the window's [다음 구독으로 넘기기] switches this connection
             elif auth_mode(requested) == "subscription":
-                if api is not None:         # no usable plan: straight to the API key, within the paid cap
-                    cap = api_cap
-                    note = (note + " → " if note else "") + f"API 키({api.provider} · 모델 {api.model})로 검증합니다."
+                if api is not None:         # no usable plan: straight to the API keys, recorded as the first plan's work
+                    args.reader, args.model = subscriptions.PROVIDERS["claude"], subscriptions.model("claude", None)
+                    key = subscriptions.KEYS["claude"]
+                    session = subscriptions.Session(None, getattr(args, "local_ai_plan", None), api=api, log=cli.log, should_stop=cli.CANCEL.is_set)
+                    _by_hand(session, args)
+                    subscriptions.activate(session)
+                    note = (note + " → " if note else "") + f"API({api.names()})로 읽습니다."
                 else:
                     key = ""
             if note:

@@ -1,6 +1,5 @@
 """Output-only citation paragraphs. No recognition, renumbering or title expansion."""
 from copy import deepcopy
-from dataclasses import replace
 import re
 from functools import lru_cache
 

@@ -77,7 +77,6 @@ def dueum_variants(syl: str) -> set[str]:
         return out
     cho, jung, jong = d
     yv = {_JUNG.index(v) for v in "ㅑㅒㅕㅖㅛㅠㅣ"}       # ㅣ·y 계열 모음
-    av = {_JUNG.index(v) for v in "ㅏㅐㅓㅔㅗㅜㅡㅚㅘㅙㅝㅞㅟㅢ"}
     r, n, o = _CHO.index("ㄹ"), _CHO.index("ㄴ"), _CHO.index("ㅇ")
     if cho == r:
         out.add(_compose(o if jung in yv else n, jung, jong))

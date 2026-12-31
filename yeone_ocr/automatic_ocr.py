@@ -19,9 +19,12 @@ PREFERENCE = ("ppocrv6", "rapidocr", "easyocr", "tesseract")
 # installation is CUDA-enabled and the caller can run them through resident
 # GPU sessions (engine_pool); on vertical pages too unless YEONE_OCR_GPU_VERTICAL=0.
 # Surya and GLM-OCR also read Korean and Hanja together, which the CPU neural
-# models cannot. Score ties still prefer the original CPU order.
+# models cannot.
 GPU_ENGINES = ("surya", "glmocr", "paddle_server")
-SELECTION_ORDER = PREFERENCE + GPU_ENGINES
+# Of readings that score the same, the engine that was measured better for the kind of book: Surya and GLM-OCR read
+# Hangul and Hanja together (2.4% and 15% wrong on the vertical sample; Tesseract alone 34%), the CPU models do not.
+ENGINE_ORDER = {"mixed": ("surya", "glmocr", "tesseract", "ppocrv6", "rapidocr", "easyocr", "paddle_server"),
+                None: ("glmocr", "surya", "ppocrv6", "paddle_server", "rapidocr", "easyocr", "tesseract")}
 # Conservative scheduling estimates, not model specifications. Free commit is
 # often the limiting resource even when physical RAM is plentiful on Windows.
 MEMORY_BUDGET_MB = {"ppocrv6": 640, "rapidocr": 640, "easyocr": 2048, "tesseract": 128,
@@ -242,7 +245,8 @@ def assess_readings(runs, profile):
                         "agreement": round(agreement, 6), "completeness": round(completeness, 6),
                         "spatial_coverage": round(spatial_coverage, 6),
                         "script_fit": round(script_fit, 6), "duplicate_detections": round(duplicates, 6)})
-    records.sort(key=lambda r: (-r["score"], SELECTION_ORDER.index(r["engine"]) if r["engine"] in SELECTION_ORDER else len(SELECTION_ORDER)))
+    order = ENGINE_ORDER.get(profile, ENGINE_ORDER[None])
+    records.sort(key=lambda r: (-r["score"], order.index(r["engine"]) if r["engine"] in order else len(order)))
     usable = [r for r in records if r["characters"] and r["score"] > 0]
     selected = usable[0] if usable else None
     disagreement = len({text for text in texts.values() if text}) > 1

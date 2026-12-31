@@ -924,6 +924,11 @@ def write_hwpx(blocks: list[Block], out_path: str, look, *, min_mm: float = 70, 
             "schema_version": 1, "producer": "YeonE_OCR",
             "grade_styles": getattr(look, "_grade_bases", {}),
         }, sort_keys=True))
+        if not getattr(look, 'template', None):              # 양식은 사용자가 정한 줄 나눔을 그대로 둔다
+            from .native_notes import by_letters
+            for header in doc.headers:
+                if by_letters(header.element):
+                    header.mark_dirty()
         doc.save_to_path(out_path)
     finally:
         doc.close()

@@ -49,8 +49,6 @@ PARALLEL_SAFE_MODULES = frozenset({
     "tests/test_comparison_fidelity_v2.py",
     "tests/test_comparison_fidelity_v3.py",
     "tests/test_comparison_fidelity_v4.py",
-    "tests/test_comparison_incremental.py",
-    "tests/test_comparison_incremental_api.py",
     "tests/test_comparison_pdf_punctuation.py",
     "tests/test_comparison_refinement_batch.py",
     "tests/test_comparison_refinement_consensus.py",

@@ -14,7 +14,7 @@ from ab_ocr import ocr
 from yeone_ocr.comparison import ComparisonError, ComparisonProject, SourceChangedError, _digest, _validate_anchor_evidence
 from yeone_ocr.comparison_refinement import (
     accept_proposal, build_candidates, build_region_candidates, evaluate_proposals,
-    plan_region, proposals, refinement_context, region_words, reject_proposal,
+    plan_region, proposals, refinement_context, reject_proposal,
     region_targets, run_region, validate_ai_refinement_context,
 )
 
@@ -192,14 +192,12 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(plan["bbox"], [8, 18, 232, 92])
         self.assertEqual(record["raw"]["source_sha256"], plan["crop_png_sha256"])
         self.assertEqual(record["raw"]["words"], [])
-        self.assertEqual(region_words(record), [])
         self.assertEqual(self.project.page(1)["runs"], before)
         self.assertEqual(self.reopen().page(1)["region_readings"][0], record)
 
     def test_region_actual_boxes_translate_only_by_crop_origin(self):
         self.han();plan = plan_region(self.project, 1, 4, 5, "easyocr")
         record = run_region(self.project, plan, session=self.session("easyocr", words=True))
-        self.assertEqual(region_words(record)[0]["bbox"], plan["bbox"])
         self.assertEqual(record["raw"]["words"][0]["bbox"][:2], [0, 0])
 
     def test_region_generates_a_pending_anchored_proposal(self):

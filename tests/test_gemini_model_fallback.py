@@ -27,7 +27,7 @@ def answer(name):
     return '{}', True, 'STOP', {}, name
 
 
-def test_models_exhaust_before_chatgpt_and_claude_and_shared_variants_are_skipped(monkeypatch):
+def test_models_exhaust_before_claude_and_chatgpt_and_shared_variants_are_skipped(monkeypatch):
     rows = [row('gemini-4-argon-high', 'Argon'), row('gemini-4-argon-medium', 'Argon'),
             row('gemini-4-hydrogen-high', 'Gemini'), row('gemini-4-hydrogen-low', 'Gemini'),
             row('gemini-3.8-flash-high', 'Gemini'), row('gemini-future-unknown', 'unknown')]
@@ -43,17 +43,17 @@ def test_models_exhaust_before_chatgpt_and_claude_and_shared_variants_are_skippe
         def __init__(self, plan): self.plan = plan
         def request(self, **kw):
             seen.append((self.plan, kw['model_name']))
-            if self.plan == 'chatgpt': raise limited()
-            return '{}', True, 'end_turn', {}, 'opus'
+            if self.plan == 'claude': raise limited()
+            return '{}', True, 'end_turn', {}, 'gpt-x'
     monkeypatch.setattr(subscriptions, 'status', lambda *a, **kw: dict(usable=True))
     subscriptions.reset_exhausted()
     try:
         session = subscriptions.Session('gemini', gemini_model=rows[0]['id'], log=lambda *a: None,
                                         factory=lambda plan: google if plan == 'gemini' else Other(plan))
         result = request(session)
-        assert [plan for plan, name in seen] == ['gemini', 'gemini', 'chatgpt', 'claude']
+        assert [plan for plan, name in seen] == ['gemini', 'gemini', 'claude', 'chatgpt']
         assert [name for plan, name in seen if plan == 'gemini'] == [rows[0]['id'], rows[2]['id']]
-        assert session.plan == 'claude' and 'opus' in str(result)
+        assert session.plan == 'chatgpt' and 'gpt-x' in str(result)
         assert session.api is None and agy.RUN_SETTINGS['useG1Credits'] is False
     finally:
         subscriptions.reset_exhausted()

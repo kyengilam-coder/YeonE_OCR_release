@@ -525,7 +525,6 @@ class GeminiReader:
     def _call(self, img: Image.Image, prompt: str, schema, extra_parts: list | None = None):
         """이미지 한 장(또는 extra_parts 로 여러 장)과 지시문을 보내 schema 대로 받는다."""
         _check_cancelled()
-        t = self.types
         contents = extra_parts if extra_parts is not None else [self.image_part(img), prompt]
         last_msg = ""; last_kind = ""; tried_msgs: list[str] = []; fmt_fails = 0
         attempts = max(self.retries, 5)
@@ -660,7 +659,6 @@ class GeminiReader:
 
     def reread_regions(self, crops: list[tuple[str, str, Image.Image]], pdf_page: int) -> dict[str, RegionReread]:
         """여러 문자 영역 조각을 한 호출로 다시 판독한다. 돌려주는 사전에 빠진 영역은 호출자가 낱개로 다시 묻는다."""
-        t = self.types
         parts = [prompts.regions_prompt([(rid, kind) for rid, kind, _ in crops], pdf_page)]
         for rid, kind, im in crops:
             parts.append(f"【{rid}】"); parts.append(self.image_part(im))

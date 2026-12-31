@@ -50,8 +50,12 @@ def make_menu(app):
     ready = not (app.running or state.get("_planning") or updating)
     can_run = bool(ready and source)
 
-    _item(menu, "빠른 시작 접기" if state.get("_quick_start") else "빠른 시작", lambda: quick_start(app), ready)
-    files = group("원본 열기")
+    if app.running and not updating:
+        _button(menu, "현재 작업 중지", app.b_stop2 if tab == 1 else app.b_stop)
+        menu.add_separator()
+
+    # The order of the work: open, read, correct, make, look at the result. What is rarely needed is under 고급.
+    files = group("열기")
     if tab == 2 and source:
         _item(files, "이미지 추가…", lambda: app.choose_images(append=True), ready)
         _item(files, "새 이미지로 교체…", app.choose_images, ready)
@@ -87,76 +91,74 @@ def make_menu(app):
         _item(book, "선택 구획 결과 보기", app.open_collate_report, picked)
         _item(book, "전체 교정본 열기", app.open_collated, hwpx)
     elif ocr:
+        from .gui_quick_review import open_glyph_forms, open_quick_review
+
+        run = group("읽기")
+        _button(run, app.b_run.cget("text"), app.b_run, can_run)
+        _button(run, "비용 미리 보기", app.b_estimate, can_run)
+        if tab == 0:
+            _item(run, "다시 읽기·다시 검수…", app.do_recheck, ready and pdf)
+
+        review = group("고치기")
+        _item(review, "의심 글자만 차례로…", lambda: open_quick_review(app), can_run)
+        _item(review, "원본과 HWPX 나란히 보며 고치기…", app.open_result_editor, can_run)
+        _button(review, "검수 화면 열기", app.b_open_review, source)
+        _item(review, "이 책의 자형 고르기…", lambda: open_glyph_forms(app), can_run)
+
+        make = group("문서 만들기")
+        _button(make, "HWPX로 출력…", app.b_hwpx_export, can_run)
+        _button(make, "문자 PDF 만들기…", app.b_run_pdf, can_run)
+        _button(make, "다른 방법으로 만들기…", app.b_export, can_run)
+        if tab == 0:
+            make.add_separator()
+            _item(make, "AI 문서 편집…", lambda: open_ai_document_editor(app), ready)
+            if pdf:
+                _button(make, "이 책의 글꼴·문단·용지…", app.b_layout_format, ready)
+            _button(make, "모든 책의 글꼴·문단·용지…", app.b_common_format, ready)
+
+        results = group("결과 열기")
+        _button(results, "HWPX 열기", app.b_open_hwpx, source)
+        _button(results, "문자 PDF 열기", app.b_open_pdf, source)
+        _button(results, "결과 폴더 열기", app.b_open_work, source)
+
+    menu.add_separator()
+    if ocr:
         _item(
             menu,
             "이 책 설정…",
             app.make_book_rule if tab == 0 else app.open_book_settings,
             can_run and (tab == 2 or pdf),
         )
-        if tab == 0:
-            _button(menu, "공통 문서 서식…", app.b_common_format, ready)
-            _item(menu, "AI 문서 편집…", lambda: open_ai_document_editor(app), ready)
-        menu.add_separator()
+    if tab != 3:
+        _button(menu, "설정", app._tab_buttons[3], not updating)
 
-        run = group("OCR·내보내기")
-        _button(run, app.b_run.cget("text"), app.b_run, can_run)
-        _button(run, "비용 미리 보기", app.b_estimate, can_run)
-        if tab == 0:
-            _item(run, "기존 OCR 재검수·재판독…", app.do_recheck, ready and pdf)
-        run.add_separator()
-        _button(run, "HWPX로 출력…", app.b_hwpx_export, can_run)
-        _button(run, "문자 PDF 만들기…", app.b_run_pdf, can_run)
-        _button(run, "기타 OCR 작업…", app.b_export, can_run)
-
-        if tab == 0:
-            edit = group("편집 정교화")
-            if pdf:
-                _button(edit, "이 책 문서 서식…", app.b_layout_format, ready)
-            _button(edit, "AI 편집 설계…", app.b_layout_ai, can_run)
-            edit.add_separator()
-            _button(edit, "편집 이어하기", app.b_edit_resume, can_run)
-            _button(edit, "AI 자동 보완…", app.b_edit_repair, can_run)
-            _button(edit, "편집 결과 보기", app.b_edit_quality, can_run)
-
-        results = group("결과 열기")
-        _button(results, "HWPX 열기", app.b_open_hwpx, source)
-        _button(results, "문자 PDF 열기", app.b_open_pdf, source)
-        _button(results, "결과 폴더 열기", app.b_open_work, source)
-        _item(results, "저장 폴더 열기", app.open_output_folder, bool(source))
-        results.add_separator()
-        flat = can_run and app.work() == app.result_dir() and has_flat_work(app.result_dir())
-        _item(results, "결과 폴더 정리…", app.tidy_result_folder, flat)
-
-    if app.running and not updating:
-        _button(menu, "현재 작업 중지", app.b_stop2 if tab == 1 else app.b_stop)
-    review = group("검수·교정")
+    more = group("고급")
     if ocr:
-        _item(review, "원본과 HWPX 나란히 대조·편집…", app.open_result_editor, can_run)
-        _button(review, "검수 화면 열기", app.b_open_review, source)
-        review.add_separator()
-        from .gui_quick_review import open_glyph_forms, open_quick_review
-        _item(review, "빠른 교정 — 의심 글자만 차례로…", lambda: open_quick_review(app), can_run)
-        _item(review, "이 책의 자형 고르기…", lambda: open_glyph_forms(app), can_run)
-        review.add_separator()
-    _item(review, "OCR 모델 비교·교정…", app.open_local_comparison, ready)
-    _item(review, "엔진 혼동 장부…", app.open_confusion_ledger, not updating)
-
-    menu.add_separator()
-    view = group("보기·설정")
-    view.add_checkbutton(
+        if tab == 0:
+            _button(more, "AI 편집 설계…", app.b_layout_ai, can_run)
+            _button(more, "편집 이어하기", app.b_edit_resume, can_run)
+            _button(more, "AI 자동 보완…", app.b_edit_repair, can_run)
+            _button(more, "편집 결과 보기", app.b_edit_quality, can_run)
+            more.add_separator()
+    _item(more, "OCR 모델 비교·교정…", app.open_local_comparison, ready)
+    _item(more, "엔진 혼동 장부…", app.open_confusion_ledger, not updating)
+    more.add_separator()
+    more.add_checkbutton(
         label="자세히 보기", variable=app.v_detail, command=lambda: app.set_simple_view(not app.v_detail.get())
     )
     expanded = app.v_adv.get() and app.v_detail.get()
     if ocr:
-        _item(view, "고급 도구 접기" if expanded else "고급 도구 펼치기", app.open_advanced_tools, ready)
+        _item(more, "고급 도구 접기" if expanded else "고급 도구 펼치기", app.open_advanced_tools, ready)
     if tab != 3 and "b_log_toggle" in state:
-        _item(view, "진행 기록 " + ("접기" if app.nb.winfo_manager() else "펼치기"), app.b_log_toggle.invoke)
-    view.add_separator()
-    for index, name in ((0, "일반 OCR"), (2, "이미지 OCR"), (1, "책갈피 OCR"), (3, "설정")):
-        _button(view, name, app._tab_buttons[index], index != tab and not updating)
+        _item(more, "진행 기록 " + ("접기" if app.nb.winfo_manager() else "펼치기"), app.b_log_toggle.invoke)
+    if ocr:
+        _item(more, "저장 폴더 열기", app.open_output_folder, bool(source))
+        flat = can_run and app.work() == app.result_dir() and has_flat_work(app.result_dir())
+        _item(more, "결과 폴더 정리…", app.tidy_result_folder, flat)
 
-    help_menu = group("도움말·업데이트")
-    _item(help_menu, "도움말", app.show_help)
+    help_menu = group("도움말")
+    _item(help_menu, "빠른 시작 접기" if state.get("_quick_start") else "빠른 시작", lambda: quick_start(app), ready)
+    _item(help_menu, "사용 방법", app.show_help)
     _item(help_menu, "업데이트 확인", app.check_updates, ready)
     _item(help_menu, "구성요소 점검" if is_frozen() else "패키지 설치·점검", app.install_packages, ready)
     menu.add_separator()

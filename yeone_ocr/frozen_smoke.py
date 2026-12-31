@@ -2099,7 +2099,7 @@ def run(report_path: Path) -> int:
         assert blocks[1].text.startswith('元素曰: 甘鹹溫潤.') and '本草徵要' in blocks[1].text
         assert blocks[2].text.startswith('【注】[1]') and blocks[3].text.startswith('[2]')
         assert any(r['mode']=='yu' for r in default_hanja_rules())
-        from .grades import styled_runs,GRADE_STYLE
+        from .grades import styled_runs
         rendered=styled_runs('甲, 乙; 丙。',[(0,8,'red')])
         for text,kind,_ in rendered:
             if any(c in ',;。' for c in text):assert kind=='body'

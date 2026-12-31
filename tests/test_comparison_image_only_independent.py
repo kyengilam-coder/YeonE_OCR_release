@@ -234,26 +234,6 @@ class ImageCheckIndependentTests(unittest.TestCase):
         self.assertEqual(self.project.page(1)['ai_reviews'],old_reviews)
         self.assertEqual(self.fixture.reopen().page(1),self.project.page(1))
 
-    def test_draft_uses_saved_image_proposals_without_native_PDF_calls(self):
-        item=self.build();before=self.project.page(1)
-        with patch('pymupdf.open',side_effect=AssertionError('PDF opened')), \
-                patch('yeone_ocr.comparison_refinement_source.record_pdf_check',side_effect=AssertionError('Native check called')):
-            draft=checks.evaluate_draft(self.project,1,existing_selected=[item])
-        self.assertNotIn(item['id'],{p['id'] for p in draft['selected']})
-        self.assertEqual(draft['text'],self.fixture.text)
-        self.assertFalse(draft['native_pdf_text_used'])
-        for key in ('runs','edits','ai_reviews','ai_decisions','refinement_decisions'):
-            self.assertEqual(before.get(key),self.project.page(1).get(key))
-        self.assertEqual(self.fixture.reopen().page(1),self.project.page(1))
-
-    def test_draft_cannot_relabel_saved_engine_or_source_provenance(self):
-        item=self.build(':','：')
-        for key,value in (('engine','surya'),('source_raw_sha256','0'*64),('baseline_run_id','forged')):
-            altered={**copy.deepcopy(item),key:value}
-            with self.subTest(field=key), self.assertRaises(core.ComparisonError):
-                checks.evaluate_draft(self.project,1,existing_selected=[altered])
-
-
 class ImageCheckUIIndependentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):hosted.HostedComparisonEditor.setUpClass.__func__(cls)

@@ -244,7 +244,7 @@ def build_defaults(app, parent):
         app.select_tab(3)
         app._set_pick(key)
 
-    for i, (key, title) in enumerate((("read", "인식 방식"), ("ai", "AI 연결"), ("docs", "문서 만들기"))):
+    for i, (key, title) in enumerate((("read", "읽는 방법"), ("ai", "읽는 순서"), ("docs", "문서 만들기"))):
         line = tk.Frame(details, bg=c["PANEL"])
         line.grid(row=2 * i, column=0, sticky="ew", pady=(p(16) if i else 0, p(5)))
         heading(app, line, key, title)

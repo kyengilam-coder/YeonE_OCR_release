@@ -212,3 +212,12 @@ def read_provisional(image, *, raw, direction, profile, clients, cache_dir=None,
     return {**first, "verified": True, "economy": ECONOMY_VERSION, "provisional": [n for n, _reading in readings],
             "open": _spans(i for i in marked if i < size), "engine_unused": unused, "checks": [],
             "quality": page_quality(image), "calls": len(readings), "cached": all(r.get("cached") for _n, r in readings)}
+
+
+def read_by_api(image, *, client, model, **asked):
+    """The page through an API key: read once, as each reading is paid for, and final."""
+    result = read_provisional(image, clients=[("API", client, model)], **asked)
+    if result is not None:
+        result.pop("provisional")
+        result["by_api"] = True
+    return result

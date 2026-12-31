@@ -23,7 +23,7 @@ class LocalFirstGuiTests(unittest.TestCase):
     def app(self, **changes):
         gui = self.gui
         app = SimpleNamespace(cfg=dict(gui.DEFAULTS, local_engine_root="chosen-engines"),
-            v_reader=Var("openai"), v_key=Var(""), v_maxcalls=Var("0"),
+            v_reader=Var("openai"), v_provider=Var("ChatGPT"), v_model=Var("gpt-x"), v_key=Var(""), v_maxcalls=Var("0"),
             v_ocr_strategy=Var(gui.OCR_STRATEGY_LABELS["local-first"]),
             v_local_profile=Var(gui.LOCAL_PROFILE_LABELS["traditional"]),
             v_local_ai_review=Var(True), v_local_ai_max_calls=Var("20"),
@@ -122,14 +122,14 @@ class LocalFirstGuiTests(unittest.TestCase):
         row.grid.assert_called_once()
         label.configure.assert_called_with(text="Claude 구독")
         values = box.configure.call_args.kwargs["values"]
-        self.assertEqual(values, ["자동(순서대로) (다음: ChatGPT 구독)", "ChatGPT 구독", "Antigravity 구독", "API 키"])
+        self.assertEqual(values, ["자동(순서대로) (다음: ChatGPT 구독)", "ChatGPT 구독", "Gemini 구독", "API 키 (요금 청구)"])
         self.assertEqual(app.v_ai_next.get(), values[0])
         with mock.patch("yeone_ocr.subscriptions.switch", return_value="넘김") as switch, \
                 mock.patch("yeone_ocr.subscriptions.state", return_value=None):
             gui.App.switch_subscription(app)                                # 고르지 않음: 정해진 순서
             self.assertEqual(app.q.get(timeout=5), ("ai_switch_done", "넘김", None))
             app._subscription_switch_busy = False
-            app.v_ai_next.set("Antigravity 구독")
+            app.v_ai_next.set("Gemini 구독")
             gui.App.switch_subscription(app)
             self.assertEqual(app.q.get(timeout=5), ("ai_switch_done", "넘김", None))
         self.assertEqual([c.args for c in switch.call_args_list], [(None,), ("gemini",)])
@@ -145,7 +145,7 @@ class LocalFirstGuiTests(unittest.TestCase):
         state = {'label': 'Claude 구독', 'available': True, 'targets': ['chatgpt', 'api']}
         gui.App._show_ai_link(app, state)
         app.l_settings_ai_link.configure.assert_called_with(text='Claude 구독')
-        app.cb_settings_ai_next.configure.assert_called_with(values=['ChatGPT 구독'], state='readonly')
+        app.cb_settings_ai_next.configure.assert_called_with(values=['ChatGPT 구독', 'API 키 (요금 청구)'], state='readonly')
         with mock.patch('yeone_ocr.subscriptions.switch', return_value='전환 완료') as switch, \
                 mock.patch('yeone_ocr.subscriptions.state', return_value=None):
             gui.App.switch_subscription(app, after_pending=True)
@@ -271,13 +271,13 @@ class LocalFirstGuiTests(unittest.TestCase):
         app.v_local_ai_pages = Var("9")                                                 # out of range: the default
         self.assertNotIn("--local-ai-pages", gui.App._strategy_opts(app))
 
-    def test_split_is_on_by_default_and_unchecking_it_adds_a_flag(self):
+    def test_plans_take_turns_by_default_and_checking_the_split_adds_a_flag(self):
         gui = self.gui
         app = self.app()
-        self.assertNotIn("--no-local-ai-split", gui.App._strategy_opts(app))
-        self.assertIs(gui.DEFAULTS["local_ai_split"], True)
-        app.v_local_ai_split = Var(False)
-        self.assertIn("--no-local-ai-split", gui.App._strategy_opts(app))
+        self.assertNotIn("--local-ai-split", gui.App._strategy_opts(app))
+        self.assertIs(gui.DEFAULTS["local_ai_split"], False)
+        app.v_local_ai_split = Var(True)
+        self.assertIn("--local-ai-split", gui.App._strategy_opts(app))
 
     def test_the_second_look_at_marked_pages_is_off_until_chosen(self):
         gui, app = self.gui, self.app()
@@ -286,14 +286,39 @@ class LocalFirstGuiTests(unittest.TestCase):
         app.v_local_ai_pen = Var(True)
         self.assertIn("--local-ai-pen", gui.App._strategy_opts(app))
 
-    def test_split_saved_off_by_1_2_8_is_turned_on_once_and_a_later_choice_is_kept(self):
+    def test_saved_settings_move_to_the_new_reading_order_once_and_later_choices_are_kept(self):
         gui = self.gui
-        old = gui.upgrade_config(dict(gui.DEFAULTS, local_ai_split=False), {"local_ai_split": False})
-        self.assertIs(old["local_ai_split"], True)                                    # 1.2.8 의 기본값 '끔'
-        self.assertEqual(old["local_ai_split_version"], 1)
-        kept = gui.upgrade_config(dict(gui.DEFAULTS, local_ai_split=False),
-                                  {"local_ai_split": False, "local_ai_split_version": 1})
-        self.assertIs(kept["local_ai_split"], False)                                  # 1.2.9 에서 직접 끈 값
+        saved = {"local_ai_split": True, "local_ai_limit": "wait", "local_ai_plan": "gemini", "local_ai_api_fallback": False}
+        for old, new in (("ai-full", "local-first"), ("local-fast-review", "local-first"), ("local-fast", "local-fast"),
+                         ("local-first", "local-first")):
+            raw = dict(saved, ocr_strategy=old)
+            moved = gui.upgrade_config(dict(gui.DEFAULTS, **raw), raw)
+            self.assertEqual([moved[k] for k in ("local_ai_split", "local_ai_limit", "local_ai_plan", "local_ai_api_fallback", "ocr_strategy")],
+                             [False, "other", "auto", True, new])
+            later = dict(moved, **raw)                                                 # 옮긴 뒤에 다시 고른 값
+            self.assertEqual({k: gui.upgrade_config(dict(later), later)[k] for k in raw}, raw)
+
+    def test_reading_order_names_the_api_only_when_a_key_is_saved(self):
+        gui = self.gui
+        app = self.app()
+        app.v_local_ai_subscription, app.v_local_ai_plan = Var(True), Var(gui.AI_PLAN_LABELS["auto"])
+        app.v_local_ai_api_fallback = Var(True)
+        with mock.patch.dict("os.environ", {n: "" for names in gui.ENV_KEYS.values() for n in names}):
+            self.assertEqual(gui.App._ai_summary(app), "Claude → ChatGPT → Gemini → 로컬 엔진")
+            self.assertIn("--no-local-ai-api-fallback", gui.App._strategy_opts(app))
+            app.v_key.set("sk-test")                                                   # 지금 칸에 적은 키도 센다
+            self.assertEqual(gui.App._ai_summary(app), "Claude → ChatGPT → Gemini → API 키 → 로컬 엔진")
+            flags = gui.App._strategy_opts(app)
+            self.assertIn("--local-ai-api-fallback", flags)
+            self.assertEqual(flags[flags.index("--local-ai-api-model") + 1], "openai=gpt-x")
+            app.v_local_ai_api_fallback.set(False)                                     # 끄면 키가 있어도 스스로 쓰지 않는다
+            self.assertIn("--no-local-ai-api-fallback", gui.App._strategy_opts(app))
+            app.v_local_ai_api_fallback.set(True)
+            app.v_ocr_strategy.set(gui.OCR_STRATEGY_LABELS["local-plans"])
+            self.assertEqual(gui.App._ai_summary(app), "로컬 엔진 + Claude → ChatGPT → Gemini")
+            flags = gui.App._strategy_opts(app)
+            self.assertEqual(flags[:2], ["--ocr-strategy", "local-plans"])
+            self.assertIn("--no-local-ai-api-fallback", flags)
 
     def test_install_button_asks_first_runs_the_official_command_and_guides_without_node(self):
         import queue
@@ -327,7 +352,7 @@ class LocalFirstGuiTests(unittest.TestCase):
             gui.App.install_plan(gemini)
             self.assertIn("antigravity.google/cli/install", ask.call_args.args[1])
             self.assertEqual(gemini.q.get(timeout=5)[0], "log")
-            self.assertEqual(gemini.q.get(timeout=5), ("setup_done", "Antigravity (Google 계정) 설치", 0))
+            self.assertEqual(gemini.q.get(timeout=5), ("setup_done", "Gemini (Google 계정 · Antigravity) 설치", 0))
         self.assertEqual(len(ran), 1)
         self.assertTrue(any("antigravity.google/cli/install" in part for part in ran[0]))
         app._setup_busy = False
@@ -369,6 +394,34 @@ class LocalFirstGuiTests(unittest.TestCase):
             import os
             self.assertEqual(os.environ["OPENAI_API_KEY"], "sk-synthetic-key")
 
+    def test_a_key_taken_out_of_the_settings_is_not_used_again(self):
+        import os
+        app = self.app(v_key="sk-synthetic-key")
+        with mock.patch.dict("os.environ", {}, clear=True), mock.patch.object(self.gui.messagebox, "askyesno", return_value=True):
+            app._env_optional_key = True
+            self.assertTrue(self.gui.App._prepare_env(app))
+            app.v_key.set("")
+            self.assertNotIn("openai", self.gui.App._api_keys(app))
+            app._env_optional_key = True
+            self.assertTrue(self.gui.App._prepare_env(app))
+            self.assertNotIn("OPENAI_API_KEY", os.environ)
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "sk-of-the-computer"}, clear=True), \
+                mock.patch.object(self.gui.messagebox, "askyesno", return_value=True):
+            self.gui.App._lend_keys(app, {"openai": "sk-typed"})
+            self.assertEqual(self.gui.App._system_key(app, "openai"), "sk-of-the-computer")
+            self.gui.App._lend_keys(app, {})
+            self.assertEqual(os.environ["OPENAI_API_KEY"], "sk-of-the-computer")
+
+    def test_the_summary_says_when_no_account_reads(self):
+        app = self.app()
+        app.v_local_ai_subscription, app.v_local_ai_plan = Var(True), Var(self.gui.AI_PLAN_LABELS["auto"])
+        with mock.patch.dict("os.environ", {}, clear=True):
+            app.v_ocr_strategy.set(self.gui.OCR_STRATEGY_LABELS["local-fast"])
+            self.assertIn("로컬 엔진만", self.gui.App._ai_summary(app))
+            app.v_ocr_strategy.set(self.gui.OCR_STRATEGY_LABELS["local-first"])
+            app.v_local_ai_subscription = Var(False)
+            self.assertIn("AI 계정 끔", self.gui.App._ai_summary(app))
+
     def test_local_preflight_never_counts_full_page_ai_and_clears_stale_pending_ledger(self):
         app = self.app()
         app._ledger_pending = {"stale": True}
@@ -378,7 +431,7 @@ class LocalFirstGuiTests(unittest.TestCase):
         go.assert_called_once_with([])
         self.assertNotIn("_ledger_pending", vars(app))
         self.assertIsNone(app._ledger)
-        self.assertIn("20회", app._append.call_args.args[0])
+        self.assertIn("구독 사용량만 씀", app._append.call_args.args[0])
 
     def test_local_preview_states_cap_without_creating_output_or_sending(self):
         app = self.app(v_local_ai_review=False)
@@ -393,9 +446,9 @@ class LocalFirstGuiTests(unittest.TestCase):
         with mock.patch.object(self.gui.messagebox, "showinfo") as info:
             self.gui.App._with_plan(app, "run-pdf", None)
         notice = info.call_args.args[1]
-        self.assertIn("쪽 AI 판독은 별도로", notice)
-        self.assertIn("자동 반영", notice)
-        self.assertIn("유료 API", notice)
+        self.assertIn("읽는 순서", notice)
+        self.assertIn("구독 사용량만 씀", notice)
+        self.assertIn("API 요금이 없습니다", notice)
         self.assertNotIn("외부 전송 없이", notice)
 
     def test_invalid_local_cap_blocks_execution(self):

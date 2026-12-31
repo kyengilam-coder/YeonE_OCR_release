@@ -106,36 +106,36 @@ def test_new_menu_uses_existing_ocr_flow_and_is_keyboard_ready(app):
         assert popup.call_args.args[-1] == 0
         first = app._menu
         assert first.entrycget("이 책 설정…", "state") == "disabled"
-        assert first.entrycget("공통 문서 서식…", "state") == "normal"
-        first.invoke("AI 문서 편집…")
+        assert submenu(first, "문서 만들기").entrycget("모든 책의 글꼴·문단·용지…", "state") == "normal"
+        submenu(first, "문서 만들기").invoke("AI 문서 편집…")
         editor.assert_called_once_with(app)
-        submenu(first, "OCR·내보내기").invoke("OCR 시작")
+        submenu(first, "읽기").invoke("OCR 시작")
         app.ocr_request.assert_not_called()
         app.pdf.return_value = "책.pdf"
         workspace.post_menu(app)
         assert not first.winfo_exists()
         menu = app._menu
-        assert submenu(menu, "편집 정교화").entrycget("이 책 문서 서식…", "state") == "normal"
+        assert submenu(menu, "문서 만들기").entrycget("이 책의 글꼴·문단·용지…", "state") == "normal"
         menu.invoke("이 책 설정…")
         app.make_book_rule.assert_called_once_with()
-        submenu(menu, "OCR·내보내기").invoke("OCR 시작")
+        submenu(menu, "읽기").invoke("OCR 시작")
         app.ocr_request.assert_called_once_with()
-        assert submenu(menu, "OCR·내보내기").entrycget("기타 OCR 작업…", "state") == "normal"
-        submenu(menu, "보기·설정").invoke("자세히 보기")
+        assert submenu(menu, "문서 만들기").entrycget("다른 방법으로 만들기…", "state") == "normal"
+        submenu(menu, "고급").invoke("자세히 보기")
         app.set_simple_view.assert_called_once_with(False)
 
 
 def test_read_only_links_stay_available_during_ocr_and_locks_follow_the_controls(app):
     app.pdf.return_value = "책.pdf"
     app.b_edit_resume.state(["disabled"])
-    assert submenu(workspace.make_menu(app), "편집 정교화").entrycget("편집 이어하기", "state") == "disabled"
+    assert submenu(workspace.make_menu(app), "고급").entrycget("편집 이어하기", "state") == "disabled"
     app.running = True
     menu = workspace.make_menu(app)
     assert menu.entrycget("현재 작업 중지", "state") == "normal"
-    assert menu.entrycget("AI 문서 편집…", "state") == "disabled"
+    assert submenu(menu, "문서 만들기").entrycget("AI 문서 편집…", "state") == "disabled"
     assert submenu(menu, "결과 열기").entrycget("HWPX 열기", "state") == "normal"
-    assert submenu(menu, "도움말·업데이트").entrycget("업데이트 확인", "state") == "disabled"
-    submenu(menu, "OCR·내보내기").invoke("OCR 시작")
+    assert submenu(menu, "도움말").entrycget("업데이트 확인", "state") == "disabled"
+    submenu(menu, "읽기").invoke("OCR 시작")
     app.ocr_request.assert_not_called()
 
 
@@ -147,16 +147,16 @@ def test_tabs_do_not_reuse_the_previous_pdf_actions(app):
     book.invoke("대조할 PDF 고르기…")
     app.pick_pdf2.assert_called_once_with()
     assert book.entrycget("구획 색인", "state") == "disabled"
-    assert submenu(menu, "원본 열기").entrycget("현재 원본 보기", "state") == "disabled"
+    assert submenu(menu, "열기").entrycget("현재 원본 보기", "state") == "disabled"
     app.pdf.assert_not_called()
     app._selected_tab = 2
     app.pdf.return_value = "사진.png"
     menu = workspace.make_menu(app)
     menu.invoke("이 책 설정…")
     app.open_book_settings.assert_called_once_with()
-    submenu(menu, "원본 열기").invoke("이미지 추가…")
+    submenu(menu, "열기").invoke("이미지 추가…")
     app.choose_images.assert_called_once_with(append=True)
     app.make_book_rule.assert_not_called()
     app._selected_tab = 3
-    submenu(workspace.make_menu(app), "도움말·업데이트").invoke("도움말")
+    submenu(workspace.make_menu(app), "도움말").invoke("사용 방법")
     app.show_help.assert_called_once_with()

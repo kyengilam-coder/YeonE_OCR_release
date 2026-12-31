@@ -216,7 +216,7 @@ def _classify(text: str) -> str | None:
         return problem("account", f"{PROGRAM} 로그인이 필요하거나 만료되었거나, 이 Google 계정을 쓸 수 없습니다. " + LOGIN_HINT)
     if _LIMIT.search(low):
         return problem("limit", "요청한 Gemini 모델의 Antigravity 한도에 도달했습니다. "
-                       "[Gemini 모델·한도]에서 다른 모델의 잔여 한도와 초기화 시간을 확인하세요. 유료 API로 자동 전환하지 않습니다.")
+                       "[Gemini 모델·한도]에서 다른 모델의 잔여 한도와 초기화 시간을 확인하세요.")
     if _MODEL.search(low):
         return problem("account", f"{PROGRAM}에 없는 모델입니다. YEONE_OCR_AGY_MODEL을 비우면 agy의 기본 선택을 씁니다"
                                   "(`agy models`로 목록 확인).")

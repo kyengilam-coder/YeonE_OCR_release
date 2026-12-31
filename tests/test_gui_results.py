@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from test_ops import gui_module
+from yeone_ocr.result_versions import latest_document
 
 
 class Var:
@@ -56,18 +57,18 @@ class ResultFilesGui(unittest.TestCase):
             self.result(name, tick=10)
         # A directory with a plausible HWPX name is not a result document.
         (self.out / (self.source.stem + "_p001-005.hwpx")).mkdir()
-        self.assertEqual(self.gui.latest_result_hwpx(str(self.source), self.work), expected)
+        self.assertEqual(latest_document(str(self.source), self.work, ".hwpx"), expected)
 
     def test_latest_partial_range_wins_until_full_document_is_rebuilt(self):
         self.result(self.source.stem, tick=1)
         self.result(self.source.stem + "_p001-003", tick=2)
         latest_partial = self.result(self.source.stem + "_p007-010", tick=3)
-        self.assertEqual(self.gui.latest_result_hwpx(str(self.source), self.work), latest_partial)
+        self.assertEqual(latest_document(str(self.source), self.work, ".hwpx"), latest_partial)
         rebuilt = self.result(self.source.stem, tick=4)
-        self.assertEqual(self.gui.latest_result_hwpx(str(self.source), self.work), rebuilt)
+        self.assertEqual(latest_document(str(self.source), self.work, ".hwpx"), rebuilt)
 
     def test_search_for_missing_results_does_not_create_work_directory(self):
-        self.assertIsNone(self.gui.latest_result_hwpx(str(self.source), self.work))
+        self.assertIsNone(latest_document(str(self.source), self.work, ".hwpx"))
         self.assertFalse(self.work.exists())
 
     def test_one_click_opens_selected_source_result_without_a_dialog(self):

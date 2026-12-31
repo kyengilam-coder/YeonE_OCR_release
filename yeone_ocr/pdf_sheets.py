@@ -6,9 +6,9 @@ import re
 from .ai_document_edit import HP, HH, HC, validate_plan
 from .ai_document_pages import _glyph_width
 from .pdf_contents import contents_groups, contents_equivalent
-from .pdf_index import index_groups, LEADER
+from .pdf_index import index_groups
 from .pdf_parallel import parallel_groups
-from .pdf_reflow import _text_width, _add, _bold_ref, style_for, output_punctuation
+from .pdf_reflow import _text_width, _bold_ref, style_for, output_punctuation
 from .source_lists import _columns, _prior_columns, _restore_columns
 from .source_layout_hwpx import _compatible_units
 

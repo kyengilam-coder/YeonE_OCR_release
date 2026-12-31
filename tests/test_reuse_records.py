@@ -23,6 +23,7 @@ class ReuseRecordsTests(unittest.TestCase):
 
     def test_pdf_button_uses_selected_folder_without_hwpx_or_ai_settings(self):
         from yeone_ocr import gui
+        from yeone_ocr.gui_document_actions import export_records
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / 'previous' / '작업자료'
@@ -36,7 +37,7 @@ class ReuseRecordsTests(unittest.TestCase):
             with patch.object(gui.filedialog, 'askdirectory', return_value=str(folder.parent)), \
                  patch.object(gui.App, '_result_editors_ready', return_value=True), \
                  patch.object(gui, 'template_ok') as template, patch.object(gui, 'preset_ok') as preset:
-                gui.App.do_reuse_textlayer(app)
+                export_records(app, pdf_only=True)
             argv = app.start.call_args.args[0]
             self.assertEqual(argv[:4], ['textlayer', app.pdf(), '--work', str(folder)])
             self.assertEqual(argv[-2:], ['--pages', '1-3'])

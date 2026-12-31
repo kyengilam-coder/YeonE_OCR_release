@@ -78,6 +78,8 @@ class _Looks:
             for child in run:
                 if child.tag == HP + "t":
                     letters.extend((c, size) for c in "".join(child.itertext()) if c != "\n")
+                elif (note := child.find(HP + "footNote")) is not None:      # it takes its lines off the same page
+                    objects += [h for p in note.iter(HP + "p") for h in self.measure(p, width)[1]]
                 elif (box := child.find(HP + "sz")) is not None:
                     objects.append(int(box.get("height") or 0))
         kind, value = look.get("line", ("PERCENT", 160))

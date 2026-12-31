@@ -18,16 +18,18 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["lines"]
           "properties": {"lines": {"type": "array", "items": {"type": "string"}}}}
 
 
-DEFAULT_ORDER = subscriptions.PLANS            # the shipped automatic order (Google → ChatGPT → Claude)
+DEFAULT_ORDER = subscriptions.PLANS            # the shipped automatic order (Claude → ChatGPT → Google)
 
 
 @pytest.fixture(autouse=True)
 def _fresh(tmp_path, monkeypatch):
     # The session mechanics below (moving on, switching, resting) are written against one fixed order;
-    # the shipped order has its own test (test_the_automatic_order_is_google_then_chatgpt_then_claude).
+    # the shipped order has its own test (test_the_automatic_order_is_claude_then_chatgpt_then_google).
     monkeypatch.setattr(subscriptions, "PLANS", ("claude", "chatgpt", "gemini"))
     subscriptions.reset_status_cache(); subscriptions.reset_exhausted()
-    codex.reset_model_choice(); claude._npm_prefix_cache.clear()
+    claude._npm_prefix_cache.clear()
+    for name in ("_working_model", "_catalog_cache", "_refusal"):          # what a run remembers about the models
+        monkeypatch.setattr(codex, name, None)
     for name, binary in (("CODEX", "codex"), ("GEMINI", "gemini"), ("CLAUDE", "claude")):
         path = tmp_path / "bin" / (binary + (".exe" if os.name == "nt" else ""))
         path.parent.mkdir(exist_ok=True)
@@ -218,15 +220,15 @@ def _with(patches):
     return stack
 
 
-def test_the_automatic_order_is_google_then_chatgpt_then_claude(monkeypatch):
-    """With one plan in use (no split), the Google account (Antigravity) goes first, then ChatGPT, then Claude."""
+def test_the_automatic_order_is_claude_then_chatgpt_then_google(monkeypatch):
+    """As the user set it."""
     monkeypatch.setattr(subscriptions, "PLANS", DEFAULT_ORDER)
-    assert DEFAULT_ORDER == ("gemini", "chatgpt", "claude") and subscriptions.order() == ["gemini", "chatgpt", "claude"]
+    assert DEFAULT_ORDER == ("claude", "chatgpt", "gemini") and subscriptions.order() == ["claude", "chatgpt", "gemini"]
     with _with(_states(claude=True, chatgpt=True, gemini=True)):
-        assert subscriptions.pick()[0] == "gemini"
-        assert subscriptions.choose("subscription", "anthropic", "")[0] == "gemini"      # the fixed order
-        assert subscriptions.pick("claude")[0] == "claude"                      # a named plan still goes first
-    with _with(_states(claude=True, chatgpt=True)):
+        assert subscriptions.pick()[0] == "claude"
+        assert subscriptions.choose("subscription", "gemini", "")[0] == "claude"        # the fixed order
+        assert subscriptions.pick("gemini")[0] == "gemini"                      # a named plan still goes first
+    with _with(_states(gemini=True, chatgpt=True)):
         assert subscriptions.pick()[0] == "chatgpt"
     with _with(_states(claude=True)):
         assert subscriptions.pick()[0] == "claude"
@@ -512,7 +514,7 @@ def test_switch_without_a_choice_follows_the_order_and_ends_at_the_api_key():
     api = mock.Mock(provider="openai", model="gpt-x", left=3, transport="openai-api-key")
     with _with(_states(claude=True, chatgpt=True, gemini=False)):
         session = subscriptions.Session("claude", api=api, log=lambda _m: None, factory=lambda plan: _Plan(plan))
-        assert session.state()["targets"] == ["chatgpt", "gemini", "api"]
+        assert session.state()["targets"] == ["chatgpt", "gemini", "api", "local"]
         assert "ChatGPT 구독에 연결" in session.switch()                       # auto: the next signed-in plan
         assert session.plan == "chatgpt" and session.state()["next"] == "api"
         message = session.switch("gemini")                                   # not signed in: falls back to the order
@@ -575,10 +577,10 @@ def test_window_label_is_short_and_the_details_stay_available():
         session.plan = None
         state = session.state()
     assert state["label"] == "API 키 · gemini · 남은 20회" and "남은 호출 20회" in state["detail"]
-    api.calls, api.left = 20, 0
-    assert "호출 상한(20회)에 도달" in session.stop_reason() and "직접 고르면" in session.stop_reason()
+    api.calls, api.used, api.left = 20, 20, 0
+    assert "호출 상한 20회" in session.stop_reason() and "로컬 엔진" in session.stop_reason()
     session.api = None
-    assert "미완료 검증은 보존" in session.stop_reason() and "자동 전환하지 않습니다" in session.stop_reason()
+    assert "미완료 검증은 보존" in session.stop_reason() and "로컬 엔진" in session.stop_reason()
 
 
 # ---- AI 작업자: 엔진은 기다리지 않고, 계정마다 여러 쪽을 함께 (--local-ai-split · --local-ai-pages) ----
@@ -777,12 +779,12 @@ def test_a_plan_back_from_rest_does_not_skip_a_plan_not_yet_tried():
 
 @pytest.mark.parametrize("with_api", [False, True])
 def test_timeouts_in_the_shipped_order_never_loop(monkeypatch, with_api):
-    """Codex: Google → ChatGPT timed out, Google's rest ended, and the session swung Google ↔ Claude for ever."""
+    """Codex: two plans timed out, the first one's rest ended, and the session swung between it and the third for ever."""
     import threading
     monkeypatch.setattr(subscriptions, "PLANS", DEFAULT_ORDER)
     now = [0.0]
-    flaky = {"gemini": _Flaky("gemini", [TimeoutError("gemini")] * 50),
-             "chatgpt": _Flaky("chatgpt", [TimeoutError("chatgpt")] * 50), "claude": _Flaky("claude")}
+    flaky = {"claude": _Flaky("claude", [TimeoutError("claude")] * 50),
+             "chatgpt": _Flaky("chatgpt", [TimeoutError("chatgpt")] * 50), "gemini": _Flaky("gemini")}
     def factory(plan):
         now[0] += 700
         return flaky[plan]
@@ -790,12 +792,12 @@ def test_timeouts_in_the_shipped_order_never_loop(monkeypatch, with_api):
     outcome = {}
     def run():
         with _with(_states(claude=True, chatgpt=True, gemini=True)), mock.patch.object(subscriptions, "_clock", lambda: now[0]):
-            session = subscriptions.Session("gemini", api=api, log=lambda _m: None, factory=factory, sleep=lambda _s: None)
+            session = subscriptions.Session("claude", api=api, log=lambda _m: None, factory=factory, sleep=lambda _s: None)
             outcome["answer"] = _ask(session)[-1]
     worker = threading.Thread(target=run, daemon=True)
     worker.start(); worker.join(10)
     assert not worker.is_alive(), "the request kept switching plans"
-    assert outcome == {"answer": "claude"} and {k: v.calls for k, v in flaky.items()} == {"gemini": 1, "chatgpt": 1, "claude": 1}
+    assert outcome == {"answer": "gemini"} and {k: v.calls for k, v in flaky.items()} == {"gemini": 1, "chatgpt": 1, "claude": 1}
 
 
 def test_a_request_switched_away_and_stopped_while_waiting_is_not_sent_again():

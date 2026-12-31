@@ -223,9 +223,9 @@ def test_windows_takes_only_the_native_agy_exe(tmp_path, monkeypatch):
 def test_gemini_plan_runs_agy_when_installed_else_gemini_cli(monkeypatch):
     monkeypatch.setattr(agy, "find_cli", lambda: "agy")
     assert subscriptions.module("gemini") is agy and subscriptions.program("gemini") == "Antigravity CLI"
-    assert subscriptions.NAMES["gemini"] == "Antigravity"
+    assert subscriptions.NAMES["gemini"] == "Gemini"                         # the plan, whichever program runs it
     monkeypatch.setenv("YEONE_OCR_GEMINI_TRANSPORT", "gemini-cli")
-    assert subscriptions.module("gemini") is gemini_subscription and subscriptions.NAMES["gemini"] == "Gemini"
+    assert subscriptions.module("gemini") is gemini_subscription
     monkeypatch.delenv("YEONE_OCR_GEMINI_TRANSPORT")
     monkeypatch.setattr(agy, "find_cli", lambda: None)
     monkeypatch.setattr(gemini_subscription, "find_cli", lambda: "gemini")

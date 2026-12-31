@@ -137,7 +137,7 @@ def index_documents(outbox, pdf, hwpx, src, styles, signature, generation):
         from .collate import zh as _zh
         lines = [f"\n▶ 구획 색인\n   {msg}"]
         if not _zh.available():
-            lines.append("   ⚠ 간체·번체 변환 패키지(opencc)가 없어 PDF 책갈피(간체)와 HWPX 제목(번체)이 맞지 않습니다. [메뉴] → [도움말·업데이트] → [패키지 설치·점검] 뒤 프로그램을 다시 시작하십시오.")
+            lines.append("   ⚠ 간체·번체 변환 패키지(opencc)가 없어 PDF 책갈피(간체)와 HWPX 제목(번체)이 맞지 않습니다. [메뉴] → [도움말] → [패키지 설치·점검] 뒤 프로그램을 다시 시작하십시오.")
         if not _rd2.available():
             lines.append("   ⚠ 독음 변환 패키지(hanja)가 없어 한글 발음으로 찾기가 되지 않습니다. 같은 방법으로 설치하십시오.")
         if pdf_anchors:

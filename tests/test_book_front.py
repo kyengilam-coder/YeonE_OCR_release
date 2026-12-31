@@ -183,9 +183,9 @@ def test_a_long_title_gets_smaller_letters(tmp_path):
 
 
 @pytest.mark.parametrize("role,align,breaks", [("본문", "JUSTIFY", "KEEP_WORD"), ("번역문", "JUSTIFY", "KEEP_WORD"),
-                                               ("원문", "LEFT", "BREAK_WORD"), ("장제목", "CENTER", "BREAK_WORD")])
+                                               ("원문", "LEFT", "KEEP_WORD"), ("장제목", "CENTER", "KEEP_WORD")])
 def test_justified_lines_are_filled_letter_by_letter(tmp_path, role, align, breaks):
-    """Hancom moves whole words for BREAK_WORD: justified text then has wide gaps, seen in a real document."""
+    """Hancom moves whole words for BREAK_WORD: wide gaps in justified text, ragged lines elsewhere. The user asked for letters."""
     doc, _styles, _args, root = book(tmp_path, [(role, "글")])
     look = doc.properties[root[-1].get("paraPrIDRef")]
     assert (look.find(HH + "align").get("horizontal"), look.find(HH + "breakSetting").get("breakNonLatinWord")) == (align, breaks)

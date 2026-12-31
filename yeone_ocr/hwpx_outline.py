@@ -168,6 +168,8 @@ def _rows(items):
                 rank, kind = 1, VOLUME
             elif level == 3:
                 rank, kind = (1, FRONT) if k < first or rules._FRONT.fullmatch(title) or rules._FRONT_WORDS.search(title) else (3, CHAPTER)
+            elif role == "분류" and len(title) <= 20 and rules.below_volume(rows):
+                rank, kind = 3, CHAPTER
             elif role in IN_CONTENTS:
                 rank, kind = 5, GROUP
             elif role in _ENTRIES:

@@ -3,7 +3,7 @@ from copy import deepcopy
 from statistics import median
 import re
 
-from .collate.hwpx_edit import HP, HH, paragraph_text
+from .collate.hwpx_edit import HP, HH
 from .collate.zh import to_simplified
 from .korean_forms import korean_forms
 from .toc_tabs import PAGE_NUMBER, list_entry

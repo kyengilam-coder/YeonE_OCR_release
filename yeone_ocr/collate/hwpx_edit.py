@@ -443,7 +443,7 @@ class Editor:
         run, t = slot.run, slot.t
         at = pos - slot.start
         new_run = etree.Element(f"{HP}run", dict(run.attrib))
-        new_t = etree.SubElement(new_t_parent := new_run, f"{HP}t")
+        new_t = etree.SubElement(new_run, f"{HP}t")
         txt = slot.text
         slot.text = txt[:at]
         new_t.text = txt[at:]

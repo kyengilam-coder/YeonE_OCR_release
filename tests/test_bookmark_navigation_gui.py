@@ -117,13 +117,6 @@ class BookmarkGui(unittest.TestCase):
         self.assertIn("기존 기록: 瀉白散", self.app.v_cstat.get())
         self.assertIn("2026-10-20", self.app.v_cstat.get())
 
-    def test_double_click_opens_editor_without_executing(self):
-        with patch.object(gui.App, "open_collate_editor") as editor, \
-             patch.object(gui.App, "do_collate", side_effect=AssertionError("view must not execute OCR")):
-            gui.App.open_collate_section(self.app)
-        editor.assert_called_once_with(self.app)
-        self.opened.assert_not_called()
-
     def test_editor_receives_selected_scope_and_save_gate(self):
         with patch.object(gui.App, "_collate_editor_pages", return_value=(623, 627)), \
              patch("yeone_ocr.collate.section_editor.BookmarkSectionEditor") as constructor:

@@ -82,7 +82,7 @@ class EngineManagerRealTk(unittest.TestCase):
 
     def test_1_settings_row_opens_one_window_with_recommended_engines_checked(self):
         row = self.app._set_rows["engines"]
-        self.assertEqual(row["name"].cget("text"), "OCR 엔진")
+        self.assertEqual(row["name"].cget("text"), "로컬 엔진 설치·점검")
         self.assertEqual(row["ctrl"].cget("text"), "엔진 관리…")
         row["ctrl"].invoke()
         window = self.app._engine_manager

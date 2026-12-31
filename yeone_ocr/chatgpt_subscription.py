@@ -347,7 +347,7 @@ def _classify(text: str) -> str | None:
     return None
 
 
-UPDATE_HINT = ("설치된 Codex CLI가 오래되어 지금 ChatGPT 계정이 쓰는 모델을 부르지 못합니다. 설정 「AI 판독기」 ①의 ChatGPT [설치]를 "
+UPDATE_HINT = ("설치된 Codex CLI가 오래되어 지금 ChatGPT 계정이 쓰는 모델을 부르지 못합니다. 설정 「AI 계정」 ①의 ChatGPT [설치]를 "
                "눌러 최신으로 올리세요(PowerShell: npm install -g @openai/codex).")
 
 # "The 'x' model is not supported when using Codex with a ChatGPT account", model_not_found, ...
@@ -429,12 +429,6 @@ def _remember(model_name: str) -> None:
         _working_model = model_name
 
 
-def reset_model_choice() -> None:
-    global _working_model, _catalog_cache, _refusal
-    with _model_lock:
-        _working_model, _catalog_cache, _refusal = None, None, None
-
-
 class SubscriptionClient:
     """One `codex exec` call per request; same contract as claude_subscription.SubscriptionClient."""
 
@@ -504,7 +498,7 @@ class SubscriptionClient:
         if newer:
             head = (f"설치된 {cli}가 오래되었습니다 — OpenAI가 {', '.join(newer[:3])}{' 등' if len(newer) > 3 else ''}은 "
                     f"새 Codex가 필요하다고 답했고, 이 CLI의 기본 모델({refused.model or '기본값'})은 ChatGPT 계정에서 더 이상 쓰지 않습니다({where}). ")
-            return (head + "설정 「AI 판독기」 ①에서 'ChatGPT (Codex CLI)'를 고르고 [설치]를 눌러 최신으로 올린 뒤 "
+            return (head + "설정 「AI 계정」 ①에서 'ChatGPT (Codex CLI)'를 고르고 [설치]를 눌러 최신으로 올린 뒤 "
                     f"[상태 확인] → [연결 시험]을 다시 하십시오(PowerShell: {_update_command(self.cli)}). "
                     f"(시도한 모델: {listed} · 원문: {refused.detail[:200]})")
         return (f"이 ChatGPT 계정이 Codex에서 시도한 모델을 모두 거부했습니다({cli} · 시도: {listed}). "

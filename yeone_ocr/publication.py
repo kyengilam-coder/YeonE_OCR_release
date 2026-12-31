@@ -9,6 +9,7 @@ from lxml import etree
 
 from .ai_document_edit import Document, HP, _editable, _normalized
 from .automatic_output import _text
+from . import native_notes
 from .document_format import SCRIPTS
 from .pdf_reflow import _bold_ref
 from .publication_design import Design, request
@@ -332,6 +333,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         first_id = min((x[0] for x in indices.values()),default=0)
         collapsed = set()
         joined = {}                                      # letters of the page in a paragraph begun on the page before
+        footnotes = []                                   # (number, text) of the notes set as footnotes of Hangul
         absorbed = {}                                    # pages that only go on with a paragraph begun before
         prior_art = False
         info = {}
@@ -384,6 +386,8 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
                     held[key] = str(exc)[:155] or type(exc).__name__
                     continue
                 apart(plan,*rest)
+                if not review and not rest:
+                    native_notes.take(plan["edits"][0]["rows"],footnotes)
                 joined[n] = _count(plan["edits"][0]["rows"])
                 if review:
                     preserve_marks(doc,sel,plan)
@@ -477,6 +481,10 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
     originally = [p for _part,p in doc.archive.locations]
     changes, parts, shift = doc.stage([plan for _,plan in plans])
     nodes = [node for root in doc.archive.roots.values() for node in root if node.tag==HP+"p"]
+    from dataclasses import replace
+    if placed_notes := native_notes.place(styles,nodes,footnotes):
+        parts.update(name for name in doc.archive.roots if name!=doc.header_name)
+        log(f"편집 정교화 · 쪽 아래 주석 {placed_notes}개를 한글 각주로 넣습니다.")
     roles = Counter()
     bookmarks = {node.get("name") for root in doc.archive.roots.values() for node in root.iter(HP+"bookmark")}
     initial = len(bookmarks)
@@ -506,6 +514,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         finished[str(n)] = dict(kind=info[n],first=earlier["first"] if earlier else final[0].id-int(n in collapsed),last=final[-1].id,
                                 ai_sample=n if n in design.pages else None)
         for p,row in zip(final,plan["edits"][0]["rows"]):
+            p = replace(p,text=native_notes.plain(p.text)) if footnotes else p
             role = row.get("_role")
             if not role:
                 continue

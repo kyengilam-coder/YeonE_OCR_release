@@ -168,7 +168,7 @@ class SettingsTabRealTk(unittest.TestCase):
             with mock.patch.object(gemini_quota, 'inventory', return_value=dict(models=rows, current=rows[0]['id'])), \
                     mock.patch.object(self.gui, 'write_config') as save, mock.patch.object(self.gui.messagebox, 'showinfo') as info:
                 app.show_gemini_models()
-                win = next(w for w in app.winfo_children() if w.winfo_class() == 'Toplevel' and w.title() == 'Antigravity 모델·잔여 한도')
+                win = next(w for w in app.winfo_children() if w.winfo_class() == 'Toplevel' and w.title() == 'Gemini 모델·한도')
                 widgets = list(self.walk(win))
                 self.assertTrue(any('다른 Google 계정' in w.cget('text') and '프로필 메뉴' in w.cget('text')
                                     for w in widgets if w.winfo_class() == 'TLabel'))
@@ -225,7 +225,7 @@ class SettingsTabRealTk(unittest.TestCase):
             app.set_simple_view(True, save=False); app.select_tab(3); self.settle()
             self.assertTrue(gui.DEFAULTS["simple_view"])                               # 새 설치의 기본은 간단히 보기
             self.assertEqual(app._set_rail.winfo_manager(), "grid")
-            self.assertEqual([text for _key, text in gui.App.SET_RAIL], ["인식", "AI 판독기", "이 책", "문서 만들기", "자동 교정", "책갈피 교정"])
+            self.assertEqual([text for _key, text in gui.App.SET_RAIL], ["읽는 방법", "AI 계정", "이 책", "문서 만들기", "글자 교정", "책갈피 교정"])
             self.assertEqual(sorted(app._rail_buttons), sorted(S))                     # 갈래마다 섹션이 하나씩
             for key, _text in gui.App.SET_RAIL:
                 app._rail_buttons[key].invoke(); self.settle()
@@ -270,7 +270,7 @@ class SettingsTabRealTk(unittest.TestCase):
         missing = [n for n in names if str(getattr(app, n)) not in bound]
         self.assertEqual(missing, [])
         texts = {str(w.cget("text")).strip() for w in self.walk(app._common_frame) if w.winfo_class() == "TButton"}
-        for t in ("키 확인·모델 고르기", "보기", "전체", "고르기…", "비우기", "규칙 추가·수정…", "파일에서 고르기…", "기본 규칙", "세부 설정 ▾", "고급 ▸", "책갈피 OCR 교정 ▸"):
+        for t in ("키 확인·모델 고르기", "보기", "전체", "고르기…", "비우기", "규칙 추가·수정…", "파일에서 고르기…", "기본 규칙", "고급 ▸", "책갈피 OCR 교정 ▸"):
             self.assertIn(t, texts)
         foot = [str(w.cget("text")).strip() for w in self.walk(app._footer) if w.winfo_class() in ("TButton", "TCheckbutton")]
         self.assertEqual(foot, ["설정 저장", "OCR로 돌아가기", "업데이트 확인", "시작할 때 업데이트 확인"])   # 바닥 줄 — 중지(b_stop3)는 없앰
@@ -399,12 +399,44 @@ class SettingsTabRealTk(unittest.TestCase):
         app.toggle_collate_settings(); self.settle()
         self.assertEqual(s["body"].winfo_manager(), "pack"); self.assertEqual(app.b_collate_set.cget("text"), "책갈피 OCR 교정 ▴")
         app.toggle_collate_settings(); self.settle(); self.assertEqual(s["body"].winfo_manager(), "")
+        app.toggle_settings_more(); self.settle()                                     # 세부 설정 묶음은 [고급 설정 보기] 안에 있다
+        self.addCleanup(app.toggle_settings_more)
         details = app.v_details.get()
         app.toggle_details(); self.settle()
         self.assertEqual(app.details.winfo_manager(), "" if details else "pack")
         app.toggle_details(); self.settle()
         self.assertEqual(app.details.winfo_manager(), "pack" if details else "")
         app.select_tab(0)
+
+    def test_11_simple_settings_fold_the_rare_rows_and_open_them_on_request(self):
+        app = self.app; gui = self.gui; simple = app.v_simple.get()
+        rows = [(key, name) for key, names in gui.App.SET_MORE.items() for name in names]
+        shown = lambda: {name for _key, name in rows if app._set_rows[name]["frame"].winfo_manager()}
+        try:
+            app.set_simple_view(True, save=False); app.select_tab(3); self.settle()
+            self.assertFalse(gui.DEFAULTS["settings_more"])                            # 새 설치는 접은 채로 시작
+            self.assertEqual(shown(), set())
+            for key, fold in app._set_folds.items():                                   # 접힌 줄은 단추에 수로 남는다
+                self.assertRegex(fold["button"].cget("text"), r"^고급 설정 \d+개 보기")
+                self.assertTrue([w for w, _ in fold["order"] if w.winfo_manager()], key)
+            places = {key: [w for w, _ in fold["order"]] for key, fold in app._set_folds.items()}
+            for _ in range(3):
+                app.toggle_settings_more(); self.settle()
+                self.assertEqual(shown(), {name for _key, name in rows})
+                for key, fold in app._set_folds.items():                               # 여닫아도 줄의 차례가 그대로
+                    body = [w for w in app._set_sections[key]["body"].pack_slaves() if w in places[key]]
+                    self.assertEqual(body, places[key])
+                app.toggle_settings_more(); self.settle()
+                self.assertEqual(shown(), set())
+            gui.App._goto_print_offset(app); self.settle()                             # 접힌 줄로 보내면 펼쳐서 보인다
+            self.assertTrue(app.e_print_offset.winfo_ismapped())
+            app.set_simple_view(False, save=False); self.settle()                      # 자세히 보기는 늘 모두
+            self.assertEqual(shown(), {name for _key, name in rows})
+        finally:
+            app.cfg["settings_more"] = False; app.v_set_rail.set("read")
+            if app.v_book_adv.get():
+                app.toggle_book_adv()
+            app.set_simple_view(simple, save=False); app.select_tab(0); self.settle()
 
     def test_12_bare_checkboxes_draw_focus_around_the_box_and_header_keeps_its_front(self):
         """글 없는 체크 상자(설정 줄의 조작)는 초점 점선이 상자를 감싼다 — 켜진 상자(먹 채움)에서도 Tab 초점이 보이게.

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path, PureWindowsPath
 
-_TEXT = {"본문", "제목", "설명문"}
+_TEXT = {"본문", "제목", "설명문", "소주"}
 
 
 def at_home(record, folder):
@@ -38,13 +38,14 @@ def _moved_note(note, moved):
 def as_lines(record):
     """Rewrite the paragraphs of an old AI reading as one region per printed line; True when that was done.
 
-    Only a page of plain text and headings: small commentary between the lines and tables keep the form they were read in."""
+    Which paragraph a line belonged to, and whether it was read as small type, is kept beside them. Tables keep the form they were read in."""
     if (record.get("local_first") or record.get("_lines_of_paragraphs")
             or any(str(r.get("id", "")).startswith("local-line-") for r in (record.get("merged") or {}).get("regions") or ())):
         return False                                         # lines already, with their places
     from .schema import IMAGE_KINDS, SKIP_KINDS
     regions = (record.get("merged") or {}).get("regions") or []
-    out, moved, titles, count = [], {}, {}, 0
+    from .page_entries import plain_leaders
+    out, moved, titles, told, count, part = [], {}, {}, {}, 0, 0
     for region in regions:
         kind = region.get("kind")
         if kind in IMAGE_KINDS or kind in SKIP_KINDS:
@@ -53,7 +54,14 @@ def as_lines(record):
         if kind not in _TEXT or region.get("table_rows"):
             return False
         paragraphs = region.get("paragraphs") or []
-        cells = [cell for p in paragraphs for cell in sorted(p.get("columns") or (), key=lambda c: c.get("col_from_right", 0))]
+        if kind == "소주" and record.get("mode") == "vertical":
+            return False                                     # set in two columns between the lines of the text
+        cells, where = [], []
+        for p in paragraphs:
+            row = sorted(p.get("columns") or (), key=lambda c: c.get("col_from_right", 0))
+            part += 1
+            cells += row
+            where += [(part, bool(p.get("continues_from_previous")) and p is paragraphs[0])] * len(row)
         numbered = list(enumerate(cells))
         title = (region.get("title_text") or "").strip()
         if title and kind == "제목":                          # its text; the paragraphs under it are a copy at most
@@ -66,11 +74,16 @@ def as_lines(record):
         for at, cell in numbered:
             count += 1
             name = f"local-line-{count}"
-            moved.setdefault(region.get("id"), []).append((name, cell["text"], at))
+            text = plain_leaders(cell["text"])
+            moved.setdefault(region.get("id"), []).append((name, text, at))
+            number, goes_on = where[at] if at >= 0 else (100_000 + count, False)
+            if kind == "제목":                                # a heading never runs into the text around it
+                number = -number
+            told[name] = (number, kind == "소주", goes_on)
             if kind == "제목" or at < 0:
                 titles[name] = region.get("title_level") or 2 if kind == "제목" else 3
             out.append({**region, "id": name, "kind": "본문", "bbox": [0, 0, 1000, 1000], "title_text": "", "title_level": 0, "table_rows": [],
-                        "paragraphs": [{"columns": [{"col_from_right": 1, "text": cell["text"]}], "continues_from_previous": False}]})
+                        "paragraphs": [{"columns": [{"col_from_right": 1, "text": text}], "continues_from_previous": False}]})
     if count < 6:                                            # too few to tell a page apart by
         return False
     record["_as_read"] = {"merged": record["merged"]}
@@ -92,6 +105,7 @@ def as_lines(record):
             kept.append(item)
         merged["uncertain"] = kept
     record["merged"], record["_lines_of_paragraphs"], record["_line_titles"] = merged, True, titles
+    record["_line_parts"] = told
     return True
 
 
@@ -100,5 +114,6 @@ def as_read(record):
     if record.pop("_lines_of_paragraphs", None):
         record.update(record.pop("_as_read"))
         record.pop("_line_titles", None)
+        record.pop("_line_parts", None)
         for figure in record.get("_page_figures") or ():
             figure.pop("read", None)

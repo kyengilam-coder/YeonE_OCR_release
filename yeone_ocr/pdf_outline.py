@@ -190,6 +190,7 @@ _BARE = re.compile(r"(\d{1,3})\s*([부편장절])(?=[\s.:])\s*[.:]?\s*(?=\S)")  
 _LATIN = re.compile(r"(volume|part|book|chapter|section)\s+(\d{1,3}|[IVXLC]{1,6})\b[\s.:]*", re.I)
 _LATINS = {"volume": (1, VOLUME), "part": (0, VOLUME), "book": (1, VOLUME), "chapter": (3, CHAPTER), "section": (4, SECTION)}
 _VOLUME = re.compile(rf"[卷권]\s*(?:[之지第제]\s*)?([{_DIGITS}]{{1,4}}|[上中下])(?=$|[\s.:·,(（「『])|([上中下])[卷편篇](?=$|[\s.:·,(（])|([상중하])\s*[권편]$")
+_OF_BOOK = re.compile(rf"([㐀-鿿豈-﫿]{{2,8}})\s*卷\s*[之第]?\s*([{_DIGITS}]{{1,4}}|[上中下])")      # the title of the book, and 卷五
 _PARTICLE = re.compile(r"(?:에서|에게|으로|이라|이란|에|의|은|는|이|가|을|를|과|와|도|로|만|부터|까지|처럼)(?:는|도|만|의|부터|고)?(?=$|[\s,.)])")
 _MENTION = re.compile(rf"(?:참조|참고|參照|參考|이하|이상|앞|뒤|제\s*[{_DIGITS}]+\s*[호조항쪽]|제\s*[{_DIGITS}]+\s*[장절편권부](?:에|의|은|는|을|를|과|와|이)|중에서?|끝)(?=$|[\s,.)]|[가-힣])")
 _NUMBERED = re.compile(rf"[(（〔]?(?:第|제)?\s*(?:[{_DIGITS}]{{1,3}}|[①-⑳❶-❿㉠-㉻]|[가-하])\s*(?:[.,、·・)）〕:]|(?<=[①-⑳❶-❿㉠-㉻])|\s)\s*(?=\S)")
@@ -247,7 +248,16 @@ def named(title):
     match = _VOLUME.match(text)
     if match and (value := number(match[1] or match[2] or match[3])) is not None:
         return 1, VOLUME, value, "권", text[match.end():].strip(" .:·,-–—―")
+    match = _OF_BOOK.fullmatch(text)
+    if match and (value := number(match[2])) is not None:
+        return 1, VOLUME, value, "권", match[1]
     return None
+
+
+def below_volume(rows):
+    """Does a heading without a number stand right under a volume, or beside others that do? Then it is a chapter of it."""
+    last = next((r for r in reversed(rows) if r[1] not in (ITEM, GROUP, FRONT)), None)
+    return bool(last) and (last[1] == VOLUME and named(last[2]) is not None or last[1] == CHAPTER and named(last[2]) is None and any(r[1] == VOLUME for r in rows))
 
 
 def _split(line, anywhere=False):
@@ -584,7 +594,7 @@ def ranked(heads, total, records=()):
             elif level == 3:
                 rank, kind = (1, FRONT) if page < first or _FRONT.fullmatch(title) or _FRONT_WORDS.search(title) else (3, CHAPTER)
             elif _worth(title, level):
-                rank, kind = (5, GROUP) if level == 4 else (6, ITEM)
+                rank, kind = (3, CHAPTER) if level == 4 and below_volume(flat_rows) else (5, GROUP) if level == 4 else (6, ITEM)
             else:
                 continue
             if kind in (GROUP, ITEM) and page < first and level > 4:
@@ -647,6 +657,8 @@ def in_hangul(title):
         text = f"제{name[2]}{unit} {name[4]}".strip()
     elif name and (volume := _VOLUME.match(text)) and volume[1] and volume[1] not in "上中下":
         text = f"제{name[2]}권 {name[4]}".strip()
+    elif name and (volume := _OF_BOOK.fullmatch(text)) and volume[2] not in "上中下":
+        text = f"{volume[1]} 제{name[2]}권"
     elif not name:
         text = re.sub(rf"^(?:第|제)\s*([{_DIGITS}]{{1,3}})(?=[{_CHINESE}])(?![{_DIGITS}])", lambda m: f"제{number(m[1])}" if number(m[1]) else m[0], text)
         lead = re.match(rf"([(（]?)(第|제)?\s*([{_DIGITS}]{{1,3}})(?=\s*[.,、·・)）]|\s)\s*[,、·・]?", text)
@@ -916,8 +928,7 @@ def _in_its_form(title, like):
 
 def _unfilled(own):
     """Does the list itself show that something is not there: a number passed over, a volume without the entries others have?"""
-    numbers, last = {}, None
-    children = {}
+    numbers, children = {}, {}
     for k, row in enumerate(own):
         if name := named(row[1]):
             before = numbers.get((name[1], row[0]))

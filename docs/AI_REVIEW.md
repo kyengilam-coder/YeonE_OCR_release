@@ -147,7 +147,7 @@ Google은 2026-06-18부터 개인 Google 계정(무료 등급, Google AI Pro·Ul
 - 오류: 종료 코드 3의 `AGY_ERROR: {...}` 줄(상태·HTTP 코드)과 오류 문구로 가른다 — 로그인·자격(`authentication required`, `Eligibility check failed` — 이번 실행에서 뺌), `RESOURCE_EXHAUSTED`·quota·크레딧 부족(한도 — 쉼), 모델 없음, 그 밖은 일시 오류.
 - 실행 파일: `YEONE_OCR_AGY_CLI_PATH` → (Windows) `%LOCALAPPDATA%\agy\bin\agy.exe` → PATH의 `agy.exe`만(데스크톱 앱의 `agy.cmd` 실행기가 같은 이름일 수 있음) → `~/.local/bin/agy`.
 - 이름: 화면과 진행 기록에서 이 구독은 「Antigravity」(Gemini CLI로 연결될 때만 「Gemini」).
-- 설치: 설정 「AI 판독기」 ①의 [설치]는 `irm https://antigravity.google/cli/install.ps1 | iex`(Google 공식 설치 스크립트)를 실행한다. 로그인은 [로그인 창 열기]로 `agy`를 열어 Google 화면에서 한다. 이 프로그램은 토큰을 읽지 않는다.
+- 설치: 설정 「AI 계정」 ①의 [설치]는 `irm https://antigravity.google/cli/install.ps1 | iex`(Google 공식 설치 스크립트)를 실행한다. 로그인은 [로그인 창 열기]로 `agy`를 열어 Google 화면에서 한다. 이 프로그램은 토큰을 읽지 않는다.
 - 환경 변수: `YEONE_OCR_AGY_MODEL`(`agy models`의 이름, 기본은 agy의 선택), `YEONE_OCR_AGY_CLI_PATH`, `YEONE_OCR_AGY_TIMEOUT`(기본 300초).
 
 **실측(2026-11-15, Windows, agy 1.5.9, Google AI Pro)**: `agy -p "/quota"` 종료 코드 0. 연어OCR이 보내는 옵션 그대로 빨강·파랑 반쪽 그림을 `@image1.png`로 보낸 요청이 경고 없이 `SUCCESS`, `structured_output: {"left": "red", "right": "blue"}`, 1턴, 17초, 종료 코드 0.

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import re
 from statistics import median
 
+from . import page_entries
 from .bilingual import is_korean, is_original
 from .line_places import _align, _width, level_lines
 from .word_gaps import Words
@@ -54,10 +55,13 @@ class Line:
     part: int = 0               # printed text column, in reading order
     page_box: tuple | None = None
     listed: bool = False        # the contents of the book names a chapter so
+    small: bool = False         # read as small type
+    told: tuple = ()            # (paragraph of the reading it stood in, does that go on from the page before)
 
     @property
     def flat(self):
-        return "".join(self.text.split())
+        flat = "".join(self.text.split())
+        return flat.rstrip(page_entries.CIRCLED) if 1 < len(flat) <= 12 else flat      # a title that calls a note
 
 
 @dataclass
@@ -213,6 +217,9 @@ def _entry(text):
     else:
         return text.strip(), ""
     label = re.sub(rf"(?:\s*{_DOT}){{2,}}\s*$|\s*[…⋯‥]\s*$", "", match["label"]).strip()
+    label = re.sub(rf"(?<=\S)\s*(?:(?:{_DOT}\s*){{3,}}|[…⋯‥]\s*)(?=[\u3400-\u9fff가-힣][\s\u3400-\u9fff가-힣]{{0,9}}$)", "  ", label)      # "title …… author (12)"
+    if bare := re.fullmatch(r"[(（]\s*(\d{1,4})\s*[)）]", ref.strip()):
+        ref = bare[1]
     return label, re.sub(r"\s+", "" if re.search(r"\d", ref) and not re.search(r"[A-Za-z가-힣]", ref) else " ", ref.strip())
 
 
@@ -314,7 +321,7 @@ def _list_groups(lines, before):
         group = Group("", used, label + ("\t" + ref if ref else ""))
         if not ref:
             title = CONTENTS if kind == "차례" else INDEX if kind == "색인" else BOOKS
-            if title.match(text) and (k < 3 or line.size >= 1.2):
+            if title.match(text.rstrip(page_entries.CIRCLED)) and (k < 3 or line.size >= 1.2):
                 group.role = kind + " 제목"
             elif STROKES.match(label):
                 group.role = "색인 표제"
@@ -335,6 +342,8 @@ def _list_groups(lines, before):
     if 2 <= len(inner) <= 0.9 * len(wide):
         for group in inner:
             group.role = "차례 하위"
+        if any(g.role == kind + " 제목" for g in groups[:groups.index(wide[0])]):
+            wide[0].role = kind + " 한 단"                # right under 目錄 nothing is above it yet: printed a little further in, no more
     for group, slim, following in zip(groups, narrow, narrow[1:]):
         if group.role == "차례 한 단" and following and not slim:
             group.role = "차례 부류"
@@ -605,7 +614,9 @@ def _body_groups(lines, big, words=None, goes_on=False):
     context = ""
     titles = titled(lines, goes_on)
     for line in lines:
-        if before is None or id(line) in titles or id(before) in titles and not (
+        if before is not None and (told := _told_start(line, before, context)) is not None:
+            starts.append(told)
+        elif before is None or id(line) in titles or id(before) in titles and not (
                 min(line.size, before.size) >= 1.2 and abs(line.size - before.size) < 0.15 and not NUMBERED.match(line.text)):      # a large title over two lines
             starts.append(True)
         elif brief(before) or brief(line) and (STOP.search(before.text) or starts[-1]):
@@ -629,6 +640,7 @@ def _body_groups(lines, big, words=None, goes_on=False):
         first.joins = line.x0 - left < 0.38 and not MARK.match(line.text)
     for group in groups:
         group.text = join_lines([l.text for l in group.lines], words)
+    groups = _credits(groups, edges)
     _headings(groups, edges, big, pitch)
     for group in groups:
         if group.role in ("장제목", "분류") and re.match(r"\s*[第제]", group.text) and not group.lines[0].size >= 1.2 and named(group.text) is None:
@@ -693,7 +705,13 @@ def _plain_groups(lines, words, goes_on=False):
     for line in lines:
         far = [l.x1 for l in lines if l.placed and l.part == line.part]
         short = before is not None and before.placed and far and max(far) - before.x1 > 2.2
-        if before is None or id(line) in titles or id(before) in titles or MARK.match(line.text) or NUMBERED.match(line.text) and len(line.flat) <= 24 or len(before.flat) <= 24 and NUMBERED.match(before.text) or (
+        told = None if before is None else _told_start(line, before, "".join(l.text for l in groups[-1].lines))
+        if told is not None:
+            if told:
+                groups.append(Group("본문", [line]))
+            else:
+                groups[-1].lines.append(line)
+        elif before is None or id(line) in titles or id(before) in titles or MARK.match(line.text) or NUMBERED.match(line.text) and len(line.flat) <= 24 or len(before.flat) <= 24 and NUMBERED.match(before.text) or (
                 short and END.search(before.text)):
             groups.append(Group("본문", [line]))
         else:
@@ -708,6 +726,60 @@ def _plain_groups(lines, words, goes_on=False):
             if NUMBERED.match(group.text) or not re.match("[第제]", flat) or named(group.text):      # not 제3장을 보라
                 group.role = "장제목" if CHAPTER.match(flat) else "분류" if SECTION.match(flat) else "소제목"
     return groups
+
+
+_CREDIT = re.compile(r"(?:[著着撰編编輯辑訂订校註注譯译述纂]|지음|엮음|옮김)$")
+
+
+def _credits(groups, edges):
+    """The author and those who revised the book, one below the other at the right of the page under its title."""
+    out = []
+    for k, group in enumerate(groups):
+        lines = group.lines
+        if k < 4 and len(lines) <= 4 and all(l.placed and len(l.flat) <= 20 and _CREDIT.search(l.flat)
+                                            and l.x0 - edges[l.part][0] > 0.3 * (edges[l.part][1] - edges[l.part][0]) for l in lines):
+            out += [Group("저자", [line], line.text.strip()) for line in lines]
+        else:
+            out.append(group)
+    return out
+
+
+def _told_start(line, before, context):
+    """Does this line open a paragraph, by what it says and what the reading said of it? None: look at the page."""
+    said = page_entries.labels(line.text)
+    if said and (page_entries.opens(context) or page_entries.qualities(context)) and not page_entries.ended(context) and not (
+            said[0] in page_entries.labels(context) and page_entries.opens(line.text)):
+        return False                                      # the qualities run on, though the line begins with a label
+    if page_entries.opens(line.text):
+        return True
+    if line.small != before.small:
+        return True
+    if line.told and before.told and line.told[0] != before.told[0] and min(line.told[0], before.told[0]) < 0:
+        return True                                       # a heading of the reading
+    if line.told and before.told and line.told[0] != before.told[0] and (STOP.search(before.text) or page_entries.ended(context)):
+        return True
+    return None
+
+
+def _told_groups(lines, words):
+    """The paragraphs of the reading itself, where neither the places nor the sentences of the page tell them."""
+    groups, before = [], None
+    for line in lines:
+        start = before is None or _told_start(line, before, "".join(l.text for l in groups[-1].lines))
+        if start or start is None and line.told[0] != before.told[0]:
+            groups.append(Group("본문", [line]))
+        else:
+            groups[-1].lines.append(line)
+        before = line
+    for group in groups:
+        group.text = join_lines([l.text for l in group.lines], words)
+    groups[0].joins = lines[0].told[1]
+    return groups
+
+
+def _last(groups):
+    """The last paragraph of the text of a page, above its notes."""
+    return next((g for g in reversed(groups) if g.role != "주석"), groups[-1])
 
 
 def _line_groups(lines, titles):
@@ -788,7 +860,7 @@ def _headings(groups, edges, big, pitch):
     for k, group in enumerate(groups):
         line, text = group.lines[0], group.text
         flat = "".join(text.split())
-        if len(group.lines) > 2 or len(flat) > 40 or not line.placed or group.joins and k == 0 and line.size < 1.2:
+        if group.role == "저자" or len(group.lines) > 2 or len(flat) > 40 or not line.placed or group.joins and k == 0 and line.size < 1.2:
             continue
         left, right, _ = edges[line.part]
         room = right - left
@@ -840,7 +912,7 @@ def _headings(groups, edges, big, pitch):
 
 # ---------------------------------------------------------------- the whole book
 
-VERSION = "page-structure-v6"
+VERSION = "page-structure-v7"
 _LEVELS = ("약재명", "항목", "소제목")
 RUNNING = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?P<a>\D{2,20})|(?P<b>\D{2,20}?)\s*[-–—]?\s*\d{1,4}\s*[-–—]?)$")
 
@@ -873,6 +945,7 @@ def plan(pages, book_title="", vertical=()):
             (heads if mine else lines).append(line)
         if not lines:
             continue
+        lines, notes = page_entries.footnotes(lines)
         listed = before if last == number - 1 else ""
         _set_apart(lines, listed)
         if is_list(lines, listed):
@@ -882,13 +955,15 @@ def plan(pages, book_title="", vertical=()):
         else:
             big = max((l.size for l in lines if l.placed and len(l.flat) > 1), default=1)
             ahead = out.get(number - 1)
-            goes_on = bool(ahead and ahead[0] == "본문" and "본문" in ahead[2][-1].role and not END.search(ahead[2][-1].text))
+            goes_on = bool(ahead and ahead[0] == "본문" and "본문" in _last(ahead[2]).role and not END.search(_last(ahead[2]).text))
             groups, kind = _body_groups(lines, big, words, goes_on), "본문"
             if not groups and (number in vertical or titled(lines, goes_on) and (_prose(lines) or _sure(lines))):
                 groups = _plain_groups(lines, words, goes_on)
             elif not groups and not listed and id(lines[0]) in (sure := titled(lines, goes_on)) and (
                     len(lines) <= 6 or len(sure) <= 0.3 * len(lines) or _opened(lines)) and max(len(l.flat) for l in lines if id(l) not in sure) >= 10:
                 groups = _line_groups(lines, sure)           # neither its places nor its sentences are clear, only its title
+            if not groups and all(l.told for l in lines):
+                groups = _told_groups(lines, words)
             if not groups:
                 continue
             columns = _text_columns(lines)
@@ -897,14 +972,22 @@ def plan(pages, book_title="", vertical=()):
                 sizes = [l.type for l in group.lines if l.type and len(l.flat) >= 6]
                 if usual and sizes and group.role == "본문" and sum(l.placed and len(l.flat) >= 10 for l in lines) >= 5:
                     scale = sorted(sizes)[int(0.75 * (len(sizes) - 1) + 0.5)] / usual      # small notes within do not count
-                    group.role = "작은 본문" if scale < 0.9 else "큰 본문" if scale > 1.1 else "본문"
+                    group.role = "작은 본문" if group.lines[0].small else "작은 본문" if scale < 0.9 else "큰 본문" if scale > 1.1 else "본문"
             for a, b, c in zip(groups, groups[1:], groups[2:]):    # one paragraph never differs from those around it
-                if a.role == c.role and {a.role, b.role} <= {"본문", "작은 본문", "큰 본문"}:
+                if not b.lines[0].small and a.role == c.role and {a.role, b.role} <= {"본문", "작은 본문", "큰 본문"}:
                     b.role = a.role
             earlier = out.get(number - 1)
-            if groups[0].joins and (not earlier or earlier[2][-1].role in _LEVELS or earlier[0] != "본문" or _finished(earlier[2][-1], pages[number - 1])):
+            if groups[0].joins and (not earlier or _last(earlier[2]).role in _LEVELS or earlier[0] != "본문" or _finished(_last(earlier[2]), pages[number - 1])):
                 groups[0].joins = False
-        groups = [Group("쪽머리", heads, " ".join(h.text for h in heads))] * bool(heads) + groups
+            for group in groups:
+                if group.lines[0].small and group.role in ("본문", "큰 본문"):
+                    group.role = "작은 본문"
+            head = groups[0]
+            if earlier and (page_entries.opens(_last(earlier[2]).text) or page_entries.qualities(_last(earlier[2]).text)) and not page_entries.ended(
+                    _last(earlier[2]).text) and not page_entries.opens(head.text) and (page_entries.labels(head.text[:4]) or head.lines[0].x0 < 0.38):
+                head.joins, head.role = True, "약성 개요"      # the qualities of an entry go on over the page
+        groups = [Group("쪽머리", heads, " ".join(h.text for h in heads))] * bool(heads) + groups + [
+            Group("주석", note, join_lines([l.text for l in note], words)) for note in notes]
         out[number] = (kind, columns, groups)
     _agree(out)
     _levels(out)
@@ -1291,6 +1374,11 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 texts[number] = lines
                 if record.get("_page_figures"):
                     texts[number], pages[number], tables[number] = _without_figures(record, lines, *found[:2])
+                if told := record.get("_line_parts"):
+                    for line in pages[number]:
+                        part = told.get(record["merged"]["regions"][texts[number][line.index][0]]["id"])
+                        if part:
+                            line.told, line.small = (part[0], part[2]), part[1]
     plans = plan({n: lines for n, lines in pages.items() if lines}, title, {r["pdf_page"] for r in chosen if r.get("mode") == "vertical"})
     from .garbled import garbled_pages
     noise = set(garbled_pages(chosen))
@@ -1303,6 +1391,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
         plain = [r for r in chosen if (n := r["pdf_page"]) in texts and not tables.get(n) and not _captions(pages[n], photos[n])
                  and (engine_columns(r) or plans.get(n, ("본문",))[0] == "본문")]
         edited = editor({r["pdf_page"]: [t for _i, t in texts[r["pdf_page"]]] for r in plain}, words)
+    # A book of drugs: remarks in brackets below an entry are set small wherever they stand.
+    drugs = sum(bool(page_entries.opens(g.text)) for found in plans.values() for g in found[2]) >= 2
     for record in chosen:
         number = record["pdf_page"]
         if number in edited:
@@ -1318,6 +1408,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
         elif number in pages and plans.get(number, ("본문",))[0] == "본문" and (labels := _captions(pages[number], photos[number])):
             plans[number] = "도판", 1, labels
         if found := plans.get(number):
+            if not grids and found[0] == "본문":
+                texts[number], found[2][:] = page_entries.split(texts[number], found[2], Group, drugs)
             kept = {k: record[k] for k in ("merged", "local_grades", "_local_grades") if k in record}
             try:
                 _rewrite(record, texts[number], *found, grids or ())
@@ -1337,6 +1429,7 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
         elif record.pop("_lines_of_paragraphs", None):
             record.pop("_as_read", None)
             record.pop("_line_titles", None)
+            record.pop("_line_parts", None)
     return {number: kind for number, (kind, _columns, _groups) in plans.items()}
 
 

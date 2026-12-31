@@ -64,7 +64,7 @@ class AISettings:
                                  (self.max_total_output_tokens, 128, 819200)):
             if type(value) is not int or not low <= value <= high:
                 raise AIReviewError("AI 호출·출력 토큰 상한을 확인하세요.")
-        if type(self.timeout_seconds) not in (int, float) or not math.isfinite(self.timeout_seconds) or not 1 <= self.timeout_seconds <= 60:
+        if type(self.timeout_seconds) not in (int, float) or not math.isfinite(self.timeout_seconds) or not 1 <= self.timeout_seconds <= 180:
             raise AIReviewError("AI 요청 제한 시간은 1~60초로 지정하세요.")
         if self.gemini_thinking_level not in (None, "low", "medium", "high"):
             raise AIReviewError("Gemini 사고 수준은 low, medium, high 또는 기본값이어야 합니다.")
@@ -979,9 +979,6 @@ def review_window(plan, calls):
     return ReviewPlan(plan.settings, plan.policy, plan.pages, plan.fingerprint, batches, summary, plan._scope, integrity)
 
 
-plan_review = prepare_plan
-
-
 RESPONSE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["items"], "properties": {
     "items": {"type": "array", "items": {"type": "object", "additionalProperties": False,
         "required": ["target_id", "uncertain", "note", "proposals"], "properties": {
@@ -1594,9 +1591,9 @@ class ApiTransport:
 
     subscription = False
 
-    def __init__(self, provider, model, api_key, calls):
+    def __init__(self, provider, model, api_key, calls, *, timeout_seconds=60.0):
         self.settings = AISettings(provider, model, max_calls=100, max_output_tokens=8192,
-                                   max_total_output_tokens=819200, timeout_seconds=60.0)
+                                   max_total_output_tokens=819200, timeout_seconds=timeout_seconds)
         self.provider, self.model, self.calls, self.left = provider, model, int(calls), int(calls)
         self.transport = f"{provider}-api-key"
         self._key, self._client = api_key, None

@@ -1,4 +1,4 @@
-"""Install and sign in to the subscription programs from the window (설정 「AI 판독기」 ① 설치·로그인).
+"""Install and sign in to the subscription programs from the window (설정 「AI 계정」 ① 설치·로그인).
 
 Install runs the provider's own published install command on this PC (npm for Codex CLI and Gemini
 CLI); sign-in opens the provider's own program in a new console window, where the person signs in on

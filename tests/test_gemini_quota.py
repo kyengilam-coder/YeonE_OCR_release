@@ -50,10 +50,10 @@ def test_inventory_uses_only_read_only_commands(monkeypatch):
     agy.reset_status_cache()
 
 
-def test_legacy_paid_fallback_flag_cannot_construct_api_or_read_keys():
-    keys = Mock(side_effect=AssertionError('must not read API keys'))
-    assert local_first._api_fallback(SimpleNamespace(local_ai_api_fallback=True, reader='gemini'), 99, keys, keys) is None
-    keys.assert_not_called()
+def test_a_switched_off_paid_fallback_uses_no_saved_key(monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'a-saved-key')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'a-saved-key')
+    assert local_first._api_fallback(SimpleNamespace(local_ai_api_fallback=False, reader='gemini')) is None
     assert agy.RUN_SETTINGS['useG1Credits'] is False
 
 

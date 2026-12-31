@@ -122,7 +122,7 @@ def test_unreadable_picture_leaves_the_record_alone():
 
 
 def test_contents_entries_split_label_and_page():
-    assert ps._entry("人參 ........ (12)") == ("人參", "(12)")
+    assert ps._entry("人參 ........ (12)") == ("人參", "12")
     assert ps.is_entry("黃芪(黃芪) …… (34)") and not ps.is_entry(LINE)
 
 
@@ -344,3 +344,13 @@ def test_a_line_that_points_elsewhere_between_a_volume_and_its_chapter():
     texts = ["卷之二 風人炒合", "제二卷을 보라", "第一篇 書山肺春肺南月과 法炒", "맛은 바람이 산은 골짜기를 물은 하늘을 지나", "나무를 흔든다."]
     lines = [ps.Line(t, k) for k, t in enumerate(texts)]
     assert [id(l) in ps.titled(lines) for l in lines] == [True, False, True, False, False]
+
+
+def test_nothing_stands_under_an_entry_that_is_not_there():
+    from yeone_ocr.page_structure import Line, plan
+    texts = [("차례", 10.0), ("머리말 글쓴이····1", 1.2), ("일러두기····3", 0.0), ("산의 이름····5", 0.0), ("높은 산····6", 1.6), ("낮은 산····9", 1.6),
+             ("물의 이름····12", 0.0)]
+    lines = [Line(t, k, x, 24.0 if k else 14.0, k * 1.6, k * 1.6 + 1, placed=True) for k, (t, x) in enumerate(texts)]
+    _kind, _columns, groups = plan({1: lines})[1]
+    under = [g.text.split("\t")[0] for g in groups if g.role == "차례 하위"]
+    assert under == ["높은 산", "낮은 산"]

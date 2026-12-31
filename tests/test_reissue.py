@@ -60,6 +60,7 @@ def test_a_page_with_a_table_or_commentary_keeps_its_old_form():
     table = text_region("r2", ["가"]); table["table_rows"] = [{"cells": ["가", "나"]}]
     for odd in (table, text_region("r2", ["작은 글"], "소주")):
         record = rec(1, [text_region("r1", ["첫 줄", "둘째 줄", "셋째", "넷째", "다섯째", "여섯째"]), odd])
+        record["mode"] = "vertical"                      # small notes between the columns; under level lines they are told apart
         before = json.loads(json.dumps(record))
         assert not old_readings.as_lines(record) and record == before
     assert not old_readings.as_lines(rec(1, [_line(k, "이미 한 줄") for k in range(9)]))

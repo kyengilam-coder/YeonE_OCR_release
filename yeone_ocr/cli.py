@@ -3428,11 +3428,14 @@ def cmd_run(args, work: Work | None = None, doc=None):
         if not getattr(args, "pages", None):
             log("오류: 다시 읽을 쪽을 --pages 로 정하세요."); return 2
         if not _plan_ready(args):
-            log("오류: 쪽을 다시 읽으려면 로그인된 구독 AI가 있어야 합니다. 설정 → AI 판독기에서 연결을 확인하세요."); return 2
+            log("오류: 쪽을 다시 읽으려면 로그인된 구독 AI가 있어야 합니다. 설정 → AI 계정에서 연결을 확인하세요."); return 2
         args.ocr_strategy, args.local_ai_page, args.local_ai_level, args.local_ai_review = "local-first", "prefer", "precise", True
         args.local_resume, args.pdf_only, args.defer_recheck_hwpx, args.force = "unfinished", False, True, False
         log("▶ 고른 쪽을 AI가 원본 그림에서 정밀하게 다시 읽습니다. 직접 고친 쪽은 그대로 둡니다.")
     strategy = getattr(args, "ocr_strategy", "ai-full")
+    if strategy == "local-plans":                            # every engine beside the plans, and never a paid key
+        strategy = args.ocr_strategy = "local-first"
+        args.local_all_engines, args.local_ai_api_fallback = True, False
     if strategy in FAST_STRATEGIES and not getattr(args, "local_review_only", False):
         args.local_ai_review = strategy == "local-fast-review"
         args.local_ai_page = "off"
@@ -3817,8 +3820,9 @@ def build_parser():
     p.add_argument('--recheck-from', help='기존 OCR 작업 폴더를 보존하고 새 --work 폴더에서 재판독')
     p.add_argument('--recheck-mode', choices=('suspect', 'all'), default='suspect', help='의심 쪽 우선 또는 전체 재판독')
     from .local_options import FAST_STRATEGIES
-    p.add_argument("--ocr-strategy", choices=("local-first", *FAST_STRATEGIES, "ai-full"), default="local-first",
-                   help="local-first(기본)=기존 로컬 우선; local-fast=빠른 로컬 인식; local-fast-review=빠른 로컬과 AI 선별 검증 병행; ai-full=전체 쪽 AI 판독")
+    p.add_argument("--ocr-strategy", choices=("local-first", "local-plans", *FAST_STRATEGIES, "ai-full"), default="local-first",
+                   help="local-first(기본)=구독 계정이 읽고, 모두 막히면 API(--local-ai-api-fallback) → 로컬 엔진; "
+                        "local-plans=설치된 로컬 엔진 모두와 구독 계정이 함께 읽음(API 없음); local-fast=빠른 로컬 인식; local-fast-review=빠른 로컬과 AI 선별 검증 병행; ai-full=전체 쪽 AI 판독")
     p.add_argument("--reread", action="store_true",
                    help="--pages 로 고른 쪽만 구독 AI가 정밀하게 다시 읽음(문서는 만들지 않음 — 다음 HWPX 출력에 들어감). 직접 고친 쪽은 그대로")
     p.add_argument("--local-engine-root", help="tools 폴더를 포함하는 로컬 엔진 설치 루트")
@@ -3846,7 +3850,7 @@ def build_parser():
                         "환경 변수 YEONE_OCR_CLAUDE_AUTH 로도 지정")
     p.add_argument("--local-ai-plan", choices=("auto", "claude", "chatgpt", "gemini"), default=None,
                    help="구독 계정: claude=Claude Code(claude -p), chatgpt=OpenAI Codex CLI(codex exec, ChatGPT 로그인), "
-                        "gemini=Antigravity CLI(agy -p, Google 계정 · 없으면 Gemini CLI). auto(기본)=쪽 판독은 로그인된 Claude 먼저, 없으면(또는 다른 작업은) Antigravity(Google) → ChatGPT → Claude 순. "
+                        "gemini=Antigravity CLI(agy -p, Google 계정 · 없으면 Gemini CLI). auto(기본)=Claude → ChatGPT → Antigravity(Google) 순. "
                         "계정을 고르면 그것부터 쓰고, 한도에 닿으면 나머지 순서대로. "
                         "환경 변수 YEONE_OCR_AI_PLAN 으로도 지정. 상태 확인: `yeone-ocr plans`")
     p.add_argument("--local-review-only", action="store_true",
@@ -3858,8 +3862,8 @@ def build_parser():
     p.add_argument("--local-ai-parallel", type=int, choices=range(1, 5), metavar="1-4", default=3,
                    help="구독 계정으로 검증할 때 동시에 보내는 AI 요청 수(기본 3, 1 = 하나씩). 한 쪽의 검증 묶음 여럿을 함께 보내 "
                         "빨라지며 총 사용량은 같고 한도가 그만큼 빨리 참. 응답 확인·기록은 차례대로. API 키로 검증할 때는 하나씩")
-    p.add_argument("--local-ai-split", action=argparse.BooleanOptionalAction, default=True,
-                   help="로그인된 구독 계정 여럿(Claude·ChatGPT·Gemini)에 쪽을 나눠 보냄(기본 켬, 끄려면 --no-local-ai-split): 엔진이 다음 쪽을 읽는 동안 "
+    p.add_argument("--local-ai-split", action=argparse.BooleanOptionalAction, default=False,
+                   help="로그인된 구독 계정 여럿(Claude·ChatGPT·Gemini)에 쪽을 나눠 보냄(기본 끔: 정한 순서대로 한 계정씩): 엔진이 다음 쪽을 읽는 동안 "
                         "계정마다 맡은 쪽의 AI 쪽 판독·검증을 함께 진행. 한 쪽은 한 계정이 끝까지 검증. 한도를 나눠 쓰고 빨라지지만 "
                         "쪽마다 검증한 모델이 다를 수 있음(ChatGPT·Gemini의 정확도는 아직 재지 않음)")
     p.add_argument("--local-ai-pages", type=int, choices=range(1, 9), metavar="1-8", default=8,
@@ -3868,7 +3872,10 @@ def build_parser():
     p.add_argument("--local-gemini-model", help="Antigravity 구독 모델 ID(agy models); API 모델과 별도")
     p.add_argument('--local-reference-hwpx', help='이 책의 기존 OCR HWPX를 읽기 전용 참고 문맥으로 대조. 정답으로 덮어쓰거나 원본 이미지 검증을 생략하지 않음')
     p.add_argument("--local-ai-api-fallback", action=argparse.BooleanOptionalAction, default=False,
-                   help="이전 명령과의 호환용. 구독 실행에서 유료 API 자동 전환은 항상 차단합니다")
+                   help="구독 계정을 모두 쓸 수 없으면 API 키(Claude → ChatGPT → Gemini)로 이어 읽음. 요금이 청구됨(기본 끔). "
+                        "키는 ANTHROPIC_API_KEY·OPENAI_API_KEY·GEMINI_API_KEY")
+    p.add_argument("--local-ai-api-calls", type=int, default=None, metavar="N", help="그때 한 번 실행에서 쓸 API 호출 상한(기본 300)")
+    p.add_argument("--local-ai-api-model", action="append", metavar="제공사=모델", help="그때 쓸 모델. 예: gemini=모델이름 (여러 번 쓸 수 있음)")
     p.add_argument("--local-ai-page", choices=("auto", "off", "witness", "prefer"), default="auto",
                    help="구독 계정(--local-ai-plan)으로 쪽 전체를 원래 해상도 띠로 잘라 처음부터 한 번 더 읽고 엔진 판독과 맞춰 봄. "
                         "auto(기본)=구독 계정에 로그인되어 있으면 prefer, 아니면 off. "
@@ -3885,9 +3892,9 @@ def build_parser():
     p.add_argument("--local-ai-pen", action="store_true",
                    help="절약에서 밑줄·필기가 보이는 쪽만 선을 지운 그림으로 한 번 더 읽고, 다르게 읽힌 글자를 확대해 확인(기본 끔). "
                         "그런 쪽의 요청이 약 2.5배로 늘며 줄어드는 오류는 적음")
-    p.add_argument("--local-ai-limit", choices=("provisional", "wait", "other"), default="provisional",
-                   help="Claude 구독으로 읽다가 한도가 차면. provisional(기본): 다른 구독으로 임시로 읽어 문서를 만들고, 한도가 6시간 안에 풀리면 기다렸다가 "
-                        "그 쪽만 Claude로 다시 읽음. wait: 임시로 읽지 않고 풀리면 이어 읽음. other: 다른 구독으로 끝냄(기다리지 않음)")
+    p.add_argument("--local-ai-limit", choices=("other", "provisional", "wait"), default="other",
+                   help="Claude 구독으로 읽다가 한도가 차면. other(기본): 다음 구독 계정이 이어 읽음(기다리지 않음). provisional: 다른 구독으로 임시로 읽어 문서를 만들고, 한도가 6시간 안에 풀리면 기다렸다가 "
+                        "그 쪽만 Claude로 다시 읽음. wait: 임시로 읽지 않고 풀리면 이어 읽음")
     p.add_argument("--local-korean-forms", action=argparse.BooleanOptionalAction, default=True,
                    help="한글·한자 혼용 문서(--local-profile mixed)의 한자를 한국 표준 모양(KS X 1001)으로 맞춤(기본 켬): "
                         "説→說, 真→眞, 絕→絶, 緒→緖 등 KS X 1001에 없는 모양만. 비교·교정 창의 엔진 판독은 그대로. 끄려면 --no-local-korean-forms")
@@ -3924,7 +3931,7 @@ def build_parser():
     p.add_argument("--local-engine-parallel", type=int, choices=range(0, 9), metavar="0-8", default=0,
                    help="로컬 우선 인식에서 한 쪽을 동시에 읽을 엔진 수(0=코어·메모리로 자동, 1=차례로). Tesseract만 쓸 때는 함께 읽는 쪽 수의 상한")
     p.add_argument("--local-ai-max-calls", type=int, choices=range(1, 101), metavar="1-100", default=20,
-                   help="이번 실행 유료 API 호출 상한(기본20, --max-calls도 함께 적용). 구독에서 API로 넘어간 쪽 판독도 포함; 구독 한도와 별도")
+                   help="API 키로만 하는 의심 구간 검증의 호출 상한(기본 20, --max-calls도 함께 적용). 구독에서 API로 넘어간 요청은 --local-ai-api-calls를 따름")
     p.add_argument("--pdf-only", action="store_true", help="판독·3차 판별 뒤 검색 가능한 PDF만 만듦(문서 조립·자동 교정·HWPX 중간 저장 생략)")
     p = sub.add_parser("textlayer", help="검색 가능한 PDF: 판독 기록의 글을 원본 PDF에 보이지 않는 글자층으로 넣어 새 PDF로 저장"); common(p); mixed_recheck(p)
     p.add_argument("--out", help="저장할 PDF 경로(기본 결과 폴더 out/<이름> - YYMMDD_HHMMSS.pdf)")

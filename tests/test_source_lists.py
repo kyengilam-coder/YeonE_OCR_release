@@ -1,7 +1,8 @@
 from collections import Counter
 from hwpx import HwpxDocument
 import pymupdf
-from yeone_ocr.source_lists import page_lists, pdf_lists, apply_source_lists, HP, HH, paragraph_text
+from yeone_ocr.collate.hwpx_edit import HH, HP, paragraph_text
+from yeone_ocr.source_lists import apply_source_lists, page_lists, pdf_lists
 from yeone_ocr.hwpx_builder import build_hwpx
 from yeone_ocr.blocks import Block
 from yeone_ocr.toc_tabs import align_toc_tabs

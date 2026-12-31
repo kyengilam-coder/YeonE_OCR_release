@@ -266,7 +266,6 @@ def _touch(a, b):
 
 def _three_ruled(level, ink, em):
     """Tables with a rule above and below the heading and one at the end, and nothing between the columns."""
-    import numpy as np
     rules = sorted((s for s in level if s[1] - s[0] > 8 * em), key=lambda s: s[2])
     out, at = [], 0
     while at + 2 < len(rules):

@@ -5,7 +5,7 @@ program, which the person signed in to with their own account; it never reads, s
 token, and usage counts against that person's plan limits (no per-call API charge). Personal use only.
 
 Plan choice: --local-ai-plan or YEONE_OCR_AI_PLAN = auto (default) | claude | chatgpt | gemini.
-auto takes the first plan that is installed and signed in, in the order Google (Antigravity), ChatGPT,
+auto takes the first plan that is installed and signed in, in the order Claude, ChatGPT,
 Claude (the user's choice, 2026-11: a run on one plan uses the Google account first); a named plan is tried first, then the
 others. Only a review left on auto without an API key looks at that provider's own plan first.
 
@@ -27,22 +27,9 @@ import sys
 import threading
 import time
 
-PLANS = ("gemini", "chatgpt", "claude")      # the automatic order: Google (Antigravity) → ChatGPT → Claude
+PLANS = ("claude", "chatgpt", "gemini")      # the automatic order, as the user set it: Claude → ChatGPT → Google (Antigravity)
 PLAN_CHOICES = ("auto",) + PLANS
-class _Names(dict):
-    """Plan names for people: the Google plan is shown by the program it runs on — "Antigravity" for
-    Antigravity CLI (personal Google accounts), "Gemini" for Gemini CLI (Code Assist Standard/Enterprise)."""
-
-    def __getitem__(self, plan):
-        if plan == "gemini":
-            try:
-                return "Antigravity" if module("gemini").__name__.endswith("antigravity_subscription") else "Gemini"
-            except Exception:                     # a name must never stop a run
-                pass
-        return super().__getitem__(plan)
-
-
-NAMES = _Names({"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini"})
+NAMES = {"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini"}
 PROGRAMS = {"claude": "Claude Code", "chatgpt": "Codex CLI", "gemini": "Gemini CLI"}
 PROVIDERS = {"claude": "anthropic", "chatgpt": "openai", "gemini": "gemini"}
 _MODULES = {"claude": "claude_subscription", "chatgpt": "chatgpt_subscription", "gemini": "gemini_subscription"}
@@ -104,6 +91,9 @@ _exhausted_lock = threading.Lock()
 _clock = time.monotonic
 
 
+LEFT = "사용자가 넘김"
+
+
 def mark_exhausted(plan: str, reason: str, seconds: float | None = None, *, kind=None) -> None:
     """Take a plan out of use: for `seconds`, or (None) for the rest of the run."""
     with _exhausted_lock:
@@ -121,6 +111,13 @@ def exhausted() -> dict:
     """{plan: reason} of the plans out of use now (a rest that is over no longer counts)."""
     with _exhausted_lock:
         return {plan: item["reason"] for plan, item in _current().items()}
+
+
+def _release_left() -> None:
+    """Plans the person moved away from by hand are usable again: before money is spent, and before giving up."""
+    with _exhausted_lock:
+        for plan in [plan for plan, item in _exhausted.items() if item["reason"] == LEFT]:
+            del _exhausted[plan]
 
 
 def resting() -> list:
@@ -192,7 +189,7 @@ def _minutes(seconds: float) -> str:
 
 def order(requested: str | None = None, prefer: str | None = None) -> list:
     """Plans in the order they are tried: the named plan (or `prefer`, a provider or a plan), then
-    Google (Antigravity), ChatGPT, Claude."""
+    Claude, ChatGPT, Google (Antigravity)."""
     choice = plan_choice(requested)
     first = choice if choice != "auto" else (prefer if prefer in PLANS else plan_for_provider(prefer))
     return ([first] if first else []) + [plan for plan in PLANS if plan != first]
@@ -230,7 +227,7 @@ def choose(requested_mode: str | None, provider: str, api_key: str, plan: str | 
     mode = auth_mode(requested_mode)
     if mode == "api" or (mode == "auto" and api_key):
         return None, ""
-    # auto without a key: that provider's own plan first; subscription: the fixed order (Google first).
+    # auto without a key: that provider's own plan first; subscription: the fixed order (Claude first).
     chosen, reason = pick(plan, prefer=provider if mode == "auto" else None, runner=runner)
     if chosen:
         return chosen, note(chosen)
@@ -281,10 +278,12 @@ class Session:
     The chosen plan first; when it raises SubscriptionError (usage limit, sign-in expired, CLI
     missing) the request is sent again to the next usable plan, and when none is left to `api`
     (an ApiTransport, or None to stop). switch() does the same on the user's request (the GUI's
-    [다음 구독으로 넘기기]): it stops the CLI that is answering now and the interrupted request goes
+    [읽는 계정 바꾸기]): it stops the CLI that is answering now and the interrupted request goes
     to the chosen plan, or to the next one in order."""
 
     subscription = True
+    local = False                        # the person chose the local engines: nothing is asked until they choose again
+    spare = None                         # API keys that may be used only when the person chooses them (automatic use is off)
 
     def __init__(self, plan, requested=None, *, api=None, log=print, factory=None, record_provider=None,
                  should_stop=None, sleep=time.sleep, gemini_model=None, alone=False):
@@ -294,10 +293,11 @@ class Session:
         self.first = self.plan = plan
         self.should_stop = should_stop or (lambda: False)
         self._stay = False
+        self._changed = False            # told to the window once the lock is free
         self._sleep = sleep
         # The provider the review records name (the run's plan settings); answers from another provider
         # report their finish reason in its terms. Split runs give every plan's session the run's provider.
-        self.record_provider = record_provider or PROVIDERS[plan]
+        self.record_provider = record_provider or PROVIDERS[plan or "claude"]     # no plan: the API keys from the start
         self.requested = requested
         self.api = api
         self.log = log
@@ -313,6 +313,8 @@ class Session:
 
     @property
     def available(self) -> bool:
+        if self.local:
+            return False
         if self.plan is None:
             self._come_back()                       # a plan whose rest is over makes the connection usable again
         return self.plan is not None or self._api_left()
@@ -329,6 +331,9 @@ class Session:
     def _api_left(self) -> bool:
         return self.api is not None and self.api.left > 0
 
+    def _api_offered(self) -> bool:
+        return self._api_left() or self.spare is not None and self.spare.left > 0
+
     @property
     def transport(self) -> str:
         if self.plan is not None:
@@ -340,6 +345,8 @@ class Session:
         return PROVIDERS[self.plan] if self.plan else getattr(self.api, "provider", None)
 
     def describe(self) -> str:
+        if self.local:
+            return "로컬 엔진(AI 사용 안 함)"
         if self.plan:
             return f"{NAMES[self.plan]} 구독"
         if self.api is not None:
@@ -348,25 +355,32 @@ class Session:
 
     def short(self) -> str:
         """For the window's one line: the plan, or the API key's provider and calls left."""
+        if self.local:
+            return "로컬 엔진"
         if self.plan:
             return f"{NAMES[self.plan]} 구독"
         return f"API 키 · {self.api.provider} · 남은 {self.api.left}회" if self.api is not None else "없음"
 
     def stop_reason(self) -> str:
         """Why AI work stopped (available is False), in words a person can act on."""
+        if self.local:
+            return "사용자가 로컬 엔진으로 바꿈 — AI를 다시 고르거나 다음에 이어서 실행하면 AI가 읽습니다"
         if self.api is None:
-            return "사용 가능한 구독 계정 없음 — Gemini 모델·한도를 확인하거나 구독에 다시 로그인하세요. 미완료 검증은 보존하며 유료 API로 자동 전환하지 않습니다"
-        return (f"구독 계정을 쓸 수 없어 넘어간 API 키의 이번 실행 호출 상한({self.api.calls}회)에 도달 — "
-                "[다음 구독으로 넘기기]에서 구독 계정을 직접 고르면 이어서 검증하고, "
-                "상한은 설정 「로컬 뒤 AI 검증」의 횟수로 늘립니다")
+            return "사용 가능한 구독 계정 없음 — Gemini 모델·한도를 확인하거나 구독에 다시 로그인하세요. 미완료 검증은 보존하며 남은 쪽은 로컬 엔진의 글을 씁니다"
+        spent = f"이번 실행의 API 호출 상한 {self.api.calls}회에 닿음" if getattr(self.api, "used", 0) >= self.api.calls else "API가 모두 거절되거나 응답하지 않음"
+        return (f"구독 계정과 API를 더 쓸 수 없음({spent}) — 로컬 엔진의 글을 씁니다. "
+                "구독 한도가 풀린 뒤 다시 실행하면 이어서 읽습니다")
 
     def state(self) -> dict:
-        """For the GUI: what is connected now and where [다음 구독으로 넘기기] can go."""
+        """For the GUI: what is connected now and where [읽는 계정 바꾸기] can go."""
+        available = self.available                    # may tell the window, so not while the lock is held
         with self._lock:
             targets = [plan for plan in PLANS if plan != self.plan]
-            if self.plan is not None and self._api_left():
+            if (self.plan is not None or self.local) and self._api_offered():
                 targets.append("api")
-            return {"plan": self.plan, "label": self.short(), "detail": self.describe(), "available": self.available,
+            if not self.local:
+                targets.append("local")
+            return {"plan": self.plan, "local": self.local, "label": self.short(), "detail": self.describe(), "available": available,
                     "targets": targets, "next": self._next_auto()}
 
     def _next_auto(self):
@@ -419,11 +433,16 @@ class Session:
             # Once this request has failed somewhere, [중지] ends it: no retry, no other plan, no paid API call.
             return last_error is not None and self.should_stop()
         while True:
+            if self._changed:
+                self._changed = False
+                _notify(self)
             rounds += 1
             if rounds > MAX_REQUEST_ROUNDS:            # a safety stop: never spin on switches without sending
                 raise SubscriptionError("구독 계정 전환이 반복되어 이 요청을 멈춥니다. 구독 상태를 확인하세요.")
             if stopped_after_a_failure():
                 raise last_error
+            if self.local:
+                raise SubscriptionError(self.stop_reason())
             self._come_back(avoid=timed_out)
             with self._lock:
                 plan, current = self.plan, self._client
@@ -463,9 +482,17 @@ class Session:
             if plan is None:
                 if self.api is None:
                     raise SubscriptionError(self.reason or "쓸 수 있는 구독 계정도 API 키도 없습니다.")
+                from .api_chain import ApiChain, NotWanted
+                wanted = {"wanted": lambda: self.plan is None and not self.local} if isinstance(self.api, ApiChain) else {}
                 try:
                     return self._as_first(self.api.request(model_name=model_name, system=system, prompt=prompt,
-                                                           images=images, schema=schema), None)
+                                                           images=images, schema=schema, **wanted), None)
+                except NotWanted:
+                    continue                              # moved to a plan or to the local engines while it waited
+                except SubscriptionError:
+                    if self.should_stop() or not self._out_of_api():
+                        raise
+                    continue                              # no key answers any more, but a plan can
                 finally:
                     _notify(self)                         # the window shows the calls left
             name = model_name if plan == self.first and accepts_model(plan, model_name) else model(plan)
@@ -524,15 +551,26 @@ class Session:
                 break
             self._sleep(min(0.5, left))
 
+    def _out_of_api(self) -> bool:
+        """The API keys the person chose are used up or refused: True when a plan took over."""
+        if self._api_left():
+            return False
+        self._come_back()
+        return self.plan is not None
+
     def _come_back(self, avoid=(), *, prefer_chatgpt=False):
         """Back to the plan this connection started with once its rest is over (a limit that reset, a
         temporary failure), or from the API key to any plan that can be used again."""
         with self._lock:
-            if self.plan == self.first or self._stay:
+            if self._stay and self.plan is None and not self.local and not self._api_left():
+                self._stay = False                    # the API the person chose has nothing left to give
+                _release_left()
+                chosen(None)
+            if self.local or self.plan is not None and self.plan == self.first or self._stay:
                 return
             failed = exhausted()
             target = None
-            if self.first not in failed and self.first not in avoid and status(self.first)["usable"]:
+            if self.first is not None and self.first not in failed and self.first not in avoid and status(self.first)["usable"]:
                 target = self.first
             elif (prefer_chatgpt and self.first == "gemini" and self.plan == "claude"
                   and "chatgpt" not in failed and "chatgpt" not in avoid and status("chatgpt")["usable"]):
@@ -555,20 +593,25 @@ class Session:
         the metadata. `plan` is the one that answered (None: the API key) — the connection may have
         moved on while this request was out, when another request of it failed."""
         text, complete, finish, tokens, actual = result
-        answered = PROVIDERS[plan] if plan is not None else getattr(self.api, "provider", None)
+        answered = PROVIDERS[plan] if plan is not None else None     # (any of the API keys)
         if complete and answered != self.record_provider:
             finish = FINISHED[self.record_provider]
         return text, complete, finish, tokens, actual
 
     def _fail(self, plan, exc):
         kind = _kind(exc)
-        self._stay = False                             # the plan the person moved to stopped too: back to the usual order
+        if self._stay:                                 # the plan the person moved to stopped too: back to the usual order
+            self._stay = False
+            chosen(None)
         seconds = _rest_seconds(plan, kind, getattr(exc, "retry_after", None))
         mark_exhausted(plan, str(exc), seconds, kind=kind)
         again = (f" {NAMES[plan]} 구독은 약 {_minutes(seconds)} 뒤 다시 씁니다." if seconds is not None
                  else f" {NAMES[plan]} 구독은 이번 실행에서 다시 쓰지 않습니다.")
         self._client = None
         following = None if self.alone else pick(self.requested)[0]
+        if following is None and not self.alone and self._api_left():
+            _release_left()
+            following = pick(self.requested)[0]
         self.switches.append({"from": plan, "to": following or ("api" if self.api is not None else None),
                               "reason": str(exc), "by": kind})
         if following:
@@ -586,14 +629,44 @@ class Session:
                 else:
                     self.reason = f"{NAMES[plan]} 구독을 더 쓸 수 없고 다른 구독 계정도 API 키도 없습니다: {exc}"
                     self.log(f"  {self.reason} — AI 판독·검증을 멈추고 검증 대상은 저장합니다.{again}")
-        _notify(self)
+        self._changed = True                           # not here: the lock is held, and the window asks the other connections
 
-    # ---- the user's [다음 구독으로 넘기기] ----
+    def keep_choice(self) -> None:
+        """What the person chose earlier in this run holds for its later rounds too."""
+        choice = chosen()
+        if choice == "local":
+            self.local = True
+        elif choice == "api" and self._api_offered():
+            if not self._api_left():
+                self.api = self.spare
+            self.plan, self._stay = None, True
+        elif choice in PLANS and choice not in exhausted() and status(choice)["usable"]:
+            self.plan, self._stay = choice, True
+
+    # ---- the user's [읽는 계정 바꾸기] ----
     def switch(self, target=None, *, subscription_only=False) -> str:
-        """Stop the plan in use and connect to `target` (a plan or "api"); None, or a target that
+        """Stop the plan in use and connect to `target` (a plan, "api", or "local" for no AI at all); None, or a target that
         cannot be used, takes the next one in order. Returns what happened, for the window."""
+        if target in ("api", "local"):
+            subscription_only = False
         with self._lock:
-            old = self.plan
+            old, was_local, before = self.plan, self.local, self.describe()
+            if target == "local":
+                if was_local:
+                    return "이미 로컬 엔진으로만 읽고 있습니다."
+                self.local = True
+                _choose("local")
+                self.plan = self._client = None
+                self._stop_running()
+                self.switches.append({"from": old or "api", "to": "local", "reason": "사용자가 넘김", "by": "user"})
+                message = f"{before} 사용을 멈추고 남은 쪽은 로컬 엔진의 글로 만듭니다. 다시 AI를 고르면 그 뒤의 쪽부터 AI가 읽습니다."
+                self.log("  [읽는 계정 바꾸기] " + message)
+            elif target == "api" and (old is not None or was_local) and not self._api_left() and self._api_offered():
+                self.api = self.spare                      # the person's own choice, though automatic use is off
+        if target == "local":
+            _notify(self)
+            return message
+        with self._lock:
             if subscription_only:
                 if target == old and target is not None:
                     return f"이미 {NAMES[old]} 구독에 연결되어 있습니다."
@@ -602,38 +675,40 @@ class Session:
                 if self.should_stop() or (_active is not self and self not in _team):
                     return "작업이 중지되어 구독을 전환하지 않았습니다."
             if old is not None:
-                mark_exhausted(old, "사용자가 넘김")
+                mark_exhausted(old, LEFT)
             note = ""
-            chosen = None
+            going = None
             if subscription_only:
                 release(target)
-                chosen = target
+                going = target
             elif target in PLANS and target != old:
                 state = status(target, refresh=True)
                 if state["usable"]:
-                    release(target)                        # chosen by hand: try it again even if it failed earlier
-                    chosen = target
+                    release(target)                        # going by hand: try it again even if it failed earlier
+                    going = target
                 else:
                     note = f"{NAMES[target]} 구독은 쓸 수 없어({state.get('reason') or '로그인 필요'}) 순서대로 고릅니다. "
-            elif target == "api" and old is not None:
+            elif target == "api" and (old is not None or was_local):
                 if self._api_left():
-                    chosen = "api"
+                    going = "api"
                 else:
                     note = "API 키가 없거나 이번 실행 호출 상한에 닿아 순서대로 고릅니다. "
-            if chosen is None:
-                chosen = pick(self.requested)[0] or ("api" if old is not None and self._api_left() else None)
-            if chosen is None and old is None:
+            if going is None:
+                going = pick(self.requested)[0] or ("api" if (old is not None or was_local) and self._api_left() else None)
+            if going is None and old is None:
                 return note + "넘길 구독 계정이 없습니다. 지금 연결을 그대로 씁니다."
-            if chosen is None and old is not None:
+            if going is None and old is not None:
                 release(old)                                # nothing to go to: keep the plan in use
                 return note + f"넘길 구독 계정도 API 키도 없어 {NAMES[old]} 구독을 그대로 씁니다."
-            self.plan = None if chosen == "api" else chosen
+            self.plan = None if going == "api" else going
+            self.local = False
+            _choose(going)
             self._stay = True                               # the person's choice: no coming back on its own
             self._client = None
             self._stop_running()
-            self.switches.append({"from": old or "api", "to": chosen, "reason": "사용자가 넘김", "by": "user"})
-            message = note + f"{NAMES[old] + ' 구독을' if old else 'API 키를'} 멈추고 {self.describe()}에 연결합니다."
-            self.log("  [다음 구독으로 넘기기] " + message)
+            self.switches.append({"from": old or ("local" if was_local else "api"), "to": going, "reason": "사용자가 넘김", "by": "user"})
+            message = note + f"{NAMES[old] + ' 구독을' if old else '로컬 엔진만 쓰기를' if was_local else 'API 키를'} 멈추고 {self.describe()}에 연결합니다."
+            self.log("  [읽는 계정 바꾸기] " + message)
         _notify(self)
         return message
 
@@ -735,6 +810,21 @@ _team: list = []          # the other plans' sessions of a split run
 ON_CHANGE = None          # the GUI sets a callable(state dict or None) while a run is going
 
 
+_chosen = None                           # by the person during this run: a plan, "api" or "local"; its later rounds keep it
+
+
+def _choose(value) -> None:
+    global _chosen
+    _chosen = value
+
+
+def chosen(*value):
+    """What the person chose with [바꾸기] in this run, or None; chosen(None) forgets it."""
+    if value:
+        _choose(value[0])
+    return _chosen
+
+
 def activate(session: Session, team=()) -> None:
     global _active, _team
     _active, _team = session, [member for member in team if member is not session]
@@ -770,13 +860,14 @@ def state() -> dict | None:
 
 
 def switch(target=None, *, after_pending=False, subscription_only=False) -> str:
-    """[다음 구독으로 넘기기]: switch the running connection (see Session.switch); the other sessions
+    """[읽는 계정 바꾸기]: switch the running connection (see Session.switch); the other sessions
     of a split run that are on the same plan leave it too."""
     session = _active
     if session is None:
         return "지금 구독 계정으로 연결된 실행이 없습니다."
-    old = session.plan
-    team = [member for member in _team if old is not None and member.plan == old]
+    old, was_local = session.plan, session.local
+    team = [member for member in _team if member is not session and (
+        target == "local" or was_local and member.local or old is not None and member.plan == old)]
     with ExitStack() as stack:
         if after_pending:
             for member in [session, *team]:
@@ -786,9 +877,9 @@ def switch(target=None, *, after_pending=False, subscription_only=False) -> str:
         if _active is not session or session.should_stop():
             return "작업이 끝나거나 중지되어 구독을 전환하지 않았습니다."
         message = session.switch(target, subscription_only=subscription_only)
-        if old is not None and session.plan != old:
+        if old is not None and session.plan != old or session.local != was_local:
             for member in team:
-                if member.plan == old:
+                if member.local != session.local or member.plan == old:
                     member.switch(target, subscription_only=subscription_only)
     return message
 

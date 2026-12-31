@@ -121,7 +121,7 @@ def test_chatgpt_returns_to_page_distribution_before_local_wait_expires(monkeypa
     monkeypatch.setattr(chatgpt_subscription, "quota_available", read_quota)
     subscriptions.reset_exhausted()
     sessions = {plan: subscriptions.Session(plan, log=log) for plan in subscriptions.PLANS}
-    sessions["chatgpt"].plan = "claude"
+    sessions["chatgpt"].plan = "gemini"
     subscriptions.mark_exhausted("chatgpt", "limit", 2400, kind="limit")
     workers = _AiWorkers(
         [{"plan": plan, "session": session, "reader": None, "pages": 1} for plan, session in sessions.items()],
@@ -130,7 +130,7 @@ def test_chatgpt_returns_to_page_distribution_before_local_wait_expires(monkeypa
     )
     try:
         assert quota_checked.wait(5)
-        for page, plan in enumerate(("gemini", "claude"), 1):
+        for page, plan in enumerate(("claude", "gemini"), 1):
             workers.submit(page, 0, {}, {})
             assert assigned.get(timeout=5) == (page, plan)
         assert subscriptions.resting()[0]["minutes"] == 40
@@ -138,7 +138,7 @@ def test_chatgpt_returns_to_page_distribution_before_local_wait_expires(monkeypa
         quota_restored.set()
         assert rejoined.wait(5)
         assert "chatgpt" not in subscriptions.exhausted()
-        for page, plan in enumerate(("gemini", "chatgpt"), 3):
+        for page, plan in enumerate(("claude", "chatgpt"), 3):
             workers.submit(page, 0, {}, {})
             assert assigned.get(timeout=5) == (page, plan)
         assert sessions["chatgpt"].plan == "chatgpt"
@@ -743,12 +743,12 @@ class LocalFirstTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.record()["local_first"]["review"]["status"], "pending")
 
-    def test_subscription_mode_without_sign_in_never_uses_a_key_even_with_legacy_flag(self):
+    def test_subscription_mode_without_sign_in_and_without_page_reading_uses_no_key(self):
         from yeone_ocr import claude_subscription as subscription
         self.confidence = 20
         with patch.object(subscription, "status", return_value={"usable": False, "reason": "로그인 필요"}):
             self.assertEqual(command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "off",
-                                               "--local-ai-api-fallback")), 4)
+                                               "--no-local-ai-api-fallback")), 4)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.record()["local_first"]["review"]["status"], "pending")
 
@@ -792,7 +792,7 @@ class LocalFirstTests(unittest.TestCase):
         self.assertEqual(self.record()["local_first"]["review"]["status"], "reviewed")
         self.assertTrue(any("ChatGPT 구독으로 넘어갑니다" in line for line in logs))
 
-    def test_last_plan_at_limit_preserves_pending_review_and_never_uses_present_api_key(self):
+    def test_last_plan_at_limit_preserves_pending_review_and_leaves_the_key_alone_unless_allowed(self):
         from yeone_ocr import claude_subscription
         self.confidence = 20
         seen = []
@@ -800,7 +800,7 @@ class LocalFirstTests(unittest.TestCase):
         with patch.object(claude_subscription, "SubscriptionClient", return_value=self._limited(seen)), \
                 patch.object(claude_subscription, "status", return_value=signed_in):
             self.assertEqual(command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "off",
-                                               "--local-ai-api-fallback", "--local-ai-batch", "1", "--local-ai-detail-tile", "0")), 4)
+                                               "--local-ai-batch", "1", "--local-ai-detail-tile", "0")), 4)
         self.assertEqual((seen, self.calls), (["claude"], []))
         self.assertEqual(self.record()["local_first"]["review"]["status"], "failed")
 
@@ -1109,32 +1109,32 @@ class LocalFirstTests(unittest.TestCase):
         from yeone_ocr.local_first import _prefer_measured_plan
         fake = SimpleNamespace(log=lambda _text: None)
         with patch.object(subscriptions, "status", return_value={"usable": True}):
-            args = self.args("--local-ai-auth", "subscription")
+            args = self.args("--local-ai-split", "--local-ai-auth", "subscription")
             _prefer_measured_plan(args, fake)
             self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False))
-            args = self.args("--local-ai-auth", "subscription", "--local-ai-level", "precise")
+            args = self.args("--local-ai-split", "--local-ai-auth", "subscription", "--local-ai-level", "precise")
             _prefer_measured_plan(args, fake)
             self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False))
-            args = self.args("--local-ai-auth", "subscription", "--local-ai-plan", "gemini")
+            args = self.args("--local-ai-split", "--local-ai-auth", "subscription", "--local-ai-plan", "gemini")
             _prefer_measured_plan(args, fake)
             self.assertTrue(args.local_ai_split)
             # Without page reading the plans only check spans: the same first choice, the same named plan.
             for options in (("--local-ai-page", "off"), ("--local-review-only",)):
                 for sign_in in (("--local-ai-auth", "subscription"), ("--local-ai-auth", "auto")):        # the window names it, a command need not
-                    args = self.args(*sign_in, *options)
+                    args = self.args("--local-ai-split", *sign_in, *options)
                     _prefer_measured_plan(args, fake)
                     self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False), options)
-                args = self.args("--local-ai-auth", "subscription", *options)
+                args = self.args("--local-ai-split", "--local-ai-auth", "subscription", *options)
                 _prefer_measured_plan(args, fake)
                 self.assertEqual((args.local_ai_plan, args.local_ai_split), ("claude", False), options)
-                args = self.args("--local-ai-auth", "subscription", "--local-ai-plan", "chatgpt", *options)
+                args = self.args("--local-ai-split", "--local-ai-auth", "subscription", "--local-ai-plan", "chatgpt", *options)
                 _prefer_measured_plan(args, fake)
                 self.assertEqual((args.local_ai_plan, args.local_ai_split), ("chatgpt", True), options)
-            args = self.args("--local-ai-auth", "subscription", "--local-ai-page", "off", "--no-local-ai-review")
+            args = self.args("--local-ai-split", "--local-ai-auth", "subscription", "--local-ai-page", "off", "--no-local-ai-review")
             _prefer_measured_plan(args, fake)
             self.assertTrue(args.local_ai_split)
         with patch.object(subscriptions, "status", return_value={"usable": False}):
-            args = self.args("--local-ai-auth", "subscription", "--local-ai-page", "off")
+            args = self.args("--local-ai-split", "--local-ai-auth", "subscription", "--local-ai-page", "off")
             _prefer_measured_plan(args, fake)
             self.assertEqual((args.local_ai_plan, args.local_ai_split), (None, True))
 
@@ -1175,17 +1175,18 @@ class LocalFirstTests(unittest.TestCase):
                 patch.object(gemini_quota, "inventory", return_value={"models": []}), \
                 patch.object(local_first, "_wait_for_limit", side_effect=waiting), \
                 patch.object(cli, "log", side_effect=lambda text, *a, **k: said.append(str(text))):
-            code = command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer", "--local-ai-level", level, *options))
+            code = command(self.args("--local-ai-auth", "subscription", "--local-ai-page", "prefer", "--local-ai-level", level,
+                                     "--local-ai-limit", "provisional", *options))
         return code, asked, "\n".join(said)
 
     def test_a_page_read_provisionally_at_the_limit_is_read_again_in_the_same_run(self):
         self.recognized_text = self.CLAUDE
         first = []
         code, asked, said = self._claude_limit(claude=[None, self.CLAUDE], between=lambda: first.append(self.record()))
-        self.assertEqual((code, asked), (0, ["claude", "gemini", "chatgpt", "claude"]))
-        self.assertEqual(self._body(first[0]), self.CLAUDE.replace("宙", "宇"))       # a document meanwhile
+        self.assertEqual((code, asked), (0, ["claude", "chatgpt", "gemini", "claude"]))
+        self.assertEqual(self._body(first[0]), self.CLAUDE.replace("荒", "流"))       # a document meanwhile
         self.assertEqual(first[0]["local_first"]["review"]["status"], "pending")
-        self.assertEqual(first[0]["local_first"]["ai_page"]["provisional"], ["Antigravity", "ChatGPT"])
+        self.assertEqual(first[0]["local_first"]["ai_page"]["provisional"], ["ChatGPT", "Gemini"])
         red = {i for g in first[0]["local_grades"] for i in range(g["start"], g["end"])}
         self.assertTrue({5, 7} <= red)                                    # where the two plans read otherwise
         record = self.record()
@@ -1196,7 +1197,7 @@ class LocalFirstTests(unittest.TestCase):
     def test_a_weekly_limit_ends_the_run_and_the_next_one_reads_only_with_the_measured_plan(self):
         self.recognized_text = self.CLAUDE
         code, asked, said = self._claude_limit(claude=[None], seconds=3 * 86400)
-        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt"]))
+        self.assertEqual((code, asked), (4, ["claude", "chatgpt", "gemini"]))
         self.assertIn("다시 실행하면", said)
         code, asked, _said = self._claude_limit(claude=[None], seconds=3 * 86400)
         self.assertEqual((code, asked), (4, ["claude"]))                  # still closed: the stored readings are used
@@ -1211,8 +1212,8 @@ class LocalFirstTests(unittest.TestCase):
     def test_finishing_with_another_plan_does_not_come_back(self):
         self.recognized_text = self.CLAUDE
         _code, asked, _said = self._claude_limit("--local-ai-limit", "other", claude=[None], seconds=9999)
-        self.assertEqual(asked.count("claude"), 1)
-        self.assertIn("gemini", asked)
+        self.assertEqual((asked.count("claude"), asked[1]), (1, "chatgpt"))
+        self.assertNotIn("gemini", asked)
 
     def test_a_page_corrected_while_waiting_is_left_to_the_person(self):
         self.recognized_text = self.CLAUDE
@@ -1223,7 +1224,7 @@ class LocalFirstTests(unittest.TestCase):
             project.set_text(1, text.replace("天", "夫"))
             project.save()
         code, asked, _said = self._claude_limit(claude=[None, self.CLAUDE], between=correct)
-        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt"]))        # not asked again, not called finished
+        self.assertEqual((code, asked), (4, ["claude", "chatgpt", "gemini"]))        # not asked again, not called finished
         self.assertIn("夫", ComparisonProject.load(self.record()["local_first"]["project_path"]).text(1))
         first = self.record()["local_first"]
         self.assertEqual(first["review"]["status"], "needs-local-review")
@@ -1250,20 +1251,20 @@ class LocalFirstTests(unittest.TestCase):
     def test_one_page_that_times_out_does_not_send_the_next_pages_to_other_plans(self):
         self._two_pages()
         code, asked, _said = self._claude_limit("--local-ai-pages", "1", claude=[TimeoutError("t"), self.CLAUDE, TimeoutError("t")])
-        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt", "claude", "claude"]))   # once more, then left for the next run
+        self.assertEqual((code, asked), (4, ["claude", "chatgpt", "gemini", "claude", "claude"]))   # once more, then left for the next run
         self.assertEqual([self.record(n)["local_first"]["review"]["status"] for n in (1, 2)], ["pending", "reviewed"])
 
     def test_the_limit_is_kept_to_with_the_span_review_switched_off(self):
         self.recognized_text = self.CLAUDE
         code, asked, _said = self._claude_limit("--no-local-ai-review", claude=[None, self.CLAUDE])
-        self.assertEqual(asked, ["claude", "gemini", "chatgpt", "claude"])
+        self.assertEqual(asked, ["claude", "chatgpt", "gemini", "claude"])
         self.assertEqual((code, self._body(self.record())), (0, self.CLAUDE))
 
     def test_after_the_wait_only_the_pages_the_limit_left_are_read(self):
         self._two_pages()
         self._claude_limit("--pages", "1", claude=[None], seconds=3 * 86400)
         code, asked, _said = self._claude_limit("--local-resume", "continue", claude=[None, self.CLAUDE])
-        self.assertEqual((code, asked), (4, ["claude", "gemini", "chatgpt", "claude"]))
+        self.assertEqual((code, asked), (4, ["claude", "chatgpt", "gemini", "claude"]))
         self.assertEqual([self.record(n)["local_first"]["review"]["status"] for n in (1, 2)], ["pending", "reviewed"])
 
     def test_the_last_round_is_not_followed_by_a_wait(self):
@@ -1517,7 +1518,7 @@ class LocalFirstTests(unittest.TestCase):
         """1.2.85 handed most of these pages to the other plans although Claude was free."""
         from yeone_ocr import local_options
         with patch.object(local_options, "is_blank", return_value=False):        # the drawn test page has almost no ink
-            answered, logs = self._split_run("--ocr-strategy", "local-fast-review", plans=("gemini", "chatgpt", "claude"))
+            answered, logs = self._split_run("--ocr-strategy", "local-fast-review", "--local-ai-split", plans=("gemini", "chatgpt", "claude"))
         self.assertEqual({name for name, _ in answered}, {"claude"})
         self.assertFalse(any("쪽 나눠 보내기: " in line or "AI 담당 계정" in line for line in logs))
         self.assertTrue(any("Claude 구독이 먼저 맡습니다" in line for line in logs))

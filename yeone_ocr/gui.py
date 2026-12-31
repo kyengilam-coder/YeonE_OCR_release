@@ -13,7 +13,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from . import __version__
 from . import gui_workspace as workspace
 from .gui_result_versions import ResultNavigation
-from .result_versions import OutputRun, latest_document, review_summary
+from .result_versions import OutputRun, review_summary
 from .progress import NO_ETA, STAGE_NAMES, Tracker, fmt_duration, fmt_elapsed
 from .providers import DEFAULT_MODELS, PROVIDER_LABELS, ENV_KEYS, KEY_URLS
 from .presets import (ALIASES, BUILTIN, DEFAULT_PRESET, PresetError, export_builtin, load_preset, preset_choices, preset_label,   # 표준 라이브러리만 — 창이 바로 뜬다
@@ -35,24 +35,30 @@ PACKAGES = [("pymupdf", "pymupdf>=1.24,<2"), ("PIL", "pillow"), ("numpy", "numpy
 DEFAULTS = {"pages": "", "print_offset": "", "upscale": "2", "reader": "gemini", "model": "gemini-3.1-pro-preview",
             "api_key": "", "second_pass": True, "docx": False, "textlayer_pdf": False, "layout": "flow", "hwpx_auto_layout": True, "hwpx_editor_ai": True, "template": "", "bold_split": True, "preset": DEFAULT_PRESET, "context_model": True, "join_pages": True, "force": False, "highlight": True, "page_breaks": True,
             "hwpx_body_pt": 11.5, "hwpx_line_percent": 165, "hwpx_publication_review_colors": False,
-            "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, "collate_vertical": False,
+            "prices": {}, "fx_krw": "", "workers": 8, "second_model": "auto", "checkpoint": 20, "use_cache": True, "second_thinking_low": True, "adjudicate_blind": False, "skip_any_model": True, "check_list": "none", "last_pdf": "", "hwpx": "", "collate_pdf": "", "anchor_source": "auto", "heading_styles": "", "collate_policy": "sure", "collate_memo": "none", "memo_mode": "none", "context_hint": True, 
             "chunk_lines": 8, "media_res": "high", "mode": "auto", "image_mode": "auto", "advanced_open": False, "details_open": False, "auto_update": True,
             "normalize_traditional": True, "normalize_yun": True, "normalize_punctuation": True, "normalize_korean_forms": True, "punctuation_rules": "", "hanja_rules": "",
             "ocr_strategy": "local-first", "local_profile": "traditional", "local_ai_review": True, "local_ai_max_calls": 20,
             "simple_display": False, "local_columns": True, "local_line_verification": False, "local_easyocr": False,
             "local_gpu_engines": None,                              # None: YEONE_OCR_GPU_ENGINES 를 따름(기본 켬)
             "local_engine_parallel": 0,
-            "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": False, "gemini_subscription_model": "", "local_resume": "unfinished",
-            "local_ai_parallel": 3, "local_ai_split": True, "local_ai_pages": 8, "book_queue": [], "local_ai_level": "economy", "local_ai_pen": False, "local_ai_limit": "provisional",
+            "local_ai_subscription": True, "local_ai_plan": "auto", "local_ai_api_fallback": True, "gemini_subscription_model": "", "local_resume": "unfinished",
+            "local_ai_parallel": 3, "local_ai_split": False, "local_ai_pages": 8, "book_queue": [], "local_ai_level": "economy", "local_ai_pen": False, "local_ai_limit": "other", "settings_more": False,
             "simple_view": True}                                    # 간단히 보기(원본 → 인식 → 결과만) — 명령 띠의 '자세히'로 끈다
-OCR_STRATEGY_LABELS = {"local-first": "로컬 먼저 · 설정에 따라 AI 판독·검증",
-                       "local-fast": "빠른 로컬 OCR · AI 사용 안 함",
-                       "local-fast-review": "빠른 로컬 OCR · AI 선별 검증 병행",
-                       "ai-full": "AI 전체 쪽 판독 (기존 방식)"}
-AI_PLAN_LABELS = {"auto": "자동 (Claude → Antigravity → ChatGPT)", "gemini": "Antigravity (Google 계정)",
+OCR_STRATEGY_LABELS = {"local-first": "AI 계정으로 읽기 (추천)",
+                       "local-plans": "로컬 엔진 + AI 계정으로 읽기",
+                       "local-fast-review": "빠르게 읽기 · 의심 글자만 AI 확인",
+                       "local-fast": "로컬 엔진만 · AI 안 씀",
+                       "ai-full": "API 키로만 읽기 · 요금 청구 (예전 방식)"}
+OCR_STRATEGY_NOTES = {"local-first": "Claude → ChatGPT → Gemini 구독 → API 키 → 로컬 엔진 순서로, 앞의 것을 쓸 수 없을 때 다음으로 넘어갑니다",
+                      "local-plans": "설치된 로컬 엔진을 모두 돌리고 구독 계정(Claude → ChatGPT → Gemini)이 원본을 읽어 견줍니다 · 느리지만 의심 표시가 촘촘함 · API 요금 없음",
+                      "local-fast-review": "로컬 엔진이 읽고 의심스러운 곳만 구독 계정이 봅니다 · 사용량이 적지만 틀린 글자가 더 많음",
+                      "local-fast": "이 PC의 엔진만 씁니다 · 인터넷과 AI를 쓰지 않음 · 틀린 글자가 훨씬 많음",
+                      "ai-full": "구독 계정을 쓰지 않고 API 키로 모든 쪽을 읽습니다 · 쪽마다 요금이 청구됨"}
+AI_PLAN_LABELS = {"auto": "자동 (Claude → ChatGPT → Gemini)", "gemini": "Gemini (Google 계정 · Antigravity)",
                   "chatgpt": "ChatGPT (Codex CLI)", "claude": "Claude (Claude Code)"}
 AI_LEVEL_LABELS = {"economy": "절약 · 쪽마다 한 번", "precise": "정밀 · 두 번 읽고 확대 확인"}
-AI_LIMIT_LABELS = {"provisional": "임시로 읽고, 풀리면 다시 읽기", "wait": "풀릴 때까지 기다리기", "other": "다른 구독으로 끝내기"}
+AI_LIMIT_LABELS = {"other": "다음 계정으로 이어 읽기 (추천)", "provisional": "임시로 읽고, 풀리면 다시 읽기", "wait": "풀릴 때까지 기다리기"}
 RESUME_LABELS = {'unfinished': '남은 쪽 OCR + 보류 검증', 'continue': '기록 없는 쪽만 OCR',
                  'all': '기존 기록 전체 점검 후 OCR'}
 RESUME_CHOICES = tuple(RESUME_LABELS.values())
@@ -62,9 +68,9 @@ RESUME_TIP = ("판독 기록이 있는 쪽(중간에 멈춘 실행)을 어떻게
               "남은 쪽 OCR + 보류 검증: 기록 없는 쪽을 읽으면서 보류·실패한 자동 검증도 확인합니다. "
               "기록 없는 쪽만 OCR: 같은 원본의 기존 판독 기록과 보류 상태를 유지합니다. "
               "기존 기록 전체 점검 후 OCR: 기존 판독의 상태와 조건을 확인한 뒤 이어갑니다. 완료 응답은 재사용합니다.")
-SETUP_LABELS = {"gemini": "Antigravity (Google 계정)", "chatgpt": "ChatGPT (Codex CLI)", "claude": "Claude (Claude Code)"}   # 설치·로그인 줄
-AI_NEXT_AUTO = "자동(순서대로)"                                     # 진행 카드 [다음 구독으로 넘기기] 옆 — 고르지 않으면 정해진 순서
-AI_TARGET_LABELS = {"claude": "Claude 구독", "chatgpt": "ChatGPT 구독", "gemini": "Antigravity 구독", "api": "API 키"}
+SETUP_LABELS = {"claude": "Claude (Claude Code)", "chatgpt": "ChatGPT (Codex CLI)", "gemini": "Gemini (Google 계정 · Antigravity)"}   # 설치·로그인 줄
+AI_NEXT_AUTO = "자동(순서대로)"                                     # 진행 카드 [바꾸기] 옆 — 고르지 않으면 정해진 순서
+AI_TARGET_LABELS = {"claude": "Claude 구독", "chatgpt": "ChatGPT 구독", "gemini": "Gemini 구독", "api": "API 키 (요금 청구)", "local": "로컬 엔진 (AI 안 씀)"}
 
 
 def _label_key(labels: dict, shown: str):
@@ -103,8 +109,8 @@ PDF에서 편집용 HWPX와 문자 PDF 만들기
 [이미지 OCR]에서는 이미지를 끌어놓거나 원본 영역을 누르고 Ctrl+V로 캡처를 붙입니다. 인식할 쪽을 체크하고 [OCR 시작]을 누릅니다. [순서 편집] → [새 묶음 적용]은 원본을 보존하고 새 PDF를 만듭니다.
 [책갈피 OCR]에서는 PDF와 HWPX를 고른 뒤 [구획 색인]으로 대응하는 문단을 찾습니다. 구획을 골라 [나란히 대조·편집]하거나 [HWPX 전체 교정]으로 한 권을 처리합니다.
 [편집 도구]와 [검수 도구], [진행 상세]는 개별적으로 열고 닫을 수 있습니다. Ctrl+O로 현재 탭의 원본을 선택하고 Alt+M으로 메뉴를 엽니다.
-[문서 내보내기]에서 검색·복사 가능한 문자 PDF를 만듭니다. [설정] → [자동 교정]에서 HWPX에 적용할 표기 규칙을 선택합니다.
-설치된 로컬 엔진만으로 판독하려면 [설정]에서 [구독 계정 판독]과 [로컬 뒤 AI 검증]을 모두 끄십시오. [자세히]에서 비용 장부와 단계별 도구를 볼 수 있습니다.
+[문서 내보내기]에서 검색·복사 가능한 문자 PDF를 만듭니다. [설정] → [글자 교정]에서 HWPX에 적용할 표기 규칙을 선택합니다.
+읽는 순서는 Claude → ChatGPT → Gemini 구독 → API 키 → 로컬 엔진입니다. 읽는 중에는 진행 카드의 [바꾸기]로 다른 계정·API·로컬 엔진으로 바꿀 수 있습니다. AI 없이 읽으려면 [설정] → [읽는 방법]에서 「로컬 엔진만」을 고르십시오. [자세히]에서 비용 장부와 단계별 도구를 볼 수 있습니다.
 """
 
 
@@ -165,12 +171,14 @@ def upgrade_config(cfg: dict, raw: dict | None = None) -> dict:
         mm = "none"
     cfg["memo_mode"] = mm
     cfg["memo_display_version"] = memo_version if memo_current else 1
-    split_version = raw.get("local_ai_split_version", 0)
-    if not (isinstance(split_version, int) and split_version >= 1):
-        cfg["local_ai_split"] = True                          # 1.2.9: 쪽 나눠 보내기 기본 켬 — 1.2.8 의 저장된 '끔'(기본값)은 한 번만 켬으로. 이후 직접 끈 값은 보존
-    cfg["local_ai_split_version"] = 1
     if not isinstance(cfg.get("local_ai_split"), bool):
-        cfg["local_ai_split"] = True
+        cfg["local_ai_split"] = DEFAULTS["local_ai_split"]
+    if raw.get("reading_order_version") != 1:                 # 1.2.100: Claude → ChatGPT → Gemini → API → 로컬. 저장된 값은 한 번만 옮기고, 그 뒤에 고른 값은 보존
+        for key in ("local_ai_limit", "local_ai_split", "local_ai_api_fallback", "local_ai_plan"):
+            cfg[key] = DEFAULTS[key]
+        if cfg.get("ocr_strategy") in ("ai-full", "local-fast-review"):
+            cfg["ocr_strategy"] = DEFAULTS["ocr_strategy"]
+    cfg["reading_order_version"] = 1
     if cfg.get("media_res") not in MRES_LABELS:
         cfg["media_res"] = DEFAULTS["media_res"]
     cfg["speed_defaults"] = SPEED_DEFAULTS_VERSION
@@ -437,7 +445,7 @@ def result_dir_for(pdf: str) -> Path:
 
 def work_dir_for(pdf: str) -> Path:
     """작업 폴더(명령의 --work — 판독 기록·쪽 이미지·책별 설정 등): 결과 폴더 안의 '작업자료'. 이전 판이 작업 자료를 결과 폴더 맨 위에 펼쳐 둔
-    책은 그 자리 그대로 쓴다(저절로 옮기지 않는다 — [메뉴] → [결과 열기] → [결과 폴더 정리]로 옮긴다)."""
+    책은 그 자리 그대로 쓴다(저절로 옮기지 않는다 — [메뉴] → [고급] → [결과 폴더 정리]로 옮긴다)."""
     return work_dir_in(result_dir_for(pdf))
 
 
@@ -453,10 +461,6 @@ TIDY_ASK = ("이 책의 결과 폴더에는 이전 판의 작업 폴더(판독 �
             "· 같은 폴더 안에서 이름만 옮깁니다(복사·삭제 없음). 판독 기록은 그대로 이어 씁니다.\n"
             "· 옮긴 뒤에는 1.1.0 이하의 이전 판이 이 폴더의 판독 기록을 찾지 못합니다(이전 판으로 열면 처음부터 다시 판독합니다).\n"
             "· 결과 폴더의 파일이 다른 프로그램에 열려 있으면 옮기지 못합니다 — 닫고 다시 누르십시오.")
-
-
-def latest_result_hwpx(pdf: str, work: Path) -> Path | None:
-    return latest_document(pdf, work, '.hwpx')
 
 
 def ocr_input_config(cfg: dict) -> tuple[dict, int]:
@@ -2048,7 +2052,14 @@ class App(ResultNavigation, tk.Tk):
         self.select_tab(self._last_ocr_tab)
 
     # ---------- 간단히 보기 ↔ 자세히 보기 ----------
-    SET_RAIL = (("read", "인식"), ("ai", "AI 판독기"), ("book", "이 책"), ("docs", "문서 만들기"), ("auto", "자동 교정"), ("collate", "책갈피 교정"))
+    SET_RAIL = (("read", "읽는 방법"), ("ai", "AI 계정"), ("book", "이 책"), ("docs", "문서 만들기"), ("auto", "글자 교정"), ("collate", "책갈피 교정"))
+    # 간단히 보기에서 [고급 설정 보기]를 눌러야 나오는 줄(_set_rows 의 열쇠). 값은 숨겨도 그대로 쓴다.
+    SET_MORE = {"read": ("local_columns", "local_line_verification", "local_easyocr", "local_gpu_engines", "local_engine_parallel", "force"),
+                "ai": ("local_ai_subscription", "ai_level", "ai_pen", "ai_limit", "ai_split", "ai_pages", "current_subscription",
+                       "local_review", "ai_parallel", "suspects", "blind", "skipany"),
+                "book": ("book_styles", "reference_hwpx", "yu_policy", "preset", "bold"),
+                "docs": ("simple", "ctx", "memo", "checklist", "pb", "join"),
+                "auto": ("punc", "hanja", "ctxmodel")}
 
     def _simple(self) -> bool:
         """간단히 보기인가. 시험의 가짜 창(변수 없음)은 자세히 보기로 본다 — 예전 화면 그대로."""
@@ -2085,6 +2096,7 @@ class App(ResultNavigation, tk.Tk):
             except (AttributeError, tk.TclError):
                 pass
         self._set_two = None
+        App._fold_settings(self)
         App._layout_settings(self)
         if d.get("_cards_ready"):
             App._sync_book_card(self, self._active_input)
@@ -2113,7 +2125,7 @@ class App(ResultNavigation, tk.Tk):
         return post_menu(self)
 
     def open_advanced_tools(self) -> None:
-        """[메뉴] → [보기·설정] → 고급 도구: 간단히 보기라면 자세히 보기로 바꾸고 고급 도구 카드를 펼친다(이미 펼쳐져 있으면 접는다)."""
+        """[메뉴] → [고급] → 고급 도구: 간단히 보기라면 자세히 보기로 바꾸고 고급 도구 카드를 펼친다(이미 펼쳐져 있으면 접는다)."""
         if App._simple(self):
             self.set_simple_view(False)
             if self.v_adv.get():
@@ -2136,19 +2148,112 @@ class App(ResultNavigation, tk.Tk):
         except (AttributeError, tk.TclError):
             pass
 
+    def toggle_settings_more(self) -> None:
+        self.cfg["settings_more"] = not self.cfg.get("settings_more", False)
+        write_config(self)
+        App._fold_settings(self)
+
+    def _fold_settings(self) -> None:
+        """간단히 보기의 설정 탭: SET_MORE 의 줄과, 줄이 하나도 남지 않은 묶음 머리를 접는다. 자세히 보기이거나 [고급 설정 보기]를 눌렀으면 모두 보인다."""
+        d = vars(self)
+        folds = d.get("_set_folds")
+        if not folds:
+            return
+        simple = App._simple(self)
+        full = not simple or bool(self.cfg.get("settings_more", False))
+        for key, fold in folds.items():
+            for widget, _options in fold["order"]:
+                widget.pack_forget()
+            for widget, options in fold["order"]:
+                if full or widget not in fold["more"]:
+                    widget.pack(**options)
+            button = fold["button"]
+            button.configure(text="고급 설정 접기 ▴" if full else f"고급 설정 {fold['count']}개 보기 ▾")
+            (button.pack if simple else button.pack_forget)(**({"anchor": "w", "pady": (self.px(10), self.px(4))} if simple else {}))
+        if d.get("details") is not None:
+            if full:
+                App._apply_details(self); self.b_details.grid()
+            else:
+                self.details.pack_forget(); self.b_details.grid_remove()
+
+    def _make_folds(self) -> None:
+        """설정 줄을 다 만든 뒤 한 번: 섹션마다 놓인 차례와 접을 것을 적어 둔다."""
+        R = self._set_rows
+        self._set_folds = {}
+        for key, names in self.SET_MORE.items():
+            body = self._set_sections[key]["body"]
+            rows = {R[name]["frame"] for name in R if R[name]["frame"].master is body}
+            more = {R[name]["frame"] for name in names}
+            order = []
+            for widget in body.pack_slaves():
+                if widget is vars(self).get("details"):
+                    continue                                             # _apply_details 가 넣고 뺀다
+                options = widget.pack_info(); options.pop("in", None)
+                order.append((widget, options))
+            head, kept = None, False
+            for widget, _options in [*order, (None, None)]:              # 줄이 모두 접히는 묶음은 머리도 접는다
+                if widget is None or widget not in rows:
+                    if head is not None and not kept:
+                        more.add(head)
+                    head, kept = widget if getattr(widget, "tag", "") != "" else None, False
+                elif widget not in more:
+                    kept = True
+            if key == "book":
+                more.add(self._book_adv.master)
+            button = ttk.Button(self._set_sections[key]["card"], text="", command=lambda: App.toggle_settings_more(self), style="Toggle.TButton", cursor="hand2")
+            self._set_folds[key] = {"order": order, "more": more, "count": len(names) + (key == "book"), "button": button}
+        App._fold_settings(self)
+
     def _ai_summary(self) -> str:
         """실행 카드·설정 요약의 AI 연결: 로컬 우선에 구독 계정이 켜져 있으면 실제 차례(구독 → API 키), 아니면 판독기 · 모델."""
-        api = f"{self.v_provider.get()} · {self.v_model.get().strip() or '(모델 없음)'}"
         d = vars(self)
-        if d.get("v_local_ai_subscription") is None or d.get("v_ocr_strategy") is None or not App._local_first(self) \
-                or not self.v_local_ai_subscription.get():
-            return api
+        local = d.get("v_local_ai_subscription") is not None and d.get("v_ocr_strategy") is not None and App._local_first(self)
+        strategy = App._ocr_strategy(self) if local else ""
+        if strategy == "local-fast":
+            return "로컬 엔진만 (AI 안 씀)"
+        if local and not self.v_local_ai_subscription.get():
+            review = d.get("v_local_ai_review")
+            return "로컬 엔진" + (" · 의심 구간만 API 키" if review is not None and review.get() and App._api_keys(self) else "만 (AI 계정 끔)")
+        if not local:
+            return f"{self.v_provider.get()} · {self.v_model.get().strip() or '(모델 없음)'}"
         plan = _label_key(AI_PLAN_LABELS, self.v_local_ai_plan.get()) or "auto"
-        first = "구독 계정(자동)" if plan == "auto" else AI_TARGET_LABELS.get(plan, plan)
-        fallback = d.get("v_local_ai_api_fallback")
-        if fallback is not None and not fallback.get():
-            return f"AI: {first} · API 키는 쓰지 않음"
-        return f"AI: {first} · 안 되면 {self.v_provider.get()} API 키({self.v_model.get().strip() or '모델 없음'})"
+        from .subscriptions import order
+        names = [AI_TARGET_LABELS[name].split()[0] for name in order(plan)]
+        if strategy == "local-first":
+            fallback = d.get("v_local_ai_api_fallback")
+            if fallback is not None and fallback.get() and App._api_keys(self):
+                names.append("API 키")
+            names.append("로컬 엔진")
+        return ("로컬 엔진 + " if strategy == "local-plans" else "") + " → ".join(names)
+
+    def _system_key(self, reader) -> str:
+        """이 PC의 환경 변수에 있던 키. 실행하려고 앱이 넣은 값은 치지 않는다 — 설정에서 지운 키를 다시 쓰지 않게."""
+        lent = vars(self).get("_lent_keys") or {}
+        return next((value for name in ENV_KEYS[reader] if (value := lent[name] if name in lent else os.environ.get(name))), "")
+
+    def _lend_keys(self, keys) -> None:
+        """실행에 쓸 키만 환경 변수에 넣는다. 지난 실행 때 넣은 것은 먼저 원래대로 돌린다."""
+        lent = vars(self).setdefault("_lent_keys", {})
+        for name, before in lent.items():
+            os.environ.pop(name, None)
+            if before is not None:
+                os.environ[name] = before
+        lent.clear()
+        for reader, value in keys.items():
+            name = ENV_KEYS[reader][0]
+            lent[name] = os.environ.get(name)
+            os.environ[name] = value
+
+    def _api_keys(self) -> dict:
+        """{제공사: 키} — 설정에 저장했거나 지금 칸에 적은 것."""
+        cfg = vars(self).get("cfg") or {}
+        keys = {name: str(provider_profile(cfg, name)["api_key"] or "").strip() for name in ENV_KEYS}
+        key, reader = vars(self).get("v_key"), vars(self).get("v_reader")
+        if key is not None and reader is not None and reader.get() in keys:
+            keys[reader.get()] = key.get().strip()
+        for name in ENV_KEYS:
+            keys[name] = keys[name] or App._system_key(self, name)
+        return {name: value for name, value in keys.items() if value}
 
     def _sync_settings_summary(self, *_):
         document = "HWPX + DOCX" if book_option(self, "docx", self.v_docx.get()) else "HWPX"
@@ -2159,8 +2264,7 @@ class App(ResultNavigation, tk.Tk):
             document += " · 내용별" + (f" · 양식 {Path(tpl).name}" if tpl else " · 양식 없음(기본 모양)")
             ref = App.preset_ref(self); lab = preset_label(ref)
             document += " · 짜임 " + (lab.split(" (")[0] if (ref or DEFAULT_PRESET) in BUILTIN or ref in ALIASES else lab)   # 파일은 '(읽지 못함)' 까지 — 실행 전에 보이게
-        strategy = "로컬 먼저 · " if vars(self).get("v_ocr_strategy") is not None and App._local_first(self) else ""
-        self.v_settings_summary.set(f"{strategy}{App._ai_summary(self)} · {self.v_mode.get()} · {document}")
+        self.v_settings_summary.set(f"{App._ai_summary(self)} · {self.v_mode.get()} · {document}")
         scope = "이미지 OCR" if self._active_input == 2 else "일반 OCR"
         self.v_force_scope.set(f"{scope}: 기록 있는 쪽도 다시 판독")
 
@@ -2270,7 +2374,7 @@ class App(ResultNavigation, tk.Tk):
         for variables in self._input_vars.values():
             variables["pdf"].trace_add("write", self._sync_output_location)
 
-        # ---- 설정 탭(디자인 명세 §6.3): 왼쪽 인식 · AI 판독기 · 이 책(끝에 접힌 고급) | 오른쪽 문서 만들기 · 자동 교정 · 책갈피 OCR 교정 ▸ ----
+        # ---- 설정 탭(디자인 명세 §6.3): 왼쪽 읽는 방법 · AI 계정 · 이 책(끝에 접힌 고급) | 오른쪽 문서 만들기 · 글자 교정 · 책갈피 OCR 교정 ▸ ----
         # 변수(설정 열쇠)는 그대로 — 자리만 섹션 줄로 옮겼다(_build_settings_tab)
         self.v_up = tk.StringVar(value=self.cfg["upscale"]); self.v_reader = tk.StringVar(value=self.cfg["reader"])
         self.v_yu_policy=tk.StringVar(value=YU_POLICY_LABELS['classical'])
@@ -2285,16 +2389,15 @@ class App(ResultNavigation, tk.Tk):
         self.v_local_engine_parallel = tk.StringVar(value=str(self.cfg.get('local_engine_parallel') or 0))
         self.v_local_ai_subscription = tk.BooleanVar(value=bool(self.cfg.get("local_ai_subscription", True)))
         self.v_local_ai_plan = tk.StringVar(value=AI_PLAN_LABELS.get(self.cfg.get("local_ai_plan"), AI_PLAN_LABELS["auto"]))
-        self.v_local_ai_api_fallback = tk.BooleanVar(value=False)
-        self.cfg["local_ai_api_fallback"] = False
+        self.v_local_ai_api_fallback = tk.BooleanVar(value=bool(self.cfg.get("local_ai_api_fallback", True)))
         saved_resume = RESUME_LABELS.get(self.cfg.get('local_resume'))
         self.v_local_resume = tk.StringVar(value=saved_resume if saved_resume in RESUME_CHOICES else RESUME_LABELS['unfinished'])
         self.v_local_ai_parallel = tk.StringVar(value=str(self.cfg.get("local_ai_parallel", 3)))
         self.v_local_ai_pen = tk.BooleanVar(value=bool(self.cfg.get("local_ai_pen", False)))
-        self.v_local_ai_split = tk.BooleanVar(value=bool(self.cfg.get("local_ai_split", True)))
+        self.v_local_ai_split = tk.BooleanVar(value=bool(self.cfg.get("local_ai_split", False)))
         self.v_local_ai_pages = tk.StringVar(value=str(self.cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"])))
         self.v_local_ai_level = tk.StringVar(value=AI_LEVEL_LABELS.get(self.cfg.get("local_ai_level"), AI_LEVEL_LABELS["economy"]))
-        self.v_local_ai_limit = tk.StringVar(value=AI_LIMIT_LABELS.get(self.cfg.get("local_ai_limit"), AI_LIMIT_LABELS["provisional"]))
+        self.v_local_ai_limit = tk.StringVar(value=AI_LIMIT_LABELS.get(self.cfg.get("local_ai_limit"), AI_LIMIT_LABELS["other"]))
         self.v_local_ai_max_calls = tk.StringVar(value=str(self.cfg.get("local_ai_max_calls", 20)))
         self._active_reader = self.v_reader.get()
         self.v_provider = tk.StringVar(value=PROVIDER_LABELS[self._active_reader])
@@ -2344,6 +2447,7 @@ class App(ResultNavigation, tk.Tk):
         self._build_book_card(image_tab, 2)
         self._build_collate_tab(tab2)
         self._build_collate_settings(common)                              # 설정 탭의 접힌 책갈피 섹션(교정 정책·메모 변수가 생긴 뒤)
+        App._make_folds(self)
         App._layout_settings(self)
         self.select_tab(0)
         self._build_actions()                                               # 실행 카드·장부(일반·이미지) · 교정 실행 카드(책갈피) · 설정 탭 바닥 줄
@@ -2381,7 +2485,7 @@ class App(ResultNavigation, tk.Tk):
         비용 창 [아니요]로 이번 실행에서 빠지는 것(모델 단계 제목·문맥 교정의 모델 사용)에만."""
         C, P = self.colors, self.px
         PANEL = C["PANEL"]
-        # 갈래 줄(간단히 보기 — 한 번에 한 갈래만): 인식 · AI 판독기 · 이 책 · 문서 만들기 · 자동 교정 · 책갈피 교정(기능별, 작업 차례)
+        # 갈래 줄(간단히 보기 — 한 번에 한 갈래만): 읽는 방법 · AI 계정 · 이 책 · 문서 만들기 · 글자 교정 · 책갈피 교정(기능별, 작업 차례)
         rail = self._set_rail = ttk.Frame(common)
         self.v_set_rail = tk.StringVar(value="read")
         self._lab(rail, "설정", "TITLE", bg="BG").pack(anchor="w", padx=(P(14), 0), pady=(0, P(10)))
@@ -2392,8 +2496,6 @@ class App(ResultNavigation, tk.Tk):
                                  command=lambda: App._set_pick(self))
             rb.pack(fill="x", pady=(0, P(2)))
             self._rail_buttons[key] = rb
-        self._lab(rail, "모든 항목을 한 화면에서 보려면 위의 '자세히'를 켜십시오.", "CAP", "MUTED", bg="BG", wraplength=P(170), justify="left").pack(
-            anchor="w", padx=(P(14), 0), pady=(P(14), 0))
         cols = self._set_cols = {"left": ttk.Frame(common), "right": ttk.Frame(common)}    # 열 틀을 먼저(섹션이 그 위에 보이게)
         for f in cols.values():
             f.columnconfigure(0, weight=1)
@@ -2433,16 +2535,23 @@ class App(ResultNavigation, tk.Tk):
             self.b_details = ttk.Button(parent, text="", command=self.toggle_details, style="Toggle.TButton", cursor="hand2")
             Tip(self.b_details, "2차 판독 모델 · 속도 · 2차 조각 · 판독 단계 · 1차 판독 · 호출 상한", self)
             return self.b_details
-        s = S["read"] = self._settings_section(common, "인식", "이 PC의 OCR 기본값 · 인식 문자와 단·줄 설정은 [이 책 설정]에서 책별로 변경 가능")
+        s = S["read"] = self._settings_section(common, "읽는 방법", "모든 책의 기본값 · 책마다 다르게 하려면 [이 책]에서")
         b = s["body"]
 
-        subhead(b, "방식", "어떻게 읽을지 · 어떤 글의 책인지")
-        R["ocr_strategy"] = row(b, "인식 방식", "일반·이미지 OCR의 한 번에 인식에 적용",
-            lambda p: ttk.Combobox(p, textvariable=self.v_ocr_strategy, values=list(OCR_STRATEGY_LABELS.values()), state="readonly", width=chars(280)))
-        R["local_profile"] = row(b, "로컬 문서 종류", "설치된 엔진 중 해당 언어를 지원하는 엔진을 비교",
+        subhead(b, "무엇으로 읽을까요")
+        self.v_strategy_note = tk.StringVar()
+
+        def strategy_note(*_):
+            self.v_strategy_note.set(OCR_STRATEGY_NOTES[App._ocr_strategy(self)])
+        self.v_ocr_strategy.trace_add("write", strategy_note)
+        strategy_note()
+        R["ocr_strategy"] = row(b, "읽는 방법", "",
+            lambda p: ttk.Combobox(p, textvariable=self.v_ocr_strategy, values=list(OCR_STRATEGY_LABELS.values()), state="readonly", width=chars(290)),
+            desc_var=self.v_strategy_note)
+        R["local_profile"] = row(b, "책의 글자", "이 PC의 엔진이 어떤 글자로 읽을지",
             lambda p: ttk.Combobox(p, textvariable=self.v_local_profile, values=list(LOCAL_PROFILE_LABELS.values()), state="readonly", width=chars(220)))
 
-        subhead(b, "엔진", "이 PC의 OCR 엔진과 함께 읽을 것")
+        subhead(b, "로컬 엔진", "이 PC에 설치된 OCR 프로그램")
         def local_columns(parent):
             cb = ttk.Checkbutton(parent, text="두 단 본문은 왼쪽 단 먼저", variable=self.v_local_columns)
             Tip(cb, "가로쓰기 두 단 조판에서 엔진이 왼쪽·오른쪽 줄을 번갈아 내놓아 글이 섞이는 것을 바로잡습니다. 각 단이 단 폭을 채우는 "
@@ -2479,40 +2588,39 @@ class App(ResultNavigation, tk.Tk):
                              tip="이 PC의 NVIDIA GPU를 점검하고, Surya · GLM-OCR · PaddleOCR server 와 그 GPU 가속을 골라 내려받아 설치합니다. "
                                  "사용자 폴더에 설치하므로 앱을 업데이트해도 남고, 설치한 엔진은 로컬 인식의 자동 선택에 들어갑니다. "
                                  "설치할 때만 공개 파일을 내려받으며 문서와 API 키는 읽지 않습니다.")
-        R["engines"] = row(b, "OCR 엔진", "GPU 점검 · 추가 엔진과 GPU 가속 내려받아 설치", engines)
+        R["engines"] = row(b, "로컬 엔진 설치·점검", "엔진을 더 설치하면 AI를 못 쓸 때의 정확도가 올라갑니다", engines)
 
-        subhead(b, "판독 기록이 있을 때", "중간에 멈춘 실행 · 다시 판독")
+        subhead(b, "이미 읽은 쪽이 있을 때")
         R["force"] = row(b, "", "켜면 판독 기록이 있는 쪽도 다시 삼 · 책마다 남기지 않음", check(self.v_force), receipt=True, textvariable=self.v_force_scope)
 
         def resume(parent):
             cb = ttk.Combobox(parent, textvariable=self.v_local_resume, values=RESUME_CHOICES, state="readonly", width=chars(280))
             Tip(cb, RESUME_TIP, self)
             return cb
-        R["resume"] = row(b, "이어서 할 때", "판독 기록이 있는 쪽을 어떻게 처리할지 선택", resume)
+        R["resume"] = row(b, "이어서 할 때", "중간에 멈춘 책을 다시 시작하면", resume)
 
-        # ---- AI 판독기(모든 책 공통): 실제로 연결하는 차례대로 ① 구독 계정 → ② API 키 → ③ 검증 횟수·넘김, 세부 설정(접힘), 판독 뒤 모델 단계 ----
-        s = S["ai"] = self._settings_section(common, "AI 판독기", "위에서부터 차례로 연결 — ① 구독 계정 → ② API 키 · 둘 다 없으면 로컬 결과만 · 모든 책 공통",
+        # ---- AI 계정(모든 책 공통): 실제로 연결하는 차례대로 ① 구독 계정 → ② API 키 → ③ 검증 횟수·넘김, 세부 설정(접힘), 판독 뒤 모델 단계 ----
+        s = S["ai"] = self._settings_section(common, "AI 계정", "① 구독 계정(Claude → ChatGPT → Gemini) → ② API 키 → 로컬 엔진 순서로, 앞의 것을 쓸 수 없을 때 다음으로 넘어갑니다",
                                              right=details_button)
         b = ai_body = s["body"]
-        subhead(b, "① 구독 계정", "API 요금 없음 · 이 PC에 로그인된 공식 프로그램을 실행")
+        subhead(b, "① 구독 계정", "추가 요금 없음 · 한도가 차면 다음 계정으로")
         def local_ai_subscription(parent):
             f = boxed(parent)
             cb = ttk.Checkbutton(f, text="구독 계정으로 쪽 판독·검증", variable=self.v_local_ai_subscription)
             cb.pack(side="left")
             Tip(cb, "이 PC에서 공식 프로그램에 자기 계정으로 로그인되어 있으면, 엔진 판독 뒤에 AI가 쪽 전체를 원래 해상도 띠로 잘라 "
                     "읽고 그 글을 문서에 넣습니다. 절약은 쪽마다 한 번, 정밀이거나 Claude 구독이 없으면 두 번 읽고 다르게 읽은 글자만 확대해 다시 확인합니다(쪽당 요청 보통 3회). 두 판독이 맞지 않으면 짧은 차이만 출력문에 자동 반영합니다. 의심 구간 검증을 켜면 안전 검사를 통과한 확실한 제안도 자동 반영합니다. 원시 판독은 보존합니다. "
-                    "구독 사용량을 쓰며, 구독을 쓸 수 없어도 유료 API로 자동 전환하지 않습니다. "
+                    "구독 사용량을 쓰며, 모두 쓸 수 없으면 ② API 키로 넘어갑니다(아래에서 끌 수 있음). "
                     "Claude: Claude Code(claude auth login) · ChatGPT: Codex CLI(codex login → Sign in with ChatGPT) · "
                     "Google: Antigravity. 이 프로그램은 인증 토큰을 읽지 않고 공식 프로그램만 실행합니다. "
                     "개발용 세로쓰기 6쪽(Claude)에서 오류율 1.53% → 0.76%. 시간 측정에는 쪽 판독 저장본 재사용이 포함되어 새 책의 처리시간을 보장하지 않습니다.", self)
             plan = ttk.Combobox(f, textvariable=self.v_local_ai_plan, values=list(AI_PLAN_LABELS.values()), state="readonly",
                                 width=chars(300))
             plan.pack(side="left", padx=(P(8), 0))
-            Tip(plan, "다음 실행에 우선할 구독입니다. 자동은 시험에서 가장 정확했던 Claude를 먼저 쓰고, 로그인되어 있지 않으면 Antigravity(Google) → ChatGPT 순으로 고릅니다. "
-                      "사용량 한도에 닿으면 로그인된 다음 구독으로, 남은 구독이 없으면 미완료로 보존합니다"
-                      ". 유료 API 자동 전환은 하지 않습니다. 상태 확인: 명령 프롬프트에서 yeone-ocr plans", self)
+            Tip(plan, "다음 실행에 우선할 구독입니다. 자동은 Claude → ChatGPT → Gemini 순으로 씁니다. "
+                      "사용량 한도에 닿으면 로그인된 다음 구독으로 넘어갑니다. 상태 확인: 명령 프롬프트에서 yeone-ocr plans", self)
             return f
-        R["local_ai_subscription"] = row(b, "구독 계정 판독", "로그인 시 쪽 AI 판독·자동 반영(기본 켬) · 끄면 엔진과 API 키만", local_ai_subscription)
+        R["local_ai_subscription"] = row(b, "먼저 쓸 구독 계정", "끄면 구독 계정을 쓰지 않음", local_ai_subscription)
 
 
         def ai_level(parent):
@@ -2525,7 +2633,7 @@ class App(ResultNavigation, tk.Tk):
                      "시험에서 쪽당 오류는 깨끗한 47쪽 0.3자, 일부러 흐리게 한 9쪽 1.4자였습니다. "
                      "Claude 구독이 없으면 절약을 골라도 두 번 읽습니다.", self)
             return box
-        R["ai_level"] = row(b, "읽기 방식", "절약은 구독 사용량이 적음 · 정밀은 확인할 표시가 적음", ai_level)
+        R["ai_level"] = row(b, "꼼꼼함", "절약은 구독 사용량이 적음 · 정밀은 확인할 표시가 적음", ai_level)
 
         def ai_pen(parent):
             cb = ttk.Checkbutton(parent, text="밑줄·필기가 있는 쪽은 한 번 더 확인", variable=self.v_local_ai_pen)
@@ -2538,13 +2646,13 @@ class App(ResultNavigation, tk.Tk):
         def ai_limit(parent):
             box = ttk.Combobox(parent, textvariable=self.v_local_ai_limit, values=list(AI_LIMIT_LABELS.values()), state="readonly",
                                width=chars(220))
-            Tip(box, "임시로 읽고, 풀리면 다시 읽기: Google·ChatGPT 구독으로 먼저 읽어 문서를 만들어 두고, 두 구독이 다르게 읽은 곳을 표시합니다. "
+            Tip(box, "다음 계정으로 이어 읽기: 기다리지 않고 ChatGPT → Gemini → API 순서로 이어 읽습니다. 시험에서 다른 구독은 Claude보다 오류가 여러 배 많았습니다. "
+                     "임시로 읽고, 풀리면 다시 읽기: ChatGPT·Google 구독으로 먼저 읽어 문서를 만들어 두고, 두 구독이 다르게 읽은 곳을 표시합니다. "
                      "Claude 한도가 6시간 안에 풀리면 기다렸다가 그 쪽만 Claude로 다시 읽어 문서를 새로 만듭니다. 더 걸리면(주간 한도) 다음에 실행할 때 이어서 읽습니다. "
                      "풀릴 때까지 기다리기: 다른 구독을 쓰지 않습니다. "
-                     "다른 구독으로 끝내기: 기다리지 않습니다. 시험에서 다른 구독은 오류가 여러 배 많았습니다. "
                      "사람이 고친 쪽은 다시 읽지 않습니다.", self)
             return box
-        R["ai_limit"] = row(b, "Claude 한도가 차면", "기다리는 동안에는 컴퓨터를 켜 두세요", ai_limit)
+        R["ai_limit"] = row(b, "Claude 한도가 차면", "기다리기를 고르면 컴퓨터를 켜 두세요", ai_limit)
 
         def plans_status(parent):
             f = boxed(parent)
@@ -2554,19 +2662,19 @@ class App(ResultNavigation, tk.Tk):
                                          tip="쓸 수 있는 구독마다 작은 요청 하나를 실제로 보내 봅니다(실행 때와 같은 방식 · 구독 사용량에서 조금 차감). "
                                              "답하는지, 어느 모델인지, 실패하면 그 프로그램이 말한 이유를 보여 줍니다. 긴 작업 전에 눌러 보세요.")
             self.b_plan_test.pack(side="left", padx=(P(8), 0))
-            self._btn(f, "Antigravity 모델·한도…", lambda: App.show_gemini_models(self), lock=False).pack(side="left", padx=(P(8), 0))
+            self._btn(f, "Gemini 모델·한도…", lambda: App.show_gemini_models(self), lock=False).pack(side="left", padx=(P(8), 0))
             return f
         def split(parent):
             cb = ttk.Checkbutton(parent, text="로그인된 구독 여러 개에 쪽 나눠 보내기", variable=self.v_local_ai_split)
             Tip(cb, "Claude·ChatGPT·Gemini 중 로그인된 구독이 둘 이상이면 쪽을 나눠 보냅니다. 구독 계정이 자동이고 Claude에 로그인되어 있으면 Claude만 쓰고 나누지 않습니다. "
-                    "Claude 없이 나눌 때는 Antigravity(Google) → ChatGPT 순으로 비중을 높게 둡니다. "
+                    "Claude 없이 나눌 때는 ChatGPT → Gemini 순으로 비중을 높게 둡니다. "
                     "바쁘거나 사용할 수 없는 계정은 건너뜁니다. "
                     "계정을 직접 고르면 그 계정을 우선합니다. 엔진이 다음 쪽을 읽는 동안 계정마다 맡은 쪽의 AI 쪽 판독·검증을 "
                     "함께 진행합니다. 한 쪽은 한 계정이 끝까지 검증하고, 한도를 계정마다 나눠 써서 빨라집니다. 쪽마다 검증한 모델이 다를 수 "
                     "있으며 ChatGPT·Gemini의 검증 정확도는 아직 재지 않았습니다(기본 설정은 Claude로 잼). 실제로 답한 계정·모델은 "
-                    "검증 기록에 남습니다. [다음 구독으로 넘기기]는 첫 계정의 연결과, 같은 계정을 쓰던 다른 연결을 옮깁니다.", self)
+                    "검증 기록에 남습니다. [바꾸기]는 첫 계정의 연결과, 같은 계정을 쓰던 다른 연결을 옮깁니다.", self)
             return cb
-        R["ai_split"] = row(b, "쪽 나눠 보내기", "로그인된 구독이 둘 이상일 때 계정마다 쪽을 맡아 함께 진행(기본 켬) · Claude로 읽을 때는 쓰지 않음", split)
+        R["ai_split"] = row(b, "쪽 나눠 보내기", "로그인된 구독이 둘 이상일 때 계정마다 쪽을 맡아 함께 진행(기본 끔) · Claude로 읽을 때는 쓰지 않음", split)
 
         def ai_pages(parent):
             f = boxed(parent)
@@ -2592,18 +2700,18 @@ class App(ResultNavigation, tk.Tk):
             self.v_settings_ai_next = tk.StringVar()
             self.cb_settings_ai_next = ttk.Combobox(f, textvariable=self.v_settings_ai_next, state='disabled', width=18)
             self.cb_settings_ai_next.pack(side='left')
-            self.b_settings_ai_switch = self._btn(f, '요청 완료 후 전환',
+            self.b_settings_ai_switch = self._btn(f, '하던 쪽 마치고 바꾸기',
                 lambda: App.switch_subscription(self, after_pending=True), lock=False,
-                tip='진행 중인 AI 요청의 응답을 받은 뒤 선택한 구독으로 전환합니다. 다음 실행의 기본 계정은 설정에서 따로 고릅니다.')
+                tip='보낸 요청의 답을 받은 뒤 고른 구독·API·로컬 엔진으로 바꿉니다. 이번 실행에만 적용합니다.')
             self.b_settings_ai_switch.configure(state='disabled')
             self.b_settings_ai_switch.pack(side='left', padx=(P(8), 0))
             return f
-        R['current_subscription'] = row(b, '현재 작업의 AI 연결', '활성 구독 연결 없음', current_subscription)
+        R['current_subscription'] = row(b, '지금 읽는 계정 바꾸기', '실행 중이 아님', current_subscription)
         self.l_settings_ai_link = R['current_subscription']['desc']
 
         def plan_setup(parent):
             f = boxed(parent)
-            self.v_setup_plan = tk.StringVar(value=SETUP_LABELS["gemini"])
+            self.v_setup_plan = tk.StringVar(value=SETUP_LABELS["claude"])
             ttk.Combobox(f, textvariable=self.v_setup_plan, values=list(SETUP_LABELS.values()), state="readonly",
                          width=chars(170)).pack(side="left")
             self.b_plan_install = self._btn(f, "설치", lambda: App.install_plan(self),
@@ -2615,13 +2723,16 @@ class App(ResultNavigation, tk.Tk):
                           "로그인한 뒤 [상태 확인]을 누르세요.").pack(side="left", padx=(P(6), 0))
             return f
         R["plan_setup"] = row(b, "설치·로그인", "공식 프로그램을 설치하고 그 회사 화면에서 로그인 · 끝나면 [상태 확인]", plan_setup)
-        subhead(b, "② API 키", "구독을 쓸 수 없을 때 · AI 전체 쪽 판독(기존 방식)에")
+        subhead(b, "② API 키", "쓴 만큼 요금 청구 · 제공사마다 하나씩 저장 · Claude → ChatGPT → Gemini 순서로 사용")
+        from .api_chain import CALLS
+        R["api_fallback"] = row(b, "구독 계정을 모두 쓸 수 없으면", f"켜면 저장한 키로 이어 읽음(요금 청구 · 한 번 실행에 최대 {CALLS}회) · 끄면 로컬 엔진으로",
+                                lambda p: ttk.Checkbutton(p, text="API 키로 이어 읽기", variable=self.v_local_ai_api_fallback))
         def provider(parent):
             cb = self.cb_provider = ttk.Combobox(parent, textvariable=self.v_provider, values=list(PROVIDER_LABELS.values()), state="readonly", width=chars(220))
             cb.bind("<<ComboboxSelected>>", self._select_provider)
             Tip(cb, "제공사를 바꿔도 같은 결과 폴더의 완료 기록을 이어 씁니다. '기록 있는 쪽도 다시 판독'은 꺼 두십시오. 제공사마다 API 키가 필요합니다.", self)
             return cb
-        R["provider"] = row(b, "판독기", "제공사를 바꿔도 같은 결과 폴더의 기록을 이어 씀", provider)
+        R["provider"] = row(b, "제공사", "키를 넣을 회사를 고르세요", provider)
 
         def model(parent):
             f = boxed(parent)
@@ -2637,14 +2748,14 @@ class App(ResultNavigation, tk.Tk):
             self._btn(f, "보기", self.toggle_key, tip="키를 가리거나 보입니다. 키는 이 PC의 설정 파일에 제공사별로 저장됩니다.").pack(side="left", padx=(P(6), 0))
             return f
         R["key"] = row(b, "API 키", "이 PC의 설정 파일에 제공사별로 저장", key)
-        subhead(b, "③ AI 검증과 넘김", "로컬 인식 뒤 어려운 구간만 AI에")
+        subhead(b, "의심 구간 확인", "로컬 엔진이 읽은 뒤 어려운 곳만 AI에")
         def local_review(parent):
             f = boxed(parent)
             ttk.Checkbutton(f, text="어려운 구간의 이미지·문맥 전송", variable=self.v_local_ai_review).pack(side="left")
             ttk.Spinbox(f, from_=1, to=100, width=4, textvariable=self.v_local_ai_max_calls).pack(side="left", padx=(P(8), P(4)))
             L(f, "회까지").pack(side="left")
             return f
-        R["local_review"] = row(b, "로컬 뒤 AI 검증", "의심 구간을 구독·API로 검증 · 쪽 AI 판독과 별도 · 횟수는 유료 API 상한", local_review)
+        R["local_review"] = row(b, "로컬 뒤 AI 검증", "횟수는 API 키로 확인할 때의 상한", local_review)
 
         def parallel(parent):
             f = boxed(parent)
@@ -2652,12 +2763,10 @@ class App(ResultNavigation, tk.Tk):
             sp.pack(side="left")
             L(f, "개씩 함께").pack(side="left", padx=(P(4), 0))
             Tip(sp, "구독 계정으로 검증할 때 한 쪽의 검증 묶음 여럿을 동시에 보냅니다(기본 3). 묶음이 많은 쪽이 2~3배 빨라집니다. "
-                    "총 사용량은 같고 한도(5시간·주간·하루)가 그만큼 빨리 찹니다 — 한도에 닿으면 다음 구독으로 이어가며 유료 API 자동 전환은 차단합니다. "
+                    "총 사용량은 같고 한도(5시간·주간·하루)가 그만큼 빨리 찹니다 — 한도에 닿으면 다음 계정으로 이어갑니다. "
                     "응답 확인과 기록은 차례대로입니다. 1 = 예전처럼 하나씩. API 키로 검증할 때는 늘 하나씩.", self)
             return f
         R["ai_parallel"] = row(b, "동시 AI 요청", "구독 계정으로 검증할 때 함께 보내는 요청 수(1~4, 기본 3) · 빠르지만 한도가 빨리 참", parallel)
-        R["api_fallback"] = row(b, "구독 한도 소진 시", "다른 로그인 구독으로 이어가고, 모두 소진되면 미완료로 보존 · 유료 API 자동 전환 차단",
-                                lambda p: ttk.Label(p, text="유료 API 자동 전환 안 함"))
         # 세부 설정(펼치면 판독 섹션 아래에 — 보통은 기본값). 3차 판별 세 줄은 '모델 단계' 섹션으로 옮겼다
         d = self.details = boxed(b)
         tk.Frame(d, bg=C["PANEL"], height=1).pack(fill="x")             # 머리 띠 위에 묶음 사이 간격(P(16))을 두게 하는 자리
@@ -2726,11 +2835,11 @@ class App(ResultNavigation, tk.Tk):
         self._gemini_widgets = ((got["mr"], "readonly"), (got["t1"], "readonly"), (got["m1"], "readonly"), (self.ck_cache, "normal"), (self.ck_think2, "normal"))
         self._apply_details()
 
-        # ---- AI 판독기 끝: 판독 뒤 모델 단계 [아니요]면 뺌(판독 뒤 모델을 더 부르는 단계 — 켜거나 끄면 호출 수가 바뀜) ----
+        # ---- AI 계정 끝: 판독 뒤 모델 단계 [아니요]면 뺌(판독 뒤 모델을 더 부르는 단계 — 켜거나 끄면 호출 수가 바뀜) ----
         b = ai_body
         head = self._model_stage_head = subhead(
             b, "판독 뒤 모델 단계", "판독 뒤 모델을 더 부르는 단계 · 실행 전 비용 창에서 [아니요]를 누르면 이번 실행에서 뺌 · 영수증 표 = 켜거나 끄면 "
-               "호출 수가 바뀜 · 문맥 교정의 모델 사용은 [자동 교정]에", tag="[아니요]면 뺌")
+               "호출 수가 바뀜 · 문맥 교정의 모델 사용은 [글자 교정]에", tag="[아니요]면 뺌")
         self._model_stage_tag = head.tag
         R["suspects"] = row(b, "합의 판독도 글자층과 다르면 자형으로 확인(표시만)", "합의 판독 의심 · 쪽당 최대 8곳 · 본문은 그대로", check(self.v_suspects), receipt=True)
         Tip(R["suspects"]["ctrl"], "1차·2차가 같게 읽어 〔a/b〕 가 없는 글자도, PDF 글자층(기존 OCR)과 한 글자만 다르고 그 두 글자가 入/人·曰/日·問/間 처럼 자형이 헷갈리는 쌍이면 "
@@ -2902,11 +3011,11 @@ class App(ResultNavigation, tk.Tk):
             return cc
         # 묶음: 만들 파일 → 표시(색·메모·확인 목록) → 쪽·문단
         from .gui_document_format import open_common
-        subhead(b, "HWPX 편집 정교화")
-        R["document_format"] = row(b, "공통 문서 서식", "글꼴·문단·용지 기본값을 정합니다. 이 책 설정에서 항목별로 바꿀 수 있습니다.",
+        subhead(b, "문서 모양")
+        R["document_format"] = row(b, "글꼴·문단·용지", "모든 책의 기본값 · 책마다 다르게 할 수 있습니다",
                                    lambda parent: ttk.Button(parent, text="문서 서식…", command=lambda: open_common(self)))
         self.b_common_format = R["document_format"]["ctrl"]
-        subhead(b, "만들 파일", "HWPX는 늘 만듦")
+        subhead(b, "함께 만들 파일", "HWPX는 늘 만듭니다")
         for k in ("docx", "tlpdf"):
             add_check(k)
         subhead(b, "표시", "불확실한 글자를 문서에 어떻게 보일지")
@@ -2920,7 +3029,7 @@ class App(ResultNavigation, tk.Tk):
         self.cb_pb = R["pb"]["ctrl"]
 
         # ---- 자동 교정(모든 책 공통 · HWPX·DOCX에만) — 규칙 셋은 모델 호출 없음, 돈은 '불확실한 후보에 모델 사용' 한 줄(LINE 으로 갈라 맨 아래) ----
-        s = S["auto"] = self._settings_section(common, "자동 교정", "모든 책 공통 · HWPX·DOCX에만 · 판독 기록·문자 PDF는 그대로 · 바꾼 내역은 out의 교정 보고에")
+        s = S["auto"] = self._settings_section(common, "글자 교정", "HWPX·DOCX에만 적용 · 원본 판독과 문자 PDF는 그대로")
         b = s["body"]
 
         def rules(parent):
@@ -3103,8 +3212,8 @@ class App(ResultNavigation, tk.Tk):
             r["tag"].state(["disabled"] if muted else ["!disabled"])
 
     def _layout_settings(self, width: int | None = None) -> None:
-        """설정 탭 두 열 ↔ 한 열(캔버스 너비 ÷ 배율 < 1100): 두 열은 왼쪽 인식·AI 판독기·이 책 | 오른쪽 문서 만들기·자동 교정·책갈피 교정,
-        한 열은 인식 → AI 판독기 → 이 책 → 문서 만들기 → 자동 교정 → 책갈피 교정. 섹션은 설정 탭 틀의 자식이라 열 틀에 grid(in_=…)로 옮긴다."""
+        """설정 탭 두 열 ↔ 한 열(캔버스 너비 ÷ 배율 < 1100): 두 열은 왼쪽 읽기·AI 계정·이 책 | 오른쪽 문서 만들기·자동 교정·책갈피 교정,
+        한 열은 읽기 → AI 계정 → 이 책 → 문서 만들기 → 자동 교정 → 책갈피 교정. 섹션은 설정 탭 틀의 자식이라 열 틀에 grid(in_=…)로 옮긴다."""
         d = vars(self)
         cols, S = d.get("_set_cols"), d.get("_set_sections")
         if not cols or not S:
@@ -3684,6 +3793,8 @@ class App(ResultNavigation, tk.Tk):
             return
         self.select_tab(3)
         App._set_pick(self, "book")                              # 간단히 보기라면 '이 책' 갈래로
+        if App._simple(self) and not self.cfg.get("settings_more", False):
+            App.toggle_settings_more(self)
         if not self.v_book_adv.get():
             self.v_book_adv.set(True); App._apply_book_adv(self)
         self.after(120, lambda: (self._reveal(self.e_print_offset), self.e_print_offset.focus_set()))
@@ -3799,7 +3910,6 @@ class App(ResultNavigation, tk.Tk):
         d = vars(self); w = (d.get("_book_cards") or {}).get(tab)
         if w is None:
             return
-        F = self.fonts
         if 'rule_label' in w:
             try: name=resolve_preset(App.preset_ref(self)).label
             except PresetError: name=preset_label(App.preset_ref(self))
@@ -4005,12 +4115,11 @@ class App(ResultNavigation, tk.Tk):
         self.l_run_summary = L(top, "", "CAP", "MUTED", wrap=True); self.l_run_summary.pack(fill="x")
         note = self._quick_note = ttk.Frame(top, style="Quiet.TFrame", padding=(P(12), P(8)))      # 빠른 방식일 때만
         self.l_quick_note = L(note, "", "CAP", "INK", "QUIET", wrap=True); self.l_quick_note.pack(fill="x")
-        self.b_accurate = self._btn(note, "정확한 방식으로 바꾸기", lambda: App.use_accurate_reading(self), style="QLink.TButton",
-                                    tip="인식 방식을 「로컬 먼저」, 이어서 할 때를 「남은 쪽」으로 바꿉니다. 이미 읽은 엔진 판독은 다시 쓰고 Claude가 쪽 전체를 새로 읽습니다.")
+        self.b_accurate = self._btn(note, "AI 계정으로 읽기로 바꾸기", lambda: App.use_accurate_reading(self), style="QLink.TButton",
+                                    tip="읽는 방법을 「AI 계정으로 읽기」, 이어서 할 때를 「남은 쪽」으로 바꿉니다. 이미 읽은 엔진 판독은 다시 쓰고 Claude가 쪽 전체를 새로 읽습니다.")
         self.b_accurate.pack(anchor="w", pady=(P(4), 0))
-        Tip(self.l_run_summary, "AI 판독·검증에 연결하는 차례입니다. 구독 계정(자동)은 이 PC에 로그인된 구독을 Claude → Antigravity(Google) → ChatGPT 순으로 "
-                                "씁니다(API 요금 없음). 구독을 쓸 수 없어도(한도·로그인 풀림) 유료 API로 자동 전환하지 않습니다. "
-                                "구독 판독을 끄면 설정 「AI 판독기」 ② 의 API 키와 모델을 씁니다(한 실행 「로컬 뒤 AI 검증」 횟수까지). 지금 실제로 쓰는 연결은 진행 카드 아래의 'AI 연결' 줄에 나옵니다.", self)
+        Tip(self.l_run_summary, "이 순서로 읽습니다. 앞의 계정이 한도에 닿거나 로그인이 풀리면 다음으로 넘어갑니다. 구독 계정은 API 요금이 없고, "
+                                "API 키는 구독을 모두 쓸 수 없을 때만 씁니다(요금 청구). 읽는 중에는 진행 카드의 [바꾸기]로 직접 바꿀 수 있습니다.", self)
         from . import gui_document_actions
         from .gui_document_actions import choose_export, export_menu
         self.b_run = self._btn(b, RUN_TEXT, self.do_run, style="Seal.TButton", tip=RUN_TIP)
@@ -4061,7 +4170,7 @@ class App(ResultNavigation, tk.Tk):
         self.b_open_result_editor = self._btn(opens, "나란히 대조·편집", self.open_result_editor, lock=False,
             tip="현재 원본과 완성된 HWPX를 한 쪽씩 나란히 보고 직접 수정합니다. 원본 HWPX는 보존하고 교정본에 저장합니다.")
         self.b_comparison = self._btn(opens, "모델 비교·교정", self.open_local_comparison,
-            tip="로컬 OCR 모델의 결과를 비교하고 원본 옆에서 교정합니다. AI 재검증은 전송 범위를 확인한 뒤 따로 실행합니다. 책갈피 OCR에서는 [메뉴] → [검수·교정]으로 엽니다.")
+            tip="로컬 OCR 모델의 결과를 비교하고 원본 옆에서 교정합니다. AI 재검증은 전송 범위를 확인한 뒤 따로 실행합니다. 책갈피 OCR에서는 [메뉴] → [고급]으로 엽니다.")
         for k, btn in enumerate((self.b_open_hwpx, self.b_open_pdf, self.b_open_result_editor,
                                  self.b_open_work, self.b_open_review, self.b_comparison)):
             btn.configure(padding=(P(6), P(5)))
@@ -4151,10 +4260,11 @@ class App(ResultNavigation, tk.Tk):
         running = bool(self.running); has = bool(self.pdf()); res = d.get("_run_result")
         self.l_run_summary.configure(text=App._ai_summary(self))
         quick = {"local-fast": "빠른 방식: AI를 쓰지 않아 틀린 글자가 훨씬 많습니다.",
-                 "local-fast-review": "빠른 방식: AI가 의심 구간만 봅니다. 쪽 전체를 읽는 방식보다 틀린 글자가 많습니다."}.get(
+                 "local-fast-review": "빠른 방식: AI가 의심 구간만 봅니다. 쪽 전체를 읽는 방식보다 틀린 글자가 많습니다.",
+                 "ai-full": "API 키로만 읽습니다. 쪽마다 요금이 청구되고 구독 계정은 쓰지 않습니다."}.get(
                      App._ocr_strategy(self) if vars(self).get("v_ocr_strategy") is not None else "")
         if quick:
-            self.l_quick_note.configure(text=quick + (" 끝난 뒤 정확한 방식으로 바꿀 수 있습니다." if running else ""))
+            self.l_quick_note.configure(text=quick + (" 끝난 뒤 바꿀 수 있습니다." if running else ""))
             (self.b_accurate.pack_forget if running else self.b_accurate.pack)(**({} if running else {"anchor": "w", "pady": (P(4), 0)}))
             self._quick_note.pack(fill="x", pady=(P(8), 0))
         else:
@@ -4457,7 +4567,7 @@ class App(ResultNavigation, tk.Tk):
         elif live:
             cap = "금액은 실행 전 어림 · 호출은 실제"
         elif led is None:
-            cap = "로컬 먼저 · API는 어려운 구간만" if vars(self).get("v_ocr_strategy") is not None and App._local_first(self) else "어림 전"
+            cap = "구독 계정으로 읽음" if vars(self).get("v_ocr_strategy") is not None and App._local_first(self) else "어림 전"
         elif stale:
             cap, cap_fg = "어림 다시 필요 — 설정이 바뀜", C["WARN"]
         elif led.get("saved"):
@@ -4812,20 +4922,20 @@ class App(ResultNavigation, tk.Tk):
         self.c_legend.bind("<Configure>", lambda _e: App._draw_legend(self), add="+")
         self.c_strip.bind("<Motion>", lambda e: App._strip_hover(self, e.x), add="+")
         self.c_strip.bind("<Button-1>", lambda e: App._strip_click(self, e.x), add="+")
-        # AI 연결 줄(실행 중 구독 계정으로 연결됐을 때만): 지금 연결 · 넘길 곳 · [다음 구독으로 넘기기]
+        # AI 연결 줄(실행 중 구독 계정으로 연결됐을 때만): 지금 연결 · 넘길 곳 · [바꾸기]
         link = self._ai_link_row = tk.Frame(b, bg=C["PANEL"])
-        L(link, "AI 연결", "CAP", "MUTED").pack(side="left")
+        L(link, "지금 읽는 계정", "CAP", "MUTED").pack(side="left")
         self.l_ai_link = L(link, "", "BODY_B"); self.l_ai_link.pack(side="left", padx=(P(8), 0))
         self._ai_link_tip = Tip(self.l_ai_link, "", self)
-        self.b_ai_switch = self._btn(link, "다음 구독으로 넘기기", lambda: App.switch_subscription(self), lock=False,
-                                     tip="지금 쓰는 구독 계정을 멈추고(답을 기다리던 요청은 다시 보냄) 옆에서 고른 계정에 연결합니다. "
-                                         "고르지 않으면(자동) 정해진 순서(Antigravity(Google) → ChatGPT → Claude)로 다음 계정에 연결합니다. "
-                                         "넘긴 계정은 이번 실행에서 다시 쓰지 않습니다(직접 고르면 다시 씀).")
+        self.b_ai_switch = self._btn(link, "바꾸기", lambda: App.switch_subscription(self), lock=False,
+                                     tip="읽는 중에 다른 구독 계정, API 키, 로컬 엔진으로 바꿉니다. 답을 기다리던 쪽은 새로 고른 곳에 다시 보냅니다. "
+                                         "고르지 않으면(자동) Claude → ChatGPT → Gemini → API 순서의 다음으로 갑니다. "
+                                         "API 키는 요금이 청구됩니다. 로컬 엔진을 고르면 AI를 쓰지 않고, 언제든 다시 AI로 바꿀 수 있습니다.")
         self.b_ai_switch.pack(side="right")
         self.v_ai_next = tk.StringVar(value=AI_NEXT_AUTO)
         self.cb_ai_next = ttk.Combobox(link, textvariable=self.v_ai_next, values=[AI_NEXT_AUTO], state="readonly", width=30)
         self.cb_ai_next.pack(side="right", padx=(0, P(8)))
-        L(link, "넘길 곳", "CAP", "MUTED").pack(side="right", padx=(0, P(6)))
+        L(link, "읽는 계정 바꾸기", "CAP", "MUTED").pack(side="right", padx=(0, P(6)))
         self._ai_targets: dict[str, str | None] = {AI_NEXT_AUTO: None}
         return card
 
@@ -4983,11 +5093,11 @@ class App(ResultNavigation, tk.Tk):
         """subscriptions.ON_CHANGE 로 온 연결 상태(None=연결 없음)를 AI 연결 줄에 보인다."""
         d = vars(self)
         if d.get('l_settings_ai_link') is not None:
-            targets = {AI_TARGET_LABELS[plan]: plan for plan in (state or {}).get('targets', ()) if plan != 'api'}
+            targets = {AI_TARGET_LABELS[plan]: plan for plan in (state or {}).get('targets', ())}
             self._settings_ai_targets = targets
             busy = d.get('_subscription_switch_busy', False)
             self.l_settings_ai_link.configure(text=('AI 요청 처리 후 전환 중…' if busy else
-                                                   state['label'] if state and state['available'] else '활성 구독 연결 없음'))
+                                                   state['label'] if state and (state['available'] or state.get('local')) else '실행 중이 아님'))
             self.cb_settings_ai_next.configure(values=list(targets), state='readonly' if targets and not busy else 'disabled')
             if self.v_settings_ai_next.get() not in targets:
                 self.v_settings_ai_next.set(next(iter(targets), ''))
@@ -5002,7 +5112,7 @@ class App(ResultNavigation, tk.Tk):
         resting = state.get("resting") or []
         rest = " · ".join(f"{AI_TARGET_LABELS[item['plan']].split()[0]}({str(item['minutes']) + '분 뒤 다시' if item.get('minutes') else '이번 실행 제외'})"
                           for item in resting)
-        self.l_ai_link.configure(text=(state["label"] if state["available"] else "없음 — AI 판독·검증을 멈춤")
+        self.l_ai_link.configure(text=(state["label"] if state["available"] or state.get("local") else "로컬 엔진 (쓸 수 있는 AI 없음)")
                                  + (f"  |  쉼: {rest}" if rest else ""))
         tip = vars(self).get("_ai_link_tip")
         if tip is not None:                                              # 쉬는 계정마다 그 프로그램이 말한 이유
@@ -5017,11 +5127,11 @@ class App(ResultNavigation, tk.Tk):
         self.cb_ai_next.configure(values=list(targets))
         if self.v_ai_next.get() not in targets:
             self.v_ai_next.set(auto)
-        enabled = state['available'] and (following or state['targets']) and not d.get('_subscription_switch_busy')
+        enabled = (following or state['targets']) and not d.get('_subscription_switch_busy')
         self.b_ai_switch.configure(state='normal' if enabled else 'disabled')
 
     def refresh_plans(self):
-        """AI 판독기 ① 구독 계정의 '로그인 상태' 줄: 세 공식 프로그램의 설치·로그인을 뒤에서 확인한다(창이 멈추지 않게)."""
+        """AI 계정 ① 구독 계정의 '로그인 상태' 줄: 세 공식 프로그램의 설치·로그인을 뒤에서 확인한다(창이 멈추지 않게)."""
         self._plans_checked = True
         label = vars(self).get("l_plans")
         if label is not None:
@@ -5050,10 +5160,10 @@ class App(ResultNavigation, tk.Tk):
         import queue
         from . import gemini_quota
         win = tk.Toplevel(self)
-        win.title("Antigravity 모델·잔여 한도")
+        win.title("Gemini 모델·한도")
         win.geometry("1100x560")
         ttk.Label(win, text="Google 제공 잔여 비율 · 같은 한도 그룹은 공유됨 · 시간은 이 PC의 현지 시간\n"
-                  "선택 모델부터 시작하고 한도가 소진되면 다른 Gemini 모델 → ChatGPT → Claude 순으로 전환합니다. 유료 API·AI 크레딧은 사용하지 않습니다.\n"
+                  "선택 모델부터 시작하고 한도가 소진되면 다른 Gemini 모델로, 모두 소진되면 설정한 다음 순서로 넘어갑니다. AI 크레딧은 사용하지 않습니다.\n"
                   "Gemini 앱의 한도는 앱에서 확인할 수 있습니다. 다른 Google 계정을 쓰려면 브라우저에서 Gemini 앱의 프로필 메뉴를 여세요.",
                   justify="left").pack(anchor="w", padx=12, pady=10)
         note = tk.StringVar(value="조회 중… (모델 호출 없음)")
@@ -5111,9 +5221,8 @@ class App(ResultNavigation, tk.Tk):
                 messagebox.showinfo("모델 선택", "한도가 소진되었거나 잔여 한도를 확인하지 못한 모델입니다. 새로고침하거나 다른 모델을 선택하세요.", parent=win)
                 return
             self.cfg['gemini_subscription_model'] = row['id']
-            self.cfg['local_ai_api_fallback'] = False
             write_config(self)
-            note.set(f"다음 실행 모델: {row['title']} ({row['id']}) · 유료 API 자동 전환 안 함")
+            note.set(f"다음 실행 모델: {row['title']} ({row['id']})")
         refresh_button = ttk.Button(bar, text="새로고침", command=refresh)
         refresh_button.pack(side="left")
         ttk.Button(bar, text="선택 적용", command=apply).pack(side="left", padx=8)
@@ -5192,7 +5301,7 @@ class App(ResultNavigation, tk.Tk):
                             + plan_setup.LOGIN_NOTES[plan] + " 로그인한 뒤 [상태 확인]을 누르세요.", parent=self)
 
     def switch_subscription(self, *, after_pending=False):
-        """[다음 구독으로 넘기기]: 고른 곳(없으면 정해진 순서의 다음)으로 실행 중인 연결을 옮긴다.
+        """[바꾸기]: 고른 곳(없으면 정해진 순서의 다음)으로 실행 중인 연결을 옮긴다.
         상태 확인(로그인 여부)이 잠깐 걸릴 수 있어 창이 멈추지 않게 뒤에서 한다."""
         from . import subscriptions
 
@@ -5211,16 +5320,16 @@ class App(ResultNavigation, tk.Tk):
         if d.get('b_settings_ai_switch') is not None:
             self.b_settings_ai_switch.configure(state='disabled')
             self.cb_settings_ai_next.configure(state='disabled')
-            self.l_settings_ai_link.configure(text='AI 요청 처리 후 전환 중…' if after_pending else '구독 전환 중…')
+            self.l_settings_ai_link.configure(text='AI 요청 처리 후 바꾸는 중…' if after_pending else '바꾸는 중…')
         def work():
             try:
                 if subscriptions.active() is session:
-                    message = subscriptions.switch(target, after_pending=after_pending, subscription_only=after_pending)
+                    message = subscriptions.switch(target, after_pending=after_pending, subscription_only=after_pending and target in subscriptions.PLANS)
                 else:
-                    message = '작업이 끝나 구독을 전환하지 않았습니다.'
+                    message = '작업이 끝나 바꾸지 않았습니다.'
                 state = subscriptions.state()
             except Exception as exc:
-                message = f'구독 전환 실패: {exc}'
+                message = f'읽는 계정을 바꾸지 못했습니다: {exc}'
                 state = None
             self.q.put(('ai_switch_done', message, state))
         threading.Thread(target=work, daemon=True, name="ai-switch").start()
@@ -5913,7 +6022,7 @@ class App(ResultNavigation, tk.Tk):
         self._btn(settings, "OCR로 돌아가기", self.return_to_ocr, style="Foot.TButton", lock=False).pack(side="left", padx=(P(10), 0))
         self.v_auto_update = tk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
         self.b_update = self._btn(settings, "업데이트 확인", self.check_updates, style="Foot.TButton",
-                                  tip="지금 새 판이 있는지 확인합니다(명령 띠의 [메뉴] → [도움말·업데이트] → [업데이트 확인]과 같음). 실행 중에는 잠깁니다.")
+                                  tip="지금 새 판이 있는지 확인합니다(명령 띠의 [메뉴] → [도움말] → [업데이트 확인]과 같음). 실행 중에는 잠깁니다.")
         self.b_update.pack(side="right", padx=(P(10), 0))
         au = ttk.Checkbutton(settings, text="시작할 때 업데이트 확인", variable=self.v_auto_update, command=self._save_update_preference)
         au.pack(side="right", padx=(P(16), 0))
@@ -6475,10 +6584,6 @@ class App(ResultNavigation, tk.Tk):
         except (OSError, ValueError) as exc:
             messagebox.showerror(APP_NAME, f"구획 결과를 열지 못했습니다.\n{exc}")
 
-    def open_collate_section(self):
-        """Double-click opens the editor; OCR and document saves remain explicit."""
-        App.open_collate_editor(self)
-
     def _collate_editors_ready(self):
         """Keep unsaved manual edits out of a concurrently running OCR operation."""
         source = os.path.normcase(str(Path(self.v_hwpx.get().strip()).resolve()))
@@ -6708,7 +6813,7 @@ class App(ResultNavigation, tk.Tk):
                     window.deiconify(); window.lift(); window.focus_set()
                     return
         profile = "mixed" if mode == "vertical" else ("simplified" if mode == "horizontal_zh" else None)
-        if App._ocr_strategy(self) == "local-first":
+        if App._ocr_strategy(self) in ("local-first", "local-plans"):
             variable = vars(self).get("v_local_profile")
             value = variable.get() if variable is not None else vars(self).get("cfg", {}).get("local_profile", "traditional")
             profile = next((key for key, label in LOCAL_PROFILE_LABELS.items() if value in (key, label)), "traditional")
@@ -6731,8 +6836,8 @@ class App(ResultNavigation, tk.Tk):
         reader = self.v_reader.get().strip()
         model = self.v_model.get().strip()
         if reader not in PROVIDERS or not model:
-            raise ValueError("[설정]에서 AI 판독기와 이미지 입력을 지원하는 모델을 선택하십시오.")
-        raw = self.v_key.get().strip() or next((os.environ[name] for name in ENV_KEYS[reader] if os.environ.get(name)), "")
+            raise ValueError("[설정]에서 제공사와 이미지 입력을 지원하는 모델을 선택하십시오.")
+        raw = self.v_key.get().strip() or App._system_key(self, reader)
         keys = split_keys(reader, raw)
         return {"provider": reader, "model": model, "api_key": keys[0] if keys else "",
                 "key_count": len(keys)}
@@ -6898,11 +7003,11 @@ class App(ResultNavigation, tk.Tk):
             options.append("--local-ai-pen")
         variable = vars(self).get("v_local_ai_limit")
         limit = _label_key(AI_LIMIT_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_limit")
-        if limit in ("wait", "other"):
+        if limit in ("wait", "provisional"):
             options += ["--local-ai-limit", limit]
         variable = vars(self).get("v_local_ai_split")
-        if not (bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_split", True))):
-            options.append("--no-local-ai-split")
+        if bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_split", False)):
+            options.append("--local-ai-split")
         variable = vars(self).get("v_local_ai_pages")
         try:
             together = int(variable.get() if variable is not None else cfg.get("local_ai_pages", DEFAULTS["local_ai_pages"]))
@@ -6918,7 +7023,17 @@ class App(ResultNavigation, tk.Tk):
             plan = (_label_key(AI_PLAN_LABELS, variable.get()) if variable is not None else cfg.get("local_ai_plan")) or "auto"
             if plan in AI_PLAN_LABELS and plan != "auto":
                 options += ["--local-ai-plan", plan]
-            options += ["--local-ai-auth", "subscription", "--no-local-ai-api-fallback"]
+            variable = vars(self).get("v_local_ai_api_fallback")
+            allowed = bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_api_fallback", False))
+            keys = App._api_keys(self) if strategy in ("local-first", "local-plans", "local-fast-review") else {}
+            options += ["--local-ai-auth", "subscription",
+                        "--local-ai-api-fallback" if allowed and keys and strategy == "local-first" else "--no-local-ai-api-fallback"]
+            for name in keys:
+                model = str(provider_profile(cfg, name)["model"] or "").strip()
+                if name == self.v_reader.get() and vars(self).get("v_model") is not None:
+                    model = self.v_model.get().strip()
+                if model:
+                    options += ["--local-ai-api-model", f"{name}={model}"]
             if cfg.get("gemini_subscription_model"):
                 options += ["--local-gemini-model", cfg["gemini_subscription_model"]]
         if root:
@@ -7267,9 +7382,9 @@ class App(ResultNavigation, tk.Tk):
             self.after(60, lambda: self._reveal(self.details))
 
     def _apply_details(self):
-        """AI 판독기 섹션의 세부 설정(2차 판독 모델·속도·2차 조각·판독 단계·1차 판독·호출 상한)을 섹션 아래에 펼치거나 접는다. 보통은 기본값이면 된다."""
+        """AI 계정 섹션의 세부 설정(2차 판독 모델·속도·2차 조각·판독 단계·1차 판독·호출 상한)을 섹션 아래에 펼치거나 접는다. 보통은 기본값이면 된다."""
         if self.v_details.get():
-            anchor = vars(self).get("_model_stage_head")                      # AI 판독기 섹션: 세부 설정은 '판독 뒤 모델 단계' 위에
+            anchor = vars(self).get("_model_stage_head")                      # AI 계정 섹션: 세부 설정은 '판독 뒤 모델 단계' 위에
             self.details.pack(fill="x", **({"before": anchor} if anchor is not None else {}))
             self.b_details.configure(text="세부 설정 접기 ▴")
         else:
@@ -7280,10 +7395,10 @@ class App(ResultNavigation, tk.Tk):
         reader = self.v_reader.get()
         need_key = self.__dict__.pop("_env_need_key", True)
         optional_key = self.__dict__.pop("_env_optional_key", False)
+        lend = {}
         if reader != "mock" and need_key:
             from .readers import split_keys, normalize_key, key_shape_warning
-            env_keys = ENV_KEYS[reader]
-            raw = self.v_key.get().strip() or next((os.environ[n] for n in env_keys if os.environ.get(n)), "")
+            raw = self.v_key.get().strip() or App._system_key(self, reader)
             key = normalize_key(reader, raw)
             keys = split_keys(reader, key)
             if key != self.v_key.get():
@@ -7294,7 +7409,7 @@ class App(ResultNavigation, tk.Tk):
             if warn and not messagebox.askyesno(APP_NAME, warn + "\n\n그래도 이 키로 진행할까요?"):
                 return False
             if keys:
-                os.environ[env_keys[0]] = key
+                lend[reader] = key
         if optional_key:
             variable = vars(self).get("v_local_ai_max_calls")
             cap = max_calls_value(variable.get() if variable is not None else vars(self).get("cfg", {}).get("local_ai_max_calls", 20))
@@ -7304,6 +7419,9 @@ class App(ResultNavigation, tk.Tk):
         if max_calls_value(self.v_maxcalls.get()) is None:
             messagebox.showwarning(APP_NAME, f"호출 상한은 0 이상의 정수여야 합니다(0 = 상한 없음). 지금 값: {self.v_maxcalls.get()!r}"); return False
         self.save_settings(quiet=True)
+        if App._local_first(self):                       # 구독이 모두 막혔을 때, 또는 실행 중 [바꾸기]로 고를 때 쓸 키(구독 프로그램에는 넘기지 않음)
+            lend.update(App._api_keys(self))
+        App._lend_keys(self, lend)
         return True
 
     MAX_LOG_LINES = 4000
@@ -7428,7 +7546,7 @@ class App(ResultNavigation, tk.Tk):
         elif cmd == "run" and "--pdf-only" in argv:
             cmd = "run-pdf"
         self._run_local_first = (cmd in ("run", "run-pdf", 'review-only') and "--ocr-strategy" in argv
-                                 and argv[argv.index("--ocr-strategy") + 1] in ("local-first", "local-fast-review")
+                                 and argv[argv.index("--ocr-strategy") + 1] in ("local-first", "local-plans", "local-fast-review")
                                  and ("--reader" not in argv or argv[argv.index("--reader") + 1] != "mock"))
         self._run_label = label                                         # 한 번에 인식이 아닌 명령은 실행 단추 자리에 '{label} 중'
         if '--source-review' in argv:
@@ -7469,7 +7587,7 @@ class App(ResultNavigation, tk.Tk):
                 rc = e.code if isinstance(e.code, int) else 1
                 if e.code and not isinstance(e.code, int): self.q.put(("log", str(e.code) + "\n"))
             except ModuleNotFoundError as e:
-                self.q.put(("log", f"\n오류: 패키지가 없습니다: {e.name}. [메뉴] → [도움말·업데이트] → [패키지 설치·점검]을 누르십시오.\n"))
+                self.q.put(("log", f"\n오류: 패키지가 없습니다: {e.name}. [메뉴] → [도움말] → [패키지 설치·점검]을 누르십시오.\n"))
                 if w: w.problems.append(f"오류: 패키지가 없습니다: {e.name}")
             except Exception:
                 self.q.put(("log", traceback.format_exc()))
@@ -7698,7 +7816,7 @@ class App(ResultNavigation, tk.Tk):
         kind = "이미지" if Path(p).suffix.lower() in IMAGE_EXTS else "PDF"
         self._append(f"{kind}: {p}\n결과 폴더: {App.result_dir(self)}\n")
         if self.work() == App.result_dir(self) and has_flat_work(App.result_dir(self)):
-            self._append(f"  이전 판의 작업 폴더가 결과 폴더 맨 위에 펼쳐져 있습니다 — [메뉴] → [결과 열기] → [결과 폴더 정리]로 '{INTERNAL_DIR}' 폴더 하나에 모을 수 있습니다.\n")
+            self._append(f"  이전 판의 작업 폴더가 결과 폴더 맨 위에 펼쳐져 있습니다 — [메뉴] → [고급] → [결과 폴더 정리]로 '{INTERNAL_DIR}' 폴더 하나에 모을 수 있습니다.\n")
         self._load_book(clear_if_missing=bool(old) and Path(p) != Path(old))   # 다른 책: 그 책의 설정, 없으면 앞 책의 쪽 범위·보정을 비움
         self._remember_inputs(); write_config(self); self.refresh_table()
         if kind == "이미지" and self.mode_key() == "auto":
@@ -7935,7 +8053,7 @@ class App(ResultNavigation, tk.Tk):
                     f"  참고: 예전 판이 묶은 '{old.name}' 이(가) 옆에 있습니다 — 그 판독 기록은 '{result_dir_for(str(old)).name}' 에 따로 있으니 이어 쓰려면 [일반 OCR]의 [PDF 고르기…]로 그 PDF를 고르십시오.\n"
                     if old is not None and old.exists() and result_dir_for(str(old)).is_dir() else "")
             except ModuleNotFoundError as e:
-                err = f"패키지가 없어 이미지를 묶지 못했습니다: {e.name}. [메뉴] → [도움말·업데이트] → [패키지 설치·점검]을 누르십시오."
+                err = f"패키지가 없어 이미지를 묶지 못했습니다: {e.name}. [메뉴] → [도움말] → [패키지 설치·점검]을 누르십시오."
             except Exception as e:
                 err = f"이미지를 묶지 못했습니다: {e}"
             finally:
@@ -7998,7 +8116,7 @@ class App(ResultNavigation, tk.Tk):
         if reader == "mock":
             messagebox.showinfo(APP_NAME, "텍스트 레이어 시험은 API 키가 필요하지 않습니다."); return
         from .readers import split_keys, normalize_key
-        raw = self.v_key.get().strip() or next((os.environ[n] for n in ENV_KEYS[reader] if os.environ.get(n)), "")
+        raw = self.v_key.get().strip() or App._system_key(self, reader)
         key = normalize_key(reader, raw)
         keys = split_keys(reader, key); self.v_key.set(key)
         model = self.v_model.get().strip()
@@ -8104,11 +8222,11 @@ class App(ResultNavigation, tk.Tk):
             if vars(self).get("v_local_ai_plan") is not None:
                 self.cfg["local_ai_plan"] = _label_key(AI_PLAN_LABELS, self.v_local_ai_plan.get()) or "auto"
             if vars(self).get("v_local_ai_api_fallback") is not None:
-                self.cfg["local_ai_api_fallback"] = False
+                self.cfg["local_ai_api_fallback"] = bool(self.v_local_ai_api_fallback.get())
             if vars(self).get("v_local_ai_level") is not None:
                 self.cfg["local_ai_level"] = _label_key(AI_LEVEL_LABELS, self.v_local_ai_level.get()) or "economy"
             if vars(self).get("v_local_ai_limit") is not None:
-                self.cfg["local_ai_limit"] = _label_key(AI_LIMIT_LABELS, self.v_local_ai_limit.get()) or "provisional"
+                self.cfg["local_ai_limit"] = _label_key(AI_LIMIT_LABELS, self.v_local_ai_limit.get()) or "other"
             if vars(self).get("v_local_ai_pen") is not None:
                 self.cfg["local_ai_pen"] = bool(self.v_local_ai_pen.get())
             if vars(self).get("v_local_ai_split") is not None:
@@ -8240,22 +8358,22 @@ class App(ResultNavigation, tk.Tk):
             review = bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_review", True))
             variable = vars(self).get("v_local_ai_subscription")
             subscription = bool(variable.get()) if variable is not None else bool(cfg.get("local_ai_subscription", True))
-            notice = "로컬 엔진으로 먼저 인식합니다(로컬 단계는 API 호출 없음).\n"
+            notice = f"읽는 순서: {App._ai_summary(self)}\n"
             if subscription:
-                notice += ("구독 계정 판독이 켜져 있습니다. 사용 가능한 로그인과 실행 환경에 따라 쪽 전체를 AI로 읽고 짧은 차이를 출력문에 자동 반영합니다.\n"
-                           "원시 엔진 판독은 보존합니다. 구독을 쓸 수 없어도 유료 API로 자동 전환하지 않습니다.\n")
+                fallback = vars(self).get("v_local_ai_api_fallback")
+                notice += "구독 계정으로 읽는 동안은 API 요금이 없습니다(구독 사용량만 씀).\n"
+                if App._ocr_strategy(self) == "local-first" and fallback is not None and fallback.get() and App._api_keys(self):
+                    from .api_chain import CALLS
+                    notice += f"구독 계정을 모두 쓸 수 없으면 API 키로 이어 읽으며 요금이 청구됩니다(한 번 실행에 최대 {CALLS}회).\n"
             if review:
                 notice += ("불일치·낮은 신뢰도·누락 의심 구간을 AI로 검증합니다.\n"
                            + ("구독 자동 설정에서는 안전 검사를 통과한 확실한 제안도 자동 반영합니다.\n" if subscription
                               else "검증 결과는 제안으로 저장하며 사람이 채택합니다.\n")
                            + "AI 연결이 없으면 로컬 결과와 검증 대상을 저장합니다.\n")
-            elif subscription:
-                notice += "의심 구간 검증은 꺼져 있지만, 쪽 AI 판독은 별도로 동작할 수 있습니다.\n"
-            else:
+            elif not subscription:
                 notice += "구독 계정 판독과 의심 구간 검증을 모두 꺼 두어 외부 전송 없이 로컬 결과를 저장합니다.\n"
-            if review or subscription:
-                notice += (f"이번 실행 유료 API 호출 상한: {cap}회(구독 사용량 한도와 별도).\n"
-                           "실제 대상 수·이미지 크기·토큰·금액은 실행 조건에 따라 달라집니다.")
+            if review and not subscription:
+                notice += f"이번 실행의 API 호출 상한: {cap}회. 금액은 쪽 수와 이미지 크기에 따라 달라집니다."
             if go is None:
                 messagebox.showinfo(APP_NAME, notice)
             else:
@@ -8388,14 +8506,6 @@ class App(ResultNavigation, tk.Tk):
     def do_recheck(self):
         from .gui_recheck import open_dialog
         open_dialog(self)
-
-    def do_reuse_build(self):
-        from .gui_document_actions import export_records
-        export_records(self)
-
-    def do_reuse_textlayer(self):
-        from .gui_document_actions import export_records
-        export_records(self, pdf_only=True)
 
     def do_partial(self):
         """[읽은 쪽까지 HWPX 만들기]: 중간에 멈춘 실행의 판독 기록만으로 문서를 만든다 — 모델을 부르지 않는다(문맥 교정 없음).
@@ -8556,21 +8666,13 @@ class App(ResultNavigation, tk.Tk):
             self.start(argv, "3차 글자 판별")
         self._with_plan("adjudicate", go)
 
-    def do_textlayer(self):
-        """기존 판독 기록으로 검색 가능한 PDF를 만들어 연다."""
-        if not self._need_records("PDF 글자층 넣기"): return
-        self.nb.select(0)
-        from .output_names import next_document_path
-        out = next_document_path(App.result_dir(self)/'out',self.pdf(),'.pdf')
-        self.start(["textlayer", self.pdf(), "--work", str(self.work()), '--out', str(out)] + self._pages(), "PDF 글자층 넣기", open_after=out)
-
     def do_ledger(self):
         if not self._need_records("혼동 장부"): return
         self.nb.select(0)
         self.start(["ledger", self.pdf(), "--work", str(self.work())], "혼동 장부")
 
     def tidy_result_folder(self):
-        """[메뉴] → [결과 열기] → [결과 폴더 정리]: 이전 판이 결과 폴더 맨 위에 펼쳐 둔 작업 자료를 '작업자료' 폴더 하나로 옮긴다(state.tidy_result_dir — 묻고 나서,
+        """[메뉴] → [고급] → [결과 폴더 정리]: 이전 판이 결과 폴더 맨 위에 펼쳐 둔 작업 자료를 '작업자료' 폴더 하나로 옮긴다(state.tidy_result_dir — 묻고 나서,
         실행 중에는 하지 않는다). 옮긴 뒤 검수 화면이 있었으면 그림 경로가 바뀌므로 다시 만든다(모델 호출 없음)."""
         if self.running or vars(self).get("_planning") or not self._need_pdf():
             return
@@ -8708,7 +8810,7 @@ class App(ResultNavigation, tk.Tk):
             return
         rv = public_root(work) / "review.html"
         if not rv.is_file():
-            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [OCR 시작] 또는 [메뉴] → [보기·설정] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
+            messagebox.showinfo(APP_NAME, "아직 검수 화면이 없습니다. [OCR 시작] 또는 [메뉴] → [고급] → 고급 도구의 [⑤ 검수 화면]으로 만드십시오.\n\n"
                                           f"저장 위치: {rv}")
             return
         try:
@@ -8892,7 +8994,7 @@ class App(ResultNavigation, tk.Tk):
                 self.v_pkg.set("설치 구성요소 모두 있음")
             return
         if missing:
-            self.v_pkg.set(f"빠진 패키지 {len(missing)}개 → [메뉴] → [도움말·업데이트] → [패키지 설치·점검]")       # 긴 목록은 머리띠를 밀어내므로 기록에
+            self.v_pkg.set(f"빠진 패키지 {len(missing)}개 → [메뉴] → [도움말] → [패키지 설치·점검]")       # 긴 목록은 머리띠를 밀어내므로 기록에
             self._append("빠진 패키지: " + ", ".join(missing) + "\n")
             if not getattr(self, "_asked_install", False) and not self.running:
                 self._asked_install = True

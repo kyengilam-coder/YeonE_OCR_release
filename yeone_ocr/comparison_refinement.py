@@ -670,16 +670,6 @@ def run_region(project, plan, *, session=None, should_stop=None, on_result=None)
     return copy.deepcopy(record)
 
 
-def region_words(record):
-    """Translate actual crop word/line/block boxes back to full-render pixels."""
-    if record.get("raw") is None:
-        return []
-    x, y = record["plan"]["bbox"][:2]
-    return [{**copy.deepcopy(word), "bbox": [word["bbox"][0] + x, word["bbox"][1] + y,
-                                             word["bbox"][2] + x, word["bbox"][3] + y]}
-            for word in record["raw"]["words"]]
-
-
 def _region_candidates(baseline, runs, snapshot, policy, readings):
     result = []
     for record in readings:

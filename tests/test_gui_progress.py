@@ -346,12 +346,11 @@ class ProgressCardRealTk(unittest.TestCase):
             popup.assert_called_once()
         menu = app._menu
         labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
-        self.assertIn("AI 문서 편집…", labels)
         self.assertIn("이 책 설정…", labels)
-        for name, expected in (("OCR·내보내기", "비용 미리 보기"), ("결과 열기", "결과 폴더 정리…"),
-                               ("검수·교정", "OCR 모델 비교·교정…"), ("검수·교정", "엔진 혼동 장부…"),
-                               ("보기·설정", "자세히 보기"), ("보기·설정", "고급 도구 펼치기"),
-                               ("도움말·업데이트", "업데이트 확인"), ("도움말·업데이트", "도움말")):
+        for name, expected in (("읽기", "비용 미리 보기"), ("문서 만들기", "AI 문서 편집…"), ("고급", "결과 폴더 정리…"),
+                               ("고급", "OCR 모델 비교·교정…"), ("고급", "엔진 혼동 장부…"),
+                               ("고급", "자세히 보기"), ("고급", "고급 도구 펼치기"),
+                               ("도움말", "업데이트 확인"), ("도움말", "사용 방법")):
             sub = menu.nametowidget(menu.entrycget(name, "menu"))
             self.assertIsNotNone(sub.index(expected))
         self.assertIn(gui.__version__, labels[-1])

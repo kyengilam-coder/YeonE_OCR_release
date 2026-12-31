@@ -600,7 +600,6 @@ def run_all(args, *, pdf_doc, work, book: HwpxBook, anchors, pdf_anchors, matche
         sec = book.section(anchors, i, flat=True)
         if sec.n_paras <= 0 or not any(t.strip() for t in book.section_texts(sec)[1:]):
             continue                                            # 제목뿐인 구획(장 제목 등)
-        m = matches[i]
         if section_page_range(sec, matches, len(pdf_doc)) is None:
             lo, hi = fallback_page_bounds(matches, i, len(pdf_doc))
             if not find_title_pages(pdf_doc, a.content_name, sec.next_anchor.content_name if sec.next_anchor else None,

@@ -216,6 +216,9 @@ def _context(pre: str, pieces: list[str], ix: int, post: str) -> str:
     return "".join((list(pre) + pieces[:ix])[-3:]) + pieces[ix] + "".join((pieces[ix + 1:] + list(post))[:3])
 
 
+_LEADER_DOTS = re.compile(r"[.…⋯·・．‥\s]*")
+
+
 def diff_mark(a: str, b: str) -> tuple[str, list[tuple[int, str]]]:
     """두 독립 판독이 다른 자리에 〔a/b〕 표시를 넣은 글과, (위치, 문맥) 목록을 돌려준다.
     공백만 다른 곳은 무시한다. 한쪽에만 있는 글자는 〔疑: x〕 로 적는다. 어느 쪽이든 이미 불확실 표시를 한 자리는 그 표시를 살리고 그 곁의 글자 차이는 따로 표시한다."""
@@ -227,7 +230,7 @@ def diff_mark(a: str, b: str) -> tuple[str, list[tuple[int, str]]]:
         sa, sb = a[i1:i2], b[j1:j2]
         if op == "equal":
             out.append(sa); continue
-        if sa.strip() == sb.strip():          # 공백만 다름
+        if sa.strip() == sb.strip() or _LEADER_DOTS.fullmatch(sa) and _LEADER_DOTS.fullmatch(sb):          # 공백이나 점선의 점 수만 다름
             out.append(sa); continue
         if any(c in table for c in sa) or any(c in table for c in sb):      # 이미 표시된 자리: 표시는 살리고 표시 밖 글자만 비교
             pieces, marked = _merge_marked(sa, sb, table)
@@ -380,6 +383,8 @@ def merge_passes(p1: PageReading, rereads: dict[str, RegionReread], *, text_poli
         edits: list[tuple[int, int, int, str]] = []      # (col, start, end, 대체 글)  — 열 안 위치 기준
         for op, i1, i2, j1, j2 in ops:
             sa, sb = a[i1:i2], b[j1:j2]
+            if _LEADER_DOTS.fullmatch(sa) and _LEADER_DOTS.fullmatch(sb) and re.search("[.…⋯‥·]{2}", a[max(0, i1 - 2):i2 + 2] + b[max(0, j1 - 2):j2 + 2]):
+                continue                                     # 차례 점선의 점 수만 다름: 1차 그대로
             ma, mb = any(ch in table for ch in sa), any(ch in table for ch in sb)
             sa_t, sb_t = _detok(sa, table), _detok(sb, table)
             ci, k = pos[i1] if i1 < len(pos) else (pos[-1][0], len(cols[pos[-1][0]].text)) if pos else (0, 0)    # 1차 열이 모두 비었으면 첫 열 앞

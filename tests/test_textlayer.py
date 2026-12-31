@@ -473,20 +473,9 @@ class Command(unittest.TestCase):
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("tkinter"), "tkinter 없음")
 class Window(unittest.TestCase):
-    def test_tool_button_and_document_option_build_commands(self):
-        from datetime import datetime
+    def test_document_option_builds_a_command_the_cli_accepts(self):
         from yeone_ocr import gui
-        clock = mock.patch("yeone_ocr.output_names.datetime").start()     # the name carries the second it was made
-        self.addCleanup(mock.patch.stopall)
-        clock.now.return_value = datetime(2026, 12, 23, 17, 25, 5)
         from yeone_ocr.cli import build_parser
-        app = SimpleNamespace(_need_records=lambda what: True, nb=SimpleNamespace(select=lambda i: None),
-                              work=lambda: Path("C:/책_YeonE_OCR"), pdf=lambda: "C:/책.ocr.pdf", _pages=lambda: ["--pages", "1-3"], start=mock.Mock())
-        gui.App.do_textlayer(app)
-        argv, label = app.start.call_args.args
-        self.assertEqual(argv, ["textlayer", "C:/책.ocr.pdf", "--work", str(Path("C:/책_YeonE_OCR")), '--out', str(TL.out_path(Path('C:/책_YeonE_OCR'),'C:/책.ocr.pdf')), "--pages", "1-3"])
-        self.assertEqual(app.start.call_args.kwargs["open_after"], TL.out_path(Path("C:/책_YeonE_OCR"), "C:/책.ocr.pdf"))
-        build_parser().parse_args(argv)
         V = lambda v: SimpleNamespace(get=lambda: v)
         opts = SimpleNamespace(v_docx=V(False), v_join=V(True), v_hl=V(True), v_ctx=V(True), v_pb=V(True), v_tlpdf=V(True),
                                check_list_mode=lambda: "none", memo_mode=lambda: "notice")
