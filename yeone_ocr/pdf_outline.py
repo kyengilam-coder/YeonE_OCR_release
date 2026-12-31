@@ -455,8 +455,14 @@ def lists(records, heads):
 def _same_index(name, others):
     """Is this index one of the others, or only the word for it where one has begun?"""
     word = lambda t: "찾아" if "찾아" in t else "색인"
-    of = lambda t: re.sub(r"\d|\W|색인|索引|찾아보기|인덱스|index", "", re.sub(r"\s", "", t), flags=re.I)
+    of = lambda t: _in_full(re.sub(r"\d|\W|색인|索引|찾아보기|인덱스|index", "", re.sub(r"\s", "", t), flags=re.I))
     return bool(others) and (not of(name) and word(name) in map(word, others) or bool(of(name)) and any(_alike(of(name), of(o)) >= .7 for o in others))
+
+
+def _in_full(text):
+    """藥名 of 药名: a heading may stand in either."""
+    from .collate.zh import _cc
+    return _cc("s2t").convert(text)
 
 
 def _alike(a, b):
@@ -1336,7 +1342,7 @@ def like_original(own, rows, records=(), sure=False):
         looks.setdefault(kind, []).append(_look(mine))
         at = next((k for k, r in enumerate(rows) if r[2] > mine[2] or r[2] == mine[2] and r[0] > depth), len(rows))
         rows.insert(at, [depth, _name(mine[1]), mine[2], kind, {"title": True, "own": True}])
-    styled = any(_look(r) != _PLAIN_LOOK for r in usable) and _good_looks(looks)
+    styled = any(_look(r)[0] != (0, 0, 0) for r in usable) and _good_looks(looks)        # all black tells no level apart
     forms = [(m[1], m[2], m[4]) for r in usable if (m := _FORM.match(_name(r[1])))]
     chinese = [bool(re.search(f"[{_CHINESE}]", r[1])) for r in usable]
     source = {id(row): mine for mine, row in pairs}
@@ -1392,6 +1398,11 @@ def _in_its_form(title, like):
         return title
     rest = _name(name[4])
     return (form[1] + str(name[2]) + (form[3] or "") + (" " + outline_fill._written(rest, like) if rest else "")).strip()
+
+
+def _before(own, contents):
+    """The volumes of the original that point at a page before the contents."""
+    return [r for r in own if 1 <= r[2] < min(contents, default=0) and (n := named(r[1])) and n[1] == VOLUME]
 
 
 def _without_tables(own, ours, contents):
@@ -1608,13 +1619,13 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False, policy=
     if whole and policy == "auto" and good > 1:
         starts, listed, _rows = lists(records, heads)
         if rows is None:                                     # the pages are looked at again only for what the list shows to lack
-            rows = ours() if not rest or _of_document(folder, prints, records) is not None or _unfilled(own) else []
+            rows = ours() if not rest or _of_document(folder, prints, records) is not None or _unfilled(own) or len(_before(own, listed)) >= 3 else []
         own = _without_tables(own, rows, listed)
         own = stocked(filled_in(own, records, rows, listed | set(starts)), own, rows)
     if whole:
         return with_lists(own, lists(records, heads)[0]), "원본"
     rows = filled_up(ours() if rows is None else rows, total)
-    own = [row for row in own if 1 <= row[2] <= total]
+    own = [row for row in _without_tables(own, rows, lists(records, heads)[1]) if 1 <= row[2] <= total]
     if any(not _useless(row[1]) for row in own):
         found = [r for r in rows if r[3] != PAGE]
         rows = filled_up(like_original(own, found, records, sure=policy == "new"), total)
