@@ -35,6 +35,38 @@ def _moved_note(note, moved):
     return note
 
 
+def settle_doubts(record):
+    """〔甲/乙〕 and 〔疑: 甲〕 as the letter the document shows, before the page is told apart; True when there was one.
+
+    For a document that shows no doubts: left in, they hide the name of an entry or the call of a note, and the letters
+    of the page no longer count to those of its paragraphs. The cells of a table keep them, as they always did. The record on the disk keeps them for the review."""
+    from .blocks import simplify_marks
+    maps = {}
+    for region in (record.get("merged") or {}).get("regions") or ():
+        if "〔" in (region.get("title_text") or ""):
+            region["title_text"] = simplify_marks(region["title_text"])[0]
+        columns = [c for p in region.get("paragraphs") or () for c in p.get("columns") or ()]
+        for para, column in enumerate(columns):
+            if "〔" in (column.get("text") or ""):
+                text, origins, _red = simplify_marks(column["text"])
+                if text != column["text"]:
+                    column["text"] = text
+                    maps[region.get("id"), para] = origins
+    for key in ("local_grades", "_local_grades"):
+        kept = []
+        for grade in record.get(key) or ():
+            origins = maps.get((grade.get("region_id"), grade.get("para", 0))) if isinstance(grade, dict) else None
+            if origins is not None and "start" in grade:
+                spot = [new for new, old in enumerate(origins) if grade["start"] <= old < grade["end"]]
+                if not spot:
+                    continue
+                grade = {**grade, "start": spot[0], "end": spot[-1] + 1}
+            kept.append(grade)
+        if record.get(key):
+            record[key] = kept
+    return bool(maps)
+
+
 def as_lines(record):
     """Rewrite the paragraphs of an old AI reading as one region per printed line; True when that was done.
 
@@ -50,6 +82,9 @@ def as_lines(record):
         kind = region.get("kind")
         if kind in IMAGE_KINDS or kind in SKIP_KINDS:
             out.append(region)
+            continue
+        if kind == "단순표" and region.get("table_rows") and record.get("mode") != "vertical":
+            out.append(region)                               # a table read as one stays where it is between the lines
             continue
         if kind not in _TEXT or region.get("table_rows"):
             return False

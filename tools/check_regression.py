@@ -240,6 +240,14 @@ def _passed(entry):
     return entry["complete"] and not any(entry["counts"][key] for key in COUNT_KEYS if key != "passed")
 
 
+def part(modules, share):
+    """Every N-th module for "K/N": the parts together are all of them, each once, and a new module joins one by itself."""
+    number, count = map(int, share.split("/"))
+    if not 1 <= number <= count:
+        raise ValueError(share)
+    return modules[number - 1::count]
+
+
 def _schedule(modules, workers, prioritize):
     """Priority modules are exclusive; then batch reviewed modules, then others."""
     if workers < 1:
@@ -418,6 +426,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="New report directory, default work/regression-<unique>.")
     parser.add_argument("--module", action="append", help="Run selected test file(s); otherwise collect every tests/test*.py.")
+    parser.add_argument("--part", help="K/N: only this share of the tests, for N jobs side by side.")
     parser.add_argument("--timeout", type=float, default=180.0, help="Maximum seconds per module.")
     parser.add_argument("--workers", type=int, default=1,
                         help="Concurrent children for explicitly reviewed non-GUI modules only (default 1).")
@@ -444,6 +453,14 @@ def main():
         parser.error("--workers must be positive")
     output = args.output or ROOT / "work" / ("regression-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
     modules = args.module or [path.relative_to(ROOT).as_posix() for path in sorted((ROOT / "tests").glob("test*.py"))]
+    if args.part:
+        if args.module:
+            parser.error("--part divides all the tests, not --module")
+        try:
+            modules = part(modules, args.part)
+        except ValueError:
+            parser.error("--part must be K/N, such as 1/3")
+        args.prioritize = [name for name in args.prioritize if name in modules or not (ROOT / name).is_file()]
     if not modules:
         parser.error("No tests found")
     # Limit the runner to repository test files, never execute arbitrary paths.

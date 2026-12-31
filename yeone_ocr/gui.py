@@ -4981,9 +4981,33 @@ class App(ResultNavigation, tk.Tk):
         books = self._books
         books.paused = False
         if not self.running and not vars(self).get("_planning") and books.next():
+            answer = App._ask_old_books(self, list(books.waiting))
+            if answer is None:
+                books.paused = True
+                App._place_cards(self)
+                return
+            self._old_books = answer
             books.active = True
             App._start_book(self, "run", books.next())
         App._place_cards(self)
+
+    def _ask_old_books(self, paths):
+        """Asked once for the whole list, for nobody is there when a later book starts: "reread", "keep" or None (not now)."""
+        from .old_way import old_way_pages
+        found = [n for n in (len(old_way_pages(work_dir_for(p))) for p in paths) if n]
+        if not found or not App._reads_anew(self):
+            return "keep"
+        answer = messagebox.askyesnocancel(APP_NAME, f"목록의 {len(found)}권에 예전 방식으로 읽은 기록이 {sum(found):,}쪽 있습니다.\n\n"
+            f"새 방식으로 다시 읽어 저장할까요?\n\n[예] 다시 읽어 저장 (권장) · AI 요청 약 {sum(found):,}번\n[아니요] 예전 기록 그대로 두기\n\n"
+            "직접 고친 쪽은 바꾸지 않습니다.", parent=self)
+        return None if answer is None else "reread" if answer else "keep"
+
+    def _reads_anew(self):
+        """Would a run under these settings have an AI read whole pages?"""
+        if App._ocr_strategy(self) not in ("local-first", "local-plans") or not App._local_first(self):
+            return False
+        options = App._strategy_opts(self)
+        return "--local-ai-page" not in options or options[options.index("--local-ai-page") + 1] != "off"
 
     def _queue_next(self, cmd: str, words: str, book: str | None = None) -> bool:
         """한 책이 끝난 뒤: 이어서 읽을 책이 있으면 그 책을 열어 같은 명령을 시작한다(True). 마지막이면 책마다의 결과를 알린다."""
@@ -5072,12 +5096,13 @@ class App(ResultNavigation, tk.Tk):
         try:
             for name in names:
                 setattr(messagebox, name, ask)
-            self.wait_window = wait
+            self.wait_window, self._unattended = wait, True
             yield
         finally:
             for name, value in old.items():
                 setattr(messagebox, name, value)
             vars(self).pop("wait_window", None)
+            self._unattended = False
 
     def _sync_title(self) -> None:
         """제목 줄(작업 표시줄에도 보임): 읽는 동안에는 진행률과 책 이름."""
@@ -8564,10 +8589,41 @@ class App(ResultNavigation, tk.Tk):
             self.v_force.set(False)
         return True
 
+    def _ask_old_way(self):
+        """Pages read in the earlier way are told of before the run, and read again in today's unless the person says no."""
+        from .old_way import old_way_pages
+        self._old_records = ""
+        if not App._reads_anew(self):
+            return True
+        old = old_way_pages(self.work())
+        text = self.v_pages.get().strip() if vars(self).get("v_pages") is not None else ""
+        if old and text:
+            from .pdfio import parse_pages
+            try:
+                old = sorted(set(old) & set(parse_pages(text, max(old))))
+            except (ValueError, SystemExit):
+                pass                                          # the run itself tells of a range that cannot be read
+        if not old:
+            return True
+        if vars(self).get("_unattended"):                     # a book of the list: answered when the list was started
+            self._old_records = vars(self).get("_old_books") or "keep"
+            return True
+        answer = messagebox.askyesnocancel(APP_NAME, f"이 책의 {len(old):,}쪽은 예전 방식으로 읽은 기록입니다.\n"
+            "예전 기록에는 줄의 위치가 없어 HWPX 편집이 덜 정확할 수 있습니다.\n\n"
+            f"새 방식으로 다시 읽어 저장할까요?\n\n[예] 다시 읽어 저장 (권장) · AI 요청 약 {len(old):,}번\n[아니요] 예전 기록 그대로 두기\n\n"
+            "직접 고친 쪽은 바꾸지 않습니다. AI가 읽지 못한 쪽은 예전 글로 되돌립니다.", parent=self)
+        if answer is None:
+            return False
+        self._old_records = "reread" if answer else "keep"
+        return True
+
+    def _old_record_opts(self):
+        return ["--old-records", "reread"] if vars(self).get("_old_records") == "reread" else []
+
     def do_run(self, *, ai_layout=None):
         if not self._need_pdf() or not App._result_editors_ready(self, self.pdf()) or not App._corrections_ok(self):
             return
-        if not App._choose_run_start(self):
+        if not App._choose_run_start(self) or ai_layout is None and not App._ask_old_way(self):
             return
         if ai_layout is not None:
             self._env_need_key = False
@@ -8588,7 +8644,8 @@ class App(ResultNavigation, tk.Tk):
                 output = 'HWPX·문자 PDF' if '--textlayer-pdf' in opts else 'HWPX'
                 self._layout_run = ai_layout is not None
                 self.start(["run", self.pdf(), "--work", str(self.work())] + self._pages() + self._read_opts() + self._glyph_opts(suspects=True)
-                           + self._answered_opts() + extra + opts + App._strategy_opts(self, local_only=ai_layout is not None),
+                           + self._answered_opts() + extra + opts + App._strategy_opts(self, local_only=ai_layout is not None)
+                           + (App._old_record_opts(self) if ai_layout is None else []),
                            f"한 번에 인식 ({pages + '쪽' if pages else '전체'} → {output})")
             if ai_layout is not None:
                 # Only the confirmed design request may use an external service.
@@ -8604,6 +8661,8 @@ class App(ResultNavigation, tk.Tk):
             return
         if review_only and not App._result_editors_ready(self, self.pdf()):
             return
+        if not review_only and not App._ask_old_way(self):
+            return
         if App._local_first(self):
             self._env_optional_key = True
         if self._prepare_env():
@@ -8616,6 +8675,7 @@ class App(ResultNavigation, tk.Tk):
                 argv = ["run", self.pdf(), "--work", str(self.work()), "--pdf-only"]
                 if not review_only: argv += ['--out', str(out)]
                 argv += self._pages() + self._read_opts() + self._glyph_opts(suspects=True) + self._answered_opts() + extra + App._strategy_opts(self, review_only=review_only)
+                argv += [] if review_only else App._old_record_opts(self)
                 if review_only:
                     argv = [flag for flag in argv if flag != '--no-local-ai-review']
                     if '--local-review-only' not in argv:

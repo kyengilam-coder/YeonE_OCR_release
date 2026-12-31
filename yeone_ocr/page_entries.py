@@ -83,6 +83,25 @@ def footnotes(lines):
 _HEADS = {"권제목", "장제목", "분류", "소제목", "작은 제목", "약재명", "항목", "왼 제목"}
 
 
+_ORDER = ("屬属", "體体", "色", "氣气", "味", "性", "能", "力", "經经")
+_PLACE = {letter: k for k, same in enumerate(_ORDER) for letter in same}
+
+
+def go_on(last, head, below=""):
+    """Do the labelled qualities at the foot of a page (last) go on at the head of the next, with whatever word they broke off at?
+
+    'NAME [屬]金 [體]輕 [氣]香' | '苦 [味]辛 …': the word before the first label is no name, for its label is a later one,
+    and the text below does not begin with that word as the paragraph about an entry does."""
+    before = labels(last)
+    if not before or not (opens(last) or qualities(last)) or ended(last):
+        return False
+    after = labels(head)
+    if not after or after[0] in before or _PLACE.get(after[0], 99) < max(_PLACE.get(b, -1) for b in before):
+        return False
+    word = LABEL.split(head.strip())[0].strip(" ①②③④⑤⑥⑦⑧⑨⑩")
+    return len(word) <= 12 and not (word and below.strip().startswith(word))
+
+
 def _bracketed(text):
     """Is the whole paragraph one remark in brackets?"""
     text, depth = text.strip(), 0
@@ -93,15 +112,26 @@ def _bracketed(text):
     return False
 
 
+def _next_text(groups, head):
+    return next((g.text for g in groups[groups.index(head) + 1:] if g.role not in ("주석", "각주")), "")
+
+
 def _runs_on(pages):
     """The labelled qualities of an entry go on over the page, whatever stands between: its notes, or a mark of the AI's."""
     for number, groups in pages.items():
         text = [g for g in pages.get(number - 1, ()) if g.role not in ("쪽머리", "주석", "각주")]
         head = next((g for g in groups if g.role != "쪽머리"), None)
-        if head is None or head.joins or not text or head.role != "본문" or text[-1].role != "본문" or opens(head.text):
+        after = groups[groups.index(head) + 1:] if head is not None else []
+        below = next(iter(after), None)
+        if (text and below is not None and head.role in _HEADS and len(head.text.strip()) <= 12 and LABEL.match(below.text.strip())
+                and not labels(head.text) and go_on(text[-1].text, f"{head.text.strip()} {below.text.strip()}", after[1].text if after[1:] else "")):
+            head.lines, head.text = head.lines + below.lines, f"{head.text.strip()} {below.text.strip()}"      # that word taken for a heading
+            groups.remove(below)
+        if head is None or not text or text[-1].role != "본문" or head.role in ("주석", "각주") or not go_on(text[-1].text, head.text, _next_text(groups, head)):
             continue
-        if qualities(text[-1].text) and not ended(text[-1].text) and LABEL.match(head.text.strip()):
-            head.joins, head.role, text[-1].role = True, "약성 개요", "약성 개요"
+        head.joins, head.role = True, "약성 개요"
+        if not opens(text[-1].text):                          # else its name is cut off first (split)
+            text[-1].role = "약성 개요"
 
 
 def agree(edited, book=False):
@@ -140,7 +170,7 @@ def split(texts, groups, group_type, book=False):
     ``texts``: [(region index, text)] of the printed lines, which the lines of the groups count by."""
     out, cuts = [], {}
     for group in groups:
-        name = opens(group.text) if group.role in ("본문", "작은 본문", "큰 본문", "소제목", "약재명", "항목") else ""
+        name = opens(group.text) if not group.joins and group.role in ("본문", "작은 본문", "큰 본문", "소제목", "약재명", "항목") else ""
         if name and group.lines:
             line = group.lines[0]
             text = texts[line.index][1]

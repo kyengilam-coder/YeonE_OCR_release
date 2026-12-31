@@ -15,7 +15,7 @@ def groups_of(record, selected):
     """[(role, columns, joins, text)] with the text as the document's rules spelled it."""
     notes, texts = [n for n in record["_page_structure"]["groups"] if n[0] != "표"], [p.text.strip() for p in selected if p.text.strip()]
     if len(texts) != len(notes) or any(letters(t) != n[3] for t, n in zip(texts, notes)):
-        texts = _cut(texts, [n[3] for n in notes])
+        texts = _cut(texts, [n[3] for n in notes], record)
     return [(role, columns, joins, text) for (role, columns, joins, _count), text in zip(notes, texts)]
 
 
@@ -40,8 +40,21 @@ def runs_of(doc, indices, record):
             for run, part in zip(runs, parts)]
 
 
-def _cut(texts, counts):
+def _shown(record):
+    """[letters] of the page's paragraphs with its doubts shown as one letter each."""
+    from .blocks import simplify_marks
+    return [letters(simplify_marks("".join(c["text"] for p in r["paragraphs"] for c in p["columns"]))[0])
+            for r in (record.get("merged") or {}).get("regions") or () if str(r.get("id", "")).startswith("page-group-") and r.get("kind") != "머리말"]
+
+
+def _cut(texts, counts, record=None):
     """The same letters in the same order, cut where the page's paragraphs end."""
+    if sum(map(letters, texts)) != sum(counts) and record is not None:
+        shown = _shown(record)
+        if len(shown) == len(counts):
+            counts = shown
+        if len(texts) == len(counts) and all(abs(letters(t) - n) <= 2 + 0.1 * n for t, n in zip(texts, counts)):
+            return texts                                  # a rule of the document changed a letter: the paragraphs are the same
     if sum(map(letters, texts)) != sum(counts):
         raise ValueError("쪽 짜임과 본문 글자 수가 달라 기본 편집을 유지")
     whole = "\n".join(texts)

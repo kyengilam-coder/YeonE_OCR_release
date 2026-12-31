@@ -49,6 +49,8 @@ def look(pdf, folder, pages=""):
     out["lost"] = sum(1 for r in records if (path := project(r)) and not Path(path).exists())
     out["garbled"] = garbled_pages(records)
     out["spans"] = spans(out["garbled"])
+    from .old_way import is_old_way, waiting
+    out["old_way"] = len({r["pdf_page"] for r in records if is_old_way(r)} | set(waiting(folder)))
     out["saved_ai"] = sum(1 for _ in (folder / "ai-editor").glob("*.json")) if (folder / "ai-editor").is_dir() else 0
     return out
 
@@ -139,6 +141,10 @@ class ReissueDialog(tk.Toplevel):
         self.l_broken = app._lab(self.broken, "", "BODY", "WARN", justify="left", wraplength=P(430)); self.l_broken.pack(side="left")
         app._btn(self.broken, "다시 읽기…", self._reread, style="Link.TButton", lock=False).pack(side="right")
         self.broken.grid_remove()
+        self.old_way = tk.Frame(body, bg=app.colors["PANEL"]); put(self.old_way, 4, sticky="ew")
+        self.l_old_way = app._lab(self.old_way, "", "BODY", "WARN", justify="left", wraplength=P(400)); self.l_old_way.pack(side="left")
+        self.b_old_way = app._btn(self.old_way, "새 방식으로 다시 읽기…", self._read_anew, style="Link.TButton", lock=False)
+        self.old_way.grid_remove()
 
         put(app._lab(body, "만들 문서", "BODY_B"), 14)
         self.format = tk.StringVar(self, format)
@@ -208,6 +214,15 @@ class ReissueDialog(tk.Toplevel):
         from .gui_reread import open_dialog
         open_dialog(self.app, page[0] if page else None)
 
+    def _read_anew(self):
+        """The usual start of a reading: it asks once more, with the number of requests."""
+        from .gui import App, OCR_STRATEGY_LABELS
+        if App._ocr_strategy(self.app) not in ("local-first", "local-plans"):
+            messagebox.showinfo("새 방식으로 다시 읽기", f"「읽는 방법」을 「{OCR_STRATEGY_LABELS['local-first']}」로 바꾼 뒤 다시 누르세요.", parent=self)
+            return
+        self.destroy()
+        self.app.do_run()
+
     def choice(self):
         policy = next((k for k, name in self._policies.items() if name == self.bookmarks.get()), "auto")
         return Choice(self.format.get(), bool(self.reason and self.fresh.get()), self.ai.get(), self.whole.get(), policy)
@@ -229,6 +244,11 @@ class ReissueDialog(tk.Toplevel):
                                                                   "이 책은 처음이라 구독 사용량이 듭니다.") if self.ai.get() else "이번에는 AI 없이 PC에서만 편집합니다.")
         self._show(self.broken, bool(found and found.get("garbled")))
         ready = bool(found and not found.get("error") and found.get("same"))
+        self._show(self.old_way, bool(ready and found.get("old_way")))
+        if ready and found.get("old_way"):
+            here = Path(self.folder.get()) == Path(self.app.work())
+            self.l_old_way.configure(text=f"{found['old_way']:,}쪽은 예전 방식으로 읽은 기록이라 줄의 위치가 없습니다. 그대로 출력할 수 있지만, 새 방식으로 다시 읽으면 편집이 더 정확합니다.")
+            (self.b_old_way.pack if here else self.b_old_way.pack_forget)(**({"side": "right"} if here else {}))
         if found is None:
             self.state.configure(text="판독 기록을 확인하고 있습니다…")
         elif found.get("error"):

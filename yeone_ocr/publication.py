@@ -291,7 +291,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
             held[str(n)] = "세로쓰기 또는 사용자가 지정한 배치 유지"
             continue
         try:
-            if record.get("_page_tables"):
+            if record.get("_page_tables") or record.get("_tables_between"):
                 from .publication_structure import runs_of
                 parted[n] = [(_select(doc,trace,[p.id-1 for p in run]),part) for run,part in runs_of(doc,indices[n],record)]
                 selected[n] = parted[n][0][0]

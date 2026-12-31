@@ -2318,9 +2318,12 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
     if (not interim and edit_document and layout == 'flow' and not auto_layout and not template
             and getattr(args, 'hwpx_publication', False) and getattr(args, 'hwpx_auto_layout', False)):
         from .automatic_output import applicable
-        from .old_readings import as_lines
+        from .old_readings import as_lines, settle_doubts
+        if applicable(args) and getattr(args, "no_highlight", False) and getattr(args, "display", "standard") == "simple":
+            for record in records:
+                settle_doubts(record)
         if applicable(args) and not getattr(args, 'hwpx_layout_ai', None) and (count := sum(map(as_lines, records))):
-            log(f"예전 방식으로 읽은 {count}쪽도 인쇄된 줄로 풀어 새 편집에 맞춥니다.")
+            log(f"주의: {count}쪽은 예전 방식으로 읽은 기록입니다. 새 편집에 맞춰 출력하지만, 새 방식으로 다시 읽으면 더 정확합니다(OCR 시작 → [예]).")
     if not interim and not _mark_figures(work, doc, records, args):
         return False
     if (edit_document and layout == 'flow' and not auto_layout and not template and getattr(args, 'hwpx_publication', False)
@@ -2822,6 +2825,8 @@ def cmd_build(args, work: Work | None = None, doc=None):
     work = work or Work(args.pdf, args.work)
     if not reuse:
         work.ensure_source()
+    from .old_way import settle_quietly
+    settle_quietly(work, log)
     pages = parse_pages(args.pages, len(doc))
     records = work.records(pages, repair=not reuse)
     if not records:
@@ -2920,6 +2925,9 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
     from .textlayer import searchable_pdf, TextlayerCancelled, TextlayerVerificationError
     from .pdfio import page_frame
     protected = set()
+    if output_records is None:
+        from .old_way import settle_quietly
+        settle_quietly(work, log)
     precise = getattr(args, "mixed_line_recheck", False)
     records = output_records
     if records is None:
@@ -3863,6 +3871,9 @@ def build_parser():
                         "환경 변수 YEONE_OCR_AI_PLAN 으로도 지정. 상태 확인: `yeone-ocr plans`")
     p.add_argument("--local-review-only", action="store_true",
                    help="기존 OCR·쪽 AI 판독·교정문을 보존하고 미완료 검증만 실행. 새 교정은 제안으로 저장하며 자동 적용하지 않음")
+    p.add_argument("--old-records", choices=("keep", "reread"), default="keep",
+                   help="예전 방식(AI 전체 쪽 판독)으로 읽은 쪽: keep(기본)=그대로, reread=새 방식으로 다시 읽어 저장. "
+                        "직접 고친 쪽은 두고, AI가 읽지 못한 쪽은 예전 기록으로 되돌림")
     p.add_argument("--local-resume", choices=("unfinished", "continue", "all"), default="unfinished",
                    help="판독 기록이 있는 쪽(중간에 멈춘 실행을 이어서 할 때): unfinished(기본)=끝나고 조건이 같은 쪽은 건너뛰고 "
                         "보류·실패한 검증이나 바뀐 쪽만 다시, continue=앞선 쪽은 점검하지 않고 그대로 둔 채 기록 없는 쪽부터(가장 빠름), "

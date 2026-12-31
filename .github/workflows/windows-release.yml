@@ -20,6 +20,10 @@ jobs:
     if: github.repository == 'kyengilam-coder/YeonE_OCR_release'
     runs-on: windows-latest
     timeout-minutes: 30
+    # Side by side; publishing waits for all the parts.
+    strategy:
+      matrix:
+        part: [1, 2, 3]
     defaults:
       run:
         shell: pwsh
@@ -44,15 +48,15 @@ jobs:
           & $python -m pip install --find-links work/windows-regression/wheels -r packaging/requirements-windows.lock.txt
           if ($LASTEXITCODE -ne 0) { throw 'Pinned test dependency installation failed' }
           "TEST_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Run complete isolated offline regression
+      - name: Run this part of the complete isolated offline regression
         run: |
-          & $env:TEST_PYTHON -B -X utf8 tools/check_regression.py --output work/release-regression --workers 2 --fail-fast --prioritize tests/test_regression_receipts.py --prioritize tests/test_release_artifacts.py --prioritize tests/test_updater.py --prioritize tests/test_collate_section_edit.py --prioritize tests/test_bookmark_section_editor.py
+          & $env:TEST_PYTHON -B -X utf8 tools/check_regression.py --output work/release-regression --part ${{ matrix.part }}/3 --workers 2 --fail-fast --prioritize tests/test_regression_receipts.py --prioritize tests/test_release_artifacts.py --prioritize tests/test_updater.py --prioritize tests/test_collate_section_edit.py --prioritize tests/test_bookmark_section_editor.py
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed or full coverage was not completed' }
       - name: Preserve complete regression reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-release-regression
+          name: windows-release-regression-${{ matrix.part }}
           path: |
             work/release-regression/*.json
             work/release-regression/*.log

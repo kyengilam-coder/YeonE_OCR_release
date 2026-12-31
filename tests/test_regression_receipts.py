@@ -15,6 +15,20 @@ from tools import check_regression
 
 
 class RegressionReceipts(unittest.TestCase):
+    def test_the_parts_side_by_side_are_all_the_tests_each_once(self):
+        modules = sorted(f"tests/{path.name}" for path in Path(__file__).parent.glob("test*.py"))
+        parts = [check_regression.part(modules, f"{k}/3") for k in (1, 2, 3)]
+        self.assertEqual(sorted(sum(parts, [])), modules)
+        for share in ("0/3", "4/3", "3", "a/b"):
+            with self.assertRaises(ValueError):
+                check_regression.part(modules, share)
+        for name in ("tests.yml", "windows-release.yml"):
+            path = Path(__file__).parents[1] / ".github" / "workflows" / name
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if "--part" in text:                      # as many jobs as there are parts
+                self.assertIn("part: [1, 2, 3]", text)
+                self.assertIn("--part ${{ matrix.part }}/3", text)
+
     def test_transient_share_lock_preserves_atomic_complete_receipt(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "receipt.json"

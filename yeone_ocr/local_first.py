@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .garbled import read_by_ai
 from .local_options import FAST_STRATEGIES
+from .old_way import settle_quietly
 
 from contextlib import ExitStack
 import contextlib
@@ -1590,6 +1591,28 @@ def _command_rounds(args, *, work=None, doc=None):
     return rc
 
 
+def _set_old_way_aside(args, work, pages, fast, log):
+    """The pages of the earlier way this run reads again (--old-records reread); the others are told of."""
+    from .old_way import is_old_way, set_aside
+    settle_quietly(work, log)                       # of a run that was cut off
+    if getattr(args, "local_review_only", False) or getattr(args, "force", False):
+        return set()
+    if getattr(args, "old_records", "keep") != "reread" or fast or getattr(args, "local_ai_page", "off") != "prefer":
+        count = sum(is_old_way(work.load_record(n)) for n in pages)
+        if count:
+            why = ("쓸 수 있는 AI 계정이 없어 새 방식으로 바꾸지 못했습니다. 설정 → AI 계정에서 로그인을 확인하세요."
+                   if getattr(args, "old_records", "keep") == "reread" and not fast
+                   else "「AI 계정으로 읽기」로 OCR을 시작해 [예]를 고르면 새 방식으로 다시 읽어 저장합니다.")
+            log(f"주의: {count}쪽은 예전 방식으로 읽은 기록이라 그대로 둡니다. {why}")
+        return set()
+    chosen, kept = set_aside(work, pages)
+    if chosen:
+        log(f"예전 방식으로 읽은 {len(chosen)}쪽을 새 방식으로 다시 읽어 저장합니다. 예전 기록은 readings/prev/ 에 남깁니다.")
+    if kept:
+        log(f"  직접 고친 것으로 보이는 {len(kept)}쪽({', '.join(map(str, kept[:12]))}{' …' if len(kept) > 12 else ''})은 예전 기록을 그대로 둡니다.")
+    return chosen
+
+
 def _run_command(args, *, work=None, doc=None):
     from ab_ocr.ocr import render_cache
     from . import cli
@@ -1684,6 +1707,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
             state = work.load_state()
             state["local_first_project"] = str(project.project_path)
             work.save_state(state)
+        upgraded = _set_old_way_aside(args, work, pages, fast_mode, cli.log)
         if writes is not None:
             writes.enter_context(work.status_batch())
         cli.log(f"▶ 로컬 우선 인식: {len(pages)}쪽 · 의심 구간 검증 상한 {str(cap) + '회' if cap else '없음(서비스 한도 적용)'} · "
@@ -2070,7 +2094,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                         return 130
                     page_finished()
                 continue
-            if _protected_record(work, number, old) and not getattr(args, "force", False):
+            if number not in upgraded and _protected_record(work, number, old) and not getattr(args, "force", False):
                 cli.log(f"  {number}쪽: 기존 판독·사람 교정 보존(다시 인식하려면 강제 재판독)")
                 cli.page_event(number, "record")
                 page_finished()
@@ -2194,6 +2218,7 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
                         "([중지]를 누르면 끝난 쪽까지 저장하고, 남은 쪽은 다음 실행에서 이어 검증).")
             if split.finish() == 130:
                 return 3 if storage_fault else 130
+        settle_quietly(work, cli.log)
         summary = {"calls": tally["calls"], "cap": cap, "failed_pages": failed,
                    "incomplete_review_pages": incomplete, "pages": summaries}
         if engine_seconds:
@@ -2216,6 +2241,8 @@ def _command(args, *, work=None, doc=None, pool=None, writes=None):
     finally:
         if split is not None:
             split.finish()                                   # pages in flight on the plans' workers (they stop at [중지])
+        if project is not None:
+            settle_quietly(work, cli.log)
         if storage_fault:
             _preserve_storage_failure(work, project, storage_fault[0], cli.log)
         if project is not None and not storage_fault and not cli.CANCEL.is_set():

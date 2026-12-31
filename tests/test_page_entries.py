@@ -188,3 +188,59 @@ def test_a_picture_keeps_its_place_on_a_page_cut_into_entries():
     assert all(p["_page_structure"]["edited"] and 0 <= p["_page_figures"][0]["letters"] <= total for p in pages)
     lines = [(0, "甲草[屬]金"), (1, ""), (2, "乙")]
     assert page_structure._came_from(lines, [(0, "甲草"), (0, "[屬]金"), (1, ""), (2, "乙")]) == [0, 0, 1, 2]
+
+
+def test_qualities_broken_off_by_a_page_go_on_with_any_word():
+    first = [Group("본문", [Line(0, "a")], "木草 [屬]陽 [體]重 [氣]香"), Group("주석", [], "① 諸: 別本")]
+    for head in ([Group("본문", [Line(0, "b")], "苦 [味]辛 [性]溫")], [Group("소제목", [Line(0, "b")], "苦"), Group("본문", [Line(1, "c")], "[味]辛 [性]溫")]):
+        pages = {1: copy.deepcopy(first), 2: head}
+        entries._runs_on(pages)
+        assert len(head) == 1 and head[0].joins and head[0].role == "약성 개요" and head[0].text == "苦 [味]辛 [性]溫"
+    another = [Group("본문", [Line(0, "b")], "金草 [屬]陰 [體]輕")]
+    entries._runs_on({1: copy.deepcopy(first), 2: another})
+    assert not another[0].joins and another[0].role == "본문"
+
+
+def test_a_doubt_in_the_text_hides_neither_a_name_nor_a_note():
+    from yeone_ocr.old_readings import settle_doubts
+    cells = ["木〔草/早〕[屬]陽", "甲〔疑: ①〕乙", "그대로"]
+    record = {"merged": {"regions": [{"id": "r", "title_text": "〔疑: 上〕卷", "paragraphs": [{"columns": [{"text": t} for t in cells]}],
+                                      "table_rows": [{"cells": ["〔甲/乙〕", "丙"]}]}]},
+              "local_grades": [{"region_id": "r", "para": 0, "start": 7, "end": 10}, {"region_id": "r", "para": 2, "start": 1, "end": 2}]}
+    assert settle_doubts(record)
+    region = record["merged"]["regions"][0]
+    assert [c["text"] for c in region["paragraphs"][0]["columns"]] == ["木草[屬]陽", "甲①乙", "그대로"]
+    assert region["title_text"] == "上卷" and region["table_rows"][0]["cells"] == ["〔甲/乙〕", "丙"]
+    assert [(g["start"], g["end"]) for g in record["local_grades"]] == [(3, 6), (1, 2)]
+    assert not settle_doubts(record)
+
+
+def test_a_letter_changed_by_a_rule_does_not_cost_the_page_its_typesetting():
+    from types import SimpleNamespace as P
+    from yeone_ocr.publication_structure import groups_of
+    record = {"_page_structure": {"groups": [["약재명", 1, False, 3], ["본문", 1, False, 9]]}, "merged": {"regions": []}}
+    assert [g[0] for g in groups_of(record, [P(text="木草"), P(text="主治諸病又能去風濕")])] == ["약재명", "본문"]
+    with pytest.raises(ValueError):
+        groups_of(record, [P(text="木草"), P(text="主治")])
+
+
+def test_the_text_around_a_table_read_as_one_is_typeset():
+    from PIL import Image
+    from yeone_ocr import old_readings, page_structure
+    text = lambda k, t: dict(id=f"r{k}", kind="본문", bbox=[0, 0, 1000, 1000], paragraphs=[dict(columns=[dict(col_from_right=i, text=x) for i, x in enumerate(t)], continues_from_previous=False)])
+    table = dict(id="t", kind="단순표", bbox=[0, 0, 1000, 1000], paragraphs=[], table_rows=[dict(cells=["가", "나"])])
+    record = dict(pdf_page=1, mode="horizontal_zh", merged=dict(pdf_page=1, regions=[text(1, BOOK[1]), table, text(2, BOOK[2] + ["끝."])]))
+    assert old_readings.as_lines(record)
+    page_structure.structure_records([record], lambda _n: Image.new("L", (800, 1100), 255))
+    kinds = [r["kind"] for r in record["merged"]["regions"]]
+    notes = [g[0] for g in record["_page_structure"]["groups"]]
+    assert kinds.count("단순표") == 1 and notes.index("표") == kinds.index("단순표") and record["_tables_between"]
+    assert "약재명" in notes[notes.index("표") - 5:] and "약재명" in notes
+
+
+@pytest.mark.parametrize("foot,head,below", [("丙草 [味]甘 [性]溫 無毒", "丁草 [屬]水 [體]潤 [氣]腥", ""), ("丙草 [屬]土 [體]輕", "丁草 [氣]香 [味]辛", "丁草主治諸風")])
+def test_an_entry_at_the_head_of_a_page_is_not_joined_to_the_one_before(foot, head, below):
+    assert not entries.go_on(foot, head, below)
+    pages = {1: [Group("본문", [Line(0, "a")], foot)], 2: [Group("본문", [Line(0, "b")], head), Group("본문", [Line(1, "c")], below or "丁水")]}
+    entries._runs_on(pages)
+    assert not pages[2][0].joins and entries.opens(pages[2][0].text) == "丁草"

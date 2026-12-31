@@ -984,7 +984,9 @@ def plan(pages, book_title="", vertical=()):
                 if group.lines[0].small and group.role in ("본문", "큰 본문"):
                     group.role = "작은 본문"
             head = groups[0]
-            if earlier and (page_entries.opens(_last(earlier[2]).text) or page_entries.qualities(_last(earlier[2]).text)) and not page_entries.ended(
+            if earlier and page_entries.go_on(_last(earlier[2]).text, head.text, groups[1].text if groups[1:] else ""):
+                head.joins, head.role = True, "약성 개요"
+            elif earlier and (page_entries.opens(_last(earlier[2]).text) or page_entries.qualities(_last(earlier[2]).text)) and not page_entries.ended(
                     _last(earlier[2]).text) and not page_entries.opens(head.text) and (page_entries.labels(head.text[:4]) or head.lines[0].x0 < 0.38):
                 head.joins, head.role = True, "약성 개요"      # the qualities of an entry go on over the page
         groups = [Group("쪽머리", heads, " ".join(h.text for h in heads))] * bool(heads) + groups + [
@@ -1129,6 +1131,8 @@ def _texts(record):
         kind = region.get("kind")
         if kind in IMAGE_KINDS or kind in SKIP_KINDS:
             continue
+        if record.get("_lines_of_paragraphs") and kind == "단순표" and region.get("table_rows"):
+            continue                                          # between the lines, as it was read
         paragraphs = region.get("paragraphs") or []
         if kind not in TEXT_KINDS or not region["id"].startswith("local-line-") or len(paragraphs) != 1 or region.get("table_rows"):
             return None
@@ -1419,6 +1423,8 @@ def structure_records(records, load_image, *, cache=None, title="", keep=None, s
                 except Exception:                        # the page keeps its groups as they were
                     pass
             kept = {k: record[k] for k in ("merged", "local_grades", "_local_grades") if k in record}
+            if not grids and record.get("_lines_of_paragraphs"):
+                found[2][:] = _parted_by_tables(record, texts[number], found[2], words)
             try:
                 _rewrite(record, texts[number], *found, grids or ())
                 if number in edited:
@@ -1500,6 +1506,24 @@ def _without_figures(record, texts, lines, tables):
             out.append(line)
     return [texts[k] for k in kept], out, [(new[a], new[b - 1] + 1, dict(t, cells=[dict(c, pieces=[[new[i], p, q] for i, p, q in c["pieces"]]) for c in t["cells"]]))
                                                        for a, b, t in tables]
+
+
+def _parted_by_tables(record, texts, groups, words):
+    """No paragraph runs over a table that was read as one and stays between the lines."""
+    tables = [i for i, r in enumerate(record["merged"]["regions"]) if r.get("kind") == "단순표" and r.get("table_rows")]
+    out = []
+    for group in groups:
+        runs = {}
+        for line in group.lines:
+            runs.setdefault(sum(at < texts[line.index][0] for at in tables), []).append(line)
+        if len(runs) < 2:
+            out.append(group)
+            continue
+        for k, lines in enumerate(runs.values()):
+            part = copy.copy(group)
+            part.lines, part.text, part.joins = lines, join_lines([texts[line.index][1].strip() for line in lines], words), group.joins and not k
+            out.append(part)
+    return sorted(out, key=lambda g: sum(at < texts[g.lines[0].index][0] for at in tables)) if tables else out
 
 
 def _came_from(lines, pieces):
@@ -1692,6 +1716,13 @@ def _rewrite(record, texts, kind, columns, groups, tables=()):
         place = next((j for j, mark in enumerate(marks) if mark > at), len(marks))
         notes.insert(place, ["표", 1, False, 0])
         marks.insert(place, at)
+    if not tables and record.get("_lines_of_paragraphs"):
+        kept = [i for i, region in enumerate(regions) if i not in indices and region.get("kind") == "단순표" and region.get("table_rows")]
+        for at in kept:                                      # the text before and after it is set on its own (runs_of)
+            place = next((j for j, mark in enumerate(marks) if mark > at), len(marks))
+            notes.insert(place, ["표", 1, False, 0])
+            marks.insert(place, at)
+        record["_tables_between"] = bool(kept)
     # The paragraphs stand in the order of the plan, as their notes do (columns read across are put one below the
     # other); pictures keep the place they had among the lines.
     merged, k = [], 0
