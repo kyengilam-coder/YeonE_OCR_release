@@ -4,6 +4,7 @@ The headings are those the last HWPX was built with, where the page still reads 
 told them apart); of other pages they are found here, on this computer alone."""
 from __future__ import annotations
 
+from collections import Counter
 import itertools
 import hashlib
 import json
@@ -503,13 +504,23 @@ def _from_contents(rows, found, total, texts):
     return out
 
 
-def _before_contents(found, filled, names):
+def _of_table(title):
+    """卷13 木部中 16 2 11 1: a row of a table with its figures, no title of a volume."""
+    name = named(title)
+    return bool(name) and name[1] == VOLUME and bool(re.search(r"(?<![\d.])\d{1,4}(?:[\s()（）]+\d{1,4}){2,}\W*$", name[4]))
+
+
+def _before_contents(found, filled, names, listed=()):
     """{(page, title)} of volumes told of before the contents (a table of how much each holds) that stand again behind it."""
     if not filled or len({n[2] for n in names if n[1] == VOLUME}) < 3:
-        return frozenset()
+        return set()
     volumes = [(page, title, n[2]) for page, heads in found.items() for _l, title in heads if (n := named(title)) and n[1] == VOLUME]
     behind = {v for page, _t, v in volumes if page > max(filled)}
-    return frozenset((page, _flat(title)) for page, title, v in volumes if page < min(filled) and v in behind) if len(behind) >= 3 else frozenset()
+    out = {(page, _flat(title)) for page, title, v in volumes if page < min(filled) and v in behind} if len(behind) >= 3 else set()
+    many = Counter(page for page, _t, _v in volumes)
+    tables = {page for page, n in many.items() if n >= 3 and page < min(filled)}               # no page begins three volumes
+    again = {v for page, _t, v in volumes if page not in tables} | {n[2] for t in listed if (n := named(t)) and n[1] == VOLUME}
+    return out | {(page, _flat(title)) for page, title, v in volumes if page in tables and v in again or page < min(filled) and _of_table(title)}
 
 
 def without_text(rows):
@@ -654,6 +665,27 @@ def running_entries(pages, filled, last):
         dense[page] = {value for value, _name_ in found}
         seen += [(r[0], page, r[1]) for t in lines if (r := _running(t)) and r[0]]
 
+    later, called, with_text = {}, {}, Counter()
+    for value, page, text in seen:
+        later.setdefault(value, []).append((page, text))
+        own = re.split(r"\d+\s*[.．、]", text, maxsplit=1)[0]                                   # without the second column
+        with_text[page] += bool(_PROPERTY.search(own)) or len(_flat(own)) >= 16
+    for value, rows in listed.items():
+        for page, name in rows:
+            called.setdefault((value, page), []).append(name)
+    only = set()                                             # the list at the head of a volume, not the entries themselves
+    for page, there in dense.items():
+        if len(there) < 5 or with_text[page] >= .5 * len(there):
+            continue
+        again = 0
+        for v in there:
+            rows = later.get(v, ())
+            k = bisect_left(rows, (page + 1,))
+            again += any(len(_own_name(text, called[v, page], guess=False)) >= 2 for _at, text in rows[k:k + 3])
+        if again >= max(3, .4 * len(there)):
+            only.add(page)
+    seen = [entry for entry in seen if entry[1] not in only]
+
     def told(entry):
         value, page, text = entry
         for at, name in listed.get(value, ()):
@@ -693,21 +725,29 @@ def running_entries(pages, filled, last):
                 whole.append(entry)
     whole.append(chain[-1])
     out, place = {}, {}
-    for value, page, text in whole:
-        name = _own_name(text, [n for at, n in listed.get(value, ()) if at != page])
+    certain = set(map(id, chain))
+    for entry in whole:
+        value, page, text = entry
+        name = _own_name(text, [n for at, n in listed.get(value, ()) if at != page], guess=id(entry) in certain or bool(_PROPERTY.search(text[:_KIN_OF_NAME + 4])))
         if name and not running_text(name):
             out.setdefault(page, []).append((value, f"{value}. {name}"))
             place[value] = page
+    whole = [entry for entry in whole if place.get(entry[0]) == entry[1]]
     for (low, start, _a), (high, end, _b) in zip(whole, whole[1:]):           # its number was not read: the list has its name
         for value in range(low + 1, high) if high - low <= 6 and end - start <= 12 else ():
             for page in range(start, end + 1):
                 lines = [t for region in _lines(pages[page]) for t in region] if page in pages else ()
                 name = next((own for at, name in listed.get(value, ()) if at != page for t in lines
-                             if len(own := _own_name(re.sub(r"^[\W\d]+", "", t), [name])) >= 2), "")
+                             if len(own := _own_name(re.sub(r"^[\W\d]+", "", t), [name], guess=False)) >= 2), "")
                 if name:
                     out.setdefault(page, []).append((value, f"{value}. {name}"))
                     place[value], start = page, page
                     break
+            else:                                            # not read at all: beside the one before it
+                name = next((n for _at, n in listed.get(value, ()) if _flat(n)), "")
+                if name := _own_name(name, [n for _at, n in listed.get(value, ())]):
+                    out.setdefault(start, []).append((value, f"{value}. {name}"))
+                    place[value] = start
     for rows in out.values():
         rows.sort()
     lists_ = {page for page, there in dense.items() if len([v for v in there if place.get(v, 0) > page]) >= max(3, .5 * len(there))}
@@ -901,7 +941,7 @@ def ranked(heads, total, records=(), form=None):
             if _flat(ordered[k][1]) and _flat(ordered[k][1]) in _flat(ordered[k - 1][1]) and named(ordered[k - 1][1]) and not named(ordered[k][1]):
                 del ordered[k]
         found[page] = ordered
-    early = _before_contents(found, filled, names)
+    early = _before_contents(found, filled, names, [t for t, _p in contents])
     for page, ordered in found.items():
         found[page] = [h for h in ordered if (page, _flat(h[1])) not in early]
     _mended(found, contents)
@@ -1354,6 +1394,62 @@ def _in_its_form(title, like):
     return (form[1] + str(name[2]) + (form[3] or "") + (" " + outline_fill._written(rest, like) if rest else "")).strip()
 
 
+def _without_tables(own, ours, contents):
+    """The original's rows without the volumes that point at a table before the contents (an earlier version put them there)."""
+    first = min(contents, default=0)
+    behind = {n[:3] for r in ours if r[2] > first and (n := named(r[1])) and n[1] == VOLUME}
+    if sum(1 <= r[2] < first and (n := named(r[1])) is not None and n[:3] in behind for r in own) < 3:
+        return own
+    out = []
+    for k, row in enumerate(own):
+        alone = k + 1 == len(own) or own[k + 1][0] <= row[0]
+        name = named(row[1])
+        if alone and name and name[1] == VOLUME and 1 <= row[2] < first and name[:3] in behind:
+            continue
+        out.append(row)
+    return out
+
+
+def stocked(rows, own, ours):
+    """What we found below the volumes of a list that named hardly any: where most of the volumes are ours, their entries are
+    put in too, and the volumes, chapters and entries are told apart by colour if the original has none."""
+    from . import outline_fill
+    volume = lambda row: (n := named(row[1])) and n[1] == VOLUME and n[:3]
+    added = [r for r in rows if isinstance(r[3], dict) and r[3].get("added") and volume(r)]
+    if len(added) < 3 or len(added) < sum(bool(volume(r)) for r in own):
+        return rows
+    names = [r[1] for r in own if not _useless(r[1])]
+    plain_ = all(_look(r)[0] == (0, 0, 0) for r in own)
+    dressed = lambda kind, page, look: {"kind": 1, "page": page - 1, "color": LOOKS[kind][0] if plain_ else look[0], "bold": LOOKS[kind][1] if plain_ else look[1], "added": True}
+    below = {}
+    for k, row in enumerate(ours):
+        if key := volume(row):
+            below.setdefault(key, []).append((row, list(itertools.takewhile(lambda r: r[0] > row[0] and not volume(r), ours[k + 1:]))))
+    said = lambda title: _sound(outline_fill.bare(title))
+    have = {(said(r[1]), r[2]) for r in rows}
+    out = []
+    for k, row in enumerate(rows):
+        key = volume(row)
+        if key and plain_ and isinstance(row[3], dict):
+            row = [*row[:3], {**row[3], "color": LOOKS[VOLUME][0], "bold": True}]
+        out.append(row)
+        if not key or k + 1 < len(rows) and rows[k + 1][0] > row[0]:
+            continue
+        fresh = []
+        head, entries_ = next((v for v in below.get(key, ()) if abs(v[0][2] - row[2]) <= 2), (None, ()))
+        for depth, title, page, kind in (r[:4] for r in entries_):
+            if any((said(title), n) in have for n in (page - 1, page, page + 1)):
+                continue                                     # the original has it, at whatever level
+            fresh.append((said(title), page))
+            if len(_flat(title)) <= 20:                      # the number of an entry is its place in the book
+                lead = re.match(r"\s*\d+\s*[.．]\s*", title)
+                bare = outline_fill._written(title[lead.end():] if lead else title, [outline_fill.bare(t) for t in names])
+                title = f"{lead[0].strip()} {bare}" if lead else bare
+            out.append([row[0] + depth - head[0], title, page, dressed(kind if kind in LOOKS else ITEM, page, _look(row) if kind in (CHAPTER, SECTION) else _PLAIN_LOOK)])
+        have.update(fresh)                                   # the original may name a volume twice
+    return settled(out)
+
+
 def _unfilled(own):
     """Does the list itself show that something is not there: a number passed over, a volume without the entries others have?"""
     numbers, children = {}, {}
@@ -1513,7 +1609,8 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False, policy=
         starts, listed, _rows = lists(records, heads)
         if rows is None:                                     # the pages are looked at again only for what the list shows to lack
             rows = ours() if not rest or _of_document(folder, prints, records) is not None or _unfilled(own) else []
-        own = filled_in(own, records, rows, listed | set(starts))
+        own = _without_tables(own, rows, listed)
+        own = stocked(filled_in(own, records, rows, listed | set(starts)), own, rows)
     if whole:
         return with_lists(own, lists(records, heads)[0]), "원본"
     rows = filled_up(ours() if rows is None else rows, total)

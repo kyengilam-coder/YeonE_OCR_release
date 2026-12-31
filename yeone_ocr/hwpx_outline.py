@@ -291,6 +291,8 @@ def _with_missing(rows, items, places, others):
             continue
         place = here[0] if place is None else place
         out.append((rank, kind, title, place, "본문"))
+    contents = {(page_at(r), rules._tidy(r[2])) for r in out if r[1] == LIST and rules._is_contents(r[2])} if places else set()
+    out = [r for r in out if r[1] == LIST or page_at(r) is None or (page_at(r), rules._tidy(r[2])) not in contents]        # its title, found as a heading too
     out.sort(key=lambda r: r[3])
     for page in {page_at(r) for r in out if r[0] == rules.IN_INDEX}:         # two columns read across: 三畫 stands before 二畫
         at = [k for k, r in enumerate(out) if r[0] == rules.IN_INDEX and page_at(r) == page]

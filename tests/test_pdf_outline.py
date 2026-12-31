@@ -1,5 +1,6 @@
 """The searchable PDF always has bookmarks."""
 import json
+import re
 
 import pymupdf
 
@@ -357,3 +358,79 @@ def test_a_title_of_the_document_is_kept_whole():
 def test_a_volume_before_the_contents_stays_where_it_does_not_come_again():
     pages = [reading(1, "제1권 봄", BODY), reading(2, "목차", "제1권 봄", "제2권 여름", "제3권 가을", "제4권 겨울"), *(reading(k, t, BODY) for k, t in ((6, "제2권 여름"), (10, "제3권 가을"), (14, "제4권 겨울")))]
     assert [1, "제1권 봄", 1] in titles(*pages)
+
+
+def test_an_entry_points_at_its_text_and_one_not_read_has_its_own_name():
+    pages, heads, herbs = numbered_book()
+    rows = [r for r in pdf_outline.ranked(heads, 26, pages, pdf_outline.document_form(Formed)).running]
+    first = {5 + k * 4 for k in range(5)}                    # each lists its herbs, the last of them only there
+    assert not [r for r in rows if r[0] in first]
+    names = [a + b for a in "甲乙丙丁戊己" for b in "草木花石水火"]
+    book = [reading(1, "목차", *(f"{k}. {t} …… {k + 2}" for k, t in enumerate(names, 1)))]
+    book += [reading(k + 2, "글자가 깨진 줄이다" if k in (7, 8) else f"{k}. {t} 味甘，平", BODY) for k, t in enumerate(names, 1)]
+    assert [t for _l, t, _p in titles(*book)][1:] == [f"{k}. {t}" for k, t in enumerate(names, 1)]
+
+
+def test_a_list_of_the_original_that_names_hardly_a_volume_is_filled_to_the_entries(tmp_path):
+    """목록, 권제1 and the index by hand: the other volumes, their herbs and colours come from the book, and no row of a table."""
+    pages, heads, herbs = numbered_book()
+    form = pdf_outline.document_form(Formed)
+    ours = pdf_outline.rows_of({n: [[l, form(t)] for l, t in v] for n, v in heads.items()}, 26, pdf_outline._formed(pages, form))
+    plain = {"kind": 1, "bold": True}
+    table = [[1, "권제2 조운부8112", 1, plain], [1, "권제3 용마부", 1, plain], [1, "권제4 초부", 1, plain]]
+    own = [[1, "표지", 1, plain], *table, [1, "목록", 2, plain], [1, "권제1", 5, plain], [1, "약명색인", 25, plain], [2, "2-3획", 25, plain], [2, "12획", 26, plain]]
+    kept = pdf_outline._without_tables(own, ours, {2, 3, 4})
+    assert [r[1] for r in own if r not in kept] == [r[1] for r in table]
+    rows = pdf_outline.stocked(pdf_outline.filled_in(kept, pages, ours, {2, 3, 4, 25, 26}), kept, ours)
+    volumes = [r for r in rows if r[1].startswith("권제")]
+    assert [(r[1][:3], r[2]) for r in volumes] == [(f"권제{k + 1}", 5 + k * 4) for k in range(5)]
+    assert all(r[3]["color"] == pdf_outline.LOOKS[pdf_outline.VOLUME][0] for r in volumes)
+    assert [int(r[1].split(".")[0]) for r in rows if re.match(r"\d+\. ", r[1])] == list(range(1, 41))
+    assert [r[1] for r in rows][-3:] == ["약명색인", "2-3획", "12획"]
+
+
+def test_a_list_with_its_own_volumes_is_left_as_it_is():
+    blue = {"kind": 1, "color": (0, 0, 1), "bold": True}
+    own = [[1, f"권제{k}", k * 4, blue] for k in range(1, 6)]
+    ours = [r for k in range(1, 7) for r in ([1, f"제{k}권", k * 4, pdf_outline.VOLUME], [2, "감초", k * 4 + 1, pdf_outline.ITEM])]
+    assert pdf_outline.stocked(own, own, ours) == own
+    assert pdf_outline.stocked(filled := pdf_outline.filled_in(own, [], ours), own, ours) == filled
+
+
+def test_years_and_a_list_of_volumes_are_no_table():
+    volumes = ["제1권 1876-1910", "제2권 1910-1945", "제3권 1945-1960", "제4권 1960-1987"]
+    own = [[1, t, 3 + 5 * k, {"kind": 1}] for k, t in enumerate(volumes)]
+    ours = [[1, t, 3 + 5 * k, pdf_outline.VOLUME] for k, t in enumerate(volumes)]
+    assert pdf_outline._without_tables(own, ours, {2}) == own and pdf_outline._without_tables(own, ours, set()) == own
+    book = [reading(1, "목차", "제1장 뿌리 …… 3", "제2장 1919. 3. 1 운동 …… 8", "제3장 1·2·3차 교육과정 …… 13"),
+            *(reading(p, t, BODY) for p, t in ((3, "제1장 뿌리"), (8, "제2장 1919. 3. 1 운동"), (13, "제3장 1·2·3차 교육과정")))]
+    assert [p for _l, t, p in titles(*book, heads={p: [[2, t]] for p, t in ((3, "제1장 뿌리"), (8, "제2장 1919. 3. 1 운동"), (13, "제3장 1·2·3차 교육과정"))}) if t.startswith("제")] == [3, 8, 13]
+    names = ["제1권 봄", "제2권 여름", "제3권 가을", "제4권 겨울"]      # the contents stands at the end, a half title names them all
+    book = [reading(1, *names), *(reading(3 + 5 * k, t, BODY) for k, t in enumerate(names)), reading(24, "목차", *(f"{t} …… {3 + 5 * k}" for k, t in enumerate(names)))]
+    assert [(t, p) for _l, t, p in titles(*book) if t in names] == [(t, 3 + 5 * k) for k, t in enumerate(names)]
+
+
+def test_entries_asked_again_behind_them_stay_where_they_are():
+    names = [a + b for a in "甲乙丙丁戊己" for b in "草木花石水火"]
+    book = [reading(1, "목차", *(f"{k}. {t} …… {(k - 1) // 6 + 2}" for k, t in enumerate(names, 1)))]
+    book += [reading(p + 2, *(f"{p * 6 + k + 1}. {t} 味甘，平" for k, t in enumerate(names[p * 6:p * 6 + 6]))) for p in range(6)]
+    book.append(reading(8, "복습 문제", *(f"{k}. {t}" for k, t in enumerate(names, 1) if k % 2)))
+    assert [p for _l, t, p in titles(*book) if re.match(r"\d+\. ", t)] == [(k - 1) // 6 + 2 for k in range(1, 37)]
+
+
+def test_a_chapter_the_original_has_is_not_put_in_again():
+    plain = {"kind": 1}
+    own = [[1, "제1권", 2, plain], *([1, f"제{k}장 이름{k}", k + 2, plain] for k in range(1, 4))]
+    ours = [[1, "제1권", 2, pdf_outline.VOLUME], *([2, f"제{k}장 이름{k}", k + 2, pdf_outline.CHAPTER] for k in range(1, 4)),
+            *([1, f"제{k}권", 10 * k, pdf_outline.VOLUME] for k in range(2, 6))]
+    rows = pdf_outline.stocked(pdf_outline.filled_in(own, [], ours), own, ours)
+    assert len({r[1] for r in rows}) == len(rows) and len(rows) == 8
+
+
+def test_a_volume_named_twice_gets_its_entries_once():
+    plain = {"kind": 1}
+    own = [[1, "권제1", 2, plain], [1, "권제1", 2, plain]]
+    ours = [r for k in range(1, 7) for r in ([1, f"제{k}권", k * 4, pdf_outline.VOLUME], [2, f"{k}. 갑초", k * 4, pdf_outline.ITEM])]
+    ours[0][2] = ours[1][2] = 2
+    rows = pdf_outline.stocked(pdf_outline.filled_in(own, [], ours), own, ours)
+    assert [r[1] for r in rows if ". " in r[1]] == [f"{k}. 갑초" for k in range(1, 7)]
