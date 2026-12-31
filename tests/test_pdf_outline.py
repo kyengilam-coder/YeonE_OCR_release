@@ -214,3 +214,60 @@ def test_no_reading_and_no_original_can_break_the_pdf(tmp_path):
     pdf.set_toc([[1, "책", 1], [2, "제1장 산", 5], [2, "제2장 물", 8]])
     found, _from = pdf_outline.make([reading(2, "목차", "산 5", "물 8")], pdf, tmp_path, None)
     assert [r[:3] for r in found] == [[1, "책", 1], [2, "목차", 2], [2, "제1장 산", 5], [2, "제2장 물", 8]]
+
+
+FIGURES = "一 二 三 四 五 六 七".split()
+PARTS = ("總說上", "總說下", "玉石部", "草部", "花木部", "穀部", "雜用諸物")
+
+
+def herbal(paged):
+    """A book of herbs: the contents over two pages with (page), seven volumes, some not read in full, and an index by strokes."""
+    title = lambda k: f"『靑山本草』{PARTS[k]}卷第{FIGURES[k]}"
+    listed = [[title(k) + (f"({1 + k * 4})" if paged else ""), *(f"[{PARTS[k][0]}上]{k * 9 + j}. 甲草乙新補({2 + k * 4 + j})" for j in range(3))] for k in range(7)]
+    pages = [reading(1, "目錄", *sum(listed[:4], [])), reading(2, *sum(listed[4:], []))]
+    seen = {1: ["『靑山本草』", "總說下卷第 總說下"], 3: ["꾸꾸"], 4: ["『靑山本草』木部卷第五"], 5: ["『靑山本草』部卷第"]}
+    for k in range(7):
+        pages += [reading(3 + k * 4, *seen.get(k, [title(k)]), BODY, BODY), *(reading(3 + k * 4 + j, BODY, BODY) for j in (1, 2, 3))]
+    pages += [reading(31, "藥名索引", "二畫", "甲草 …… 3", "三畫", "乙草 …… 9"), reading(32, "十四畫[|][——]", "丙草 …… 12")]
+    heads = {2: [[2, listed[4][0]], [5, listed[4][1]]], 7: [[2, "『靑山本草』"], [3, "總說下卷第 總說下"]], 31: [[3, "藥名索引"], [4, "二畫"]], 32: [[4, "十四畫[|][——]"]]}
+    return pages, heads, [title(k) for k in range(7)]
+
+
+def test_volumes_are_whole_and_the_contents_are_no_headings():
+    for paged in (True, False):
+        pages, heads, volumes = herbal(paged)
+        assert titles(*pages, heads=heads) == [[1, "목차", 1], *([1, t, 3 + k * 4] for k, t in enumerate(volumes)),
+                                               [1, "藥名索引", 31], [2, "二畫", 31], [2, "三畫", 31], [2, "十四畫", 32]]
+
+
+def test_a_volume_is_not_put_right_by_guess():
+    pages = [reading(n, t, BODY) for n, t in ((1, "『靑山本草』草部卷第一"), (5, "『靑山本草』部卷第九"), (9, "『靑山本草』穀部卷第三"))]
+    assert [t for _l, t, _p in titles(*pages)] == ["『靑山本草』草部卷第一", "『靑山本草』部卷第九", "『靑山本草』穀部卷第三"]      # no contents tells its name
+    assert titles(reading(1, "제1장 산", BODY), reading(5, "三畫", BODY)) == [[1, "제1장 산", 1]]                           # no index, no part of one
+    assert pdf_outline.in_hangul("『靑山本草』穀部卷第十五") == "『청산본초』 곡부 제15권"
+
+
+def test_what_only_looks_like_a_contents_or_a_volume_is_none():
+    drugs = ("人蔘(3)", "甘草(2)", "白朮(4)", "生薑(1)", BODY)
+    found = titles(reading(1, "차례", "제1장 처방 …… 2", "제2장 약물 …… 8"), reading(2, "제1장 처방", "제1절 갑을탕", *drugs),
+                   *(reading(n, f"제{n - 1}절 갑을탕", *drugs) for n in range(3, 8)), reading(8, "제2장 약물", BODY))
+    assert [r[0] for r in found] == [1, 1, 2, 2, 2, 2, 2, 2, 1]
+    for source in ("『靑山寶鑑』卷三", "《靑山綱目》卷十四"):      # where a passage is from
+        assert [r[0] for r in titles(reading(1, "제1장 감기", BODY), reading(2, "제1절 갑을탕", BODY, source, BODY), reading(5, "제2장 기침", BODY))] == [1, 2, 1]
+
+
+def test_the_title_of_the_book_stays_beside_its_volumes():
+    assert [r[:3] for r in pdf_outline.rows_of({1: [[1, "『靑山集』"], [2, "卷之一"]], 5: [[2, "卷之二"]]}, 9)] == [[1, "『靑山集』", 1], [2, "卷之一", 1], [2, "卷之二", 5]]
+    assert [r[1] for r in pdf_outline.rows_of({1: [[1, "『靑山集』"], [3, "卷頭言"]]}, 9)] == ["『靑山集』", "卷頭言"]
+    pages = [reading(n, t, BODY) for n, t in ((1, "木部卷第九十九"), (5, "木部卷第"), (9, "穀部卷第一百一"))]
+    assert "木部卷第" in [t for _l, t, _p in titles(*pages, heads={5: [[2, "木部卷第"]]})]
+
+
+def test_two_indexes_on_one_page_keep_their_own_parts():
+    found = titles(reading(1, "제1장 산", BODY), reading(20, "病名索引", "一畫", "二畫", "藥名索引", "一畫", "二畫"), reading(21, "十畫", "三畫"))
+    assert [t for _l, t, _p in found] == ["제1장 산", "病名索引", "一畫", "二畫", "藥名索引", "一畫", "二畫", "三畫"]
+
+
+def test_pages_of_the_contents_in_any_dress():
+    for tail in (" 215", "(215쪽)", " (215면)", "[215]", "〔215〕", " / 215", "(215)."):
+        assert pdf_outline._entry("『靑山』穀部卷第十五" + tail) == [("『靑山』穀部卷第十五", 215)], tail

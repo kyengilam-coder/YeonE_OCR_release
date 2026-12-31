@@ -110,3 +110,42 @@ def test_headings_the_pages_give_join_the_list_once():
     arrange(nodes, role, True, lambda n: page[id(n)], others, kept)
     assert [r[1:3] for r in kept] == [["제1장 약물", 1], ["1. 계피 Cinnamomi Cortex", 1], ["2. 석고 Gypsum", 2], ["제2장 응용", 3]]
     assert len(names(nodes)) == 4
+
+
+def test_the_document_names_its_volumes_as_the_pdf_does():
+    from test_pdf_outline import herbal
+    from yeone_ocr import pdf_outline
+    pages, heads, _volumes = herbal(True)
+    rows, places = [], []
+    for page in pages:
+        for region in page["merged"]["regions"]:
+            text = region["paragraphs"][0]["columns"][0]["text"]
+            level = next((level for level, title in heads.get(page["pdf_page"], ()) if title == text), 0)
+            rows.append(("차례 제목" if text == "目錄" else "색인 제목" if text == "藥名索引" else {2: "권제목", 3: "장제목", 4: "분류", 5: "항목"}.get(level, "본문"), text))
+            places.append(page["pdf_page"])
+    nodes, role = paragraphs(*rows)
+    page_of, kept = {id(n): p for n, p in zip(nodes, places)}, []
+    arrange(nodes, role, False, lambda n: page_of[id(n)], pdf_outline.ranked(heads, 32, pages), kept)
+    assert [r[:3] for r in kept] == [r[:3] for r in pdf_outline.rows_of(heads, 32, pages)]
+    assert names(nodes)[-4:] == ["◆ 藥名索引", "·    二畫", "·    三畫", "·    十四畫"]
+
+
+def test_headings_beside_the_contents_and_the_volume_stay():
+    from test_pdf_outline import BODY, reading
+    from yeone_ocr import pdf_outline
+
+    def built(*rows):
+        nodes, role = paragraphs(*(r[1:] for r in rows))
+        pages = [reading(n, *(t for p, _r, t in rows if p == n)) for n in sorted({r[0] for r in rows})]
+        page_of = {id(n): r[0] for n, r in zip(nodes, rows)}
+        heads = {}
+        for page, which, text in rows:
+            if level := {"권제목": 2, "장제목": 3, "분류": 4}.get(which):
+                heads.setdefault(page, []).append([level, text])
+        arrange(nodes, role, False, lambda n: page_of[id(n)], pdf_outline.ranked(heads, 30, pages))
+        return names(nodes)
+    contents = ((1, "차례 제목", "차례"), (1, "차례 한 단", "제1장 산 …… 1"), (1, "차례 한 단", "제2장 물 …… 5"))
+    assert built((1, "장제목", "머리말"), (1, "본문", BODY), *contents, (1, "장제목", "제1장 산"), (5, "장제목", "제2장 물")) == ["◆ 머리말", "◆ 목차", "● 제1장 산", "● 제2장 물"]
+    assert built((1, "권제목", "『靑山』草部卷第一"), (1, "장제목", "『別錄』"), (9, "권제목", "『靑山』穀部卷第二")) == [
+        "■ 『靑山』草部卷第一", "●    『別錄』", "■ 『靑山』穀部卷第二"]
+    assert built((1, "장제목", "제1장 산"), (1, "분류", "一畫"), (4, "분류", "二畫"), (20, "색인 제목", "索引"), (20, "본문", "一畫"))[1:3] == ["·    一畫", "·    二畫"]

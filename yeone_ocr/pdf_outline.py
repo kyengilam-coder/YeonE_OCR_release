@@ -89,7 +89,10 @@ def keep_document(folder, prints, rows, marks=None):
     old = _saved(folder, "document").get("text")
     if isinstance(old, dict) and set(pages) < set(old):
         return
-    _keep(folder, _saved(folder), {"text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
+    _keep(folder, _saved(folder), {"made": DOCUMENT, "text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
+
+
+DOCUMENT = 2                               # of the rows of a document; those of an earlier version are not taken for its PDF
 
 
 def _keep(folder, pages, document):
@@ -125,7 +128,7 @@ def _of_document(folder, prints, records):
     """The bookmarks of the last document, where these pages still read as they did then: of a page corrected since, its titles."""
     saved = _saved(folder, "document")
     texts, rows = saved.get("text"), saved.get("rows")
-    if not isinstance(texts, dict) or not isinstance(rows, list) or not prints or not all(str(n) in texts for n in prints):
+    if saved.get("made") != DOCUMENT or not isinstance(texts, dict) or not isinstance(rows, list) or not prints or not all(str(n) in texts for n in prints):
         return None
     good = [[r[0], r[1], r[2], r[3]] for r in rows if isinstance(r, list) and len(r) == 4 and isinstance(r[0], int) and isinstance(r[1], str)
             and r[2] in prints and r[3] in LOOKS]
@@ -191,6 +194,12 @@ _LATIN = re.compile(r"(volume|part|book|chapter|section)\s+(\d{1,3}|[IVXLC]{1,6}
 _LATINS = {"volume": (1, VOLUME), "part": (0, VOLUME), "book": (1, VOLUME), "chapter": (3, CHAPTER), "section": (4, SECTION)}
 _VOLUME = re.compile(rf"[卷권]\s*(?:[之지第제]\s*)?([{_DIGITS}]{{1,4}}|[上中下])(?=$|[\s.:·,(（「『])|([上中下])[卷편篇](?=$|[\s.:·,(（])|([상중하])\s*[권편]$")
 _OF_BOOK = re.compile(rf"([㐀-鿿豈-﫿]{{2,8}})\s*卷\s*[之第]?\s*([{_DIGITS}]{{1,4}}|[上中下])")      # the title of the book, and 卷五
+_TITLED = r"[『《「〈【][^』》」〉】]{1,16}[』》」〉】]"
+_PARTED = re.compile(rf"({_TITLED})?\s*([㐀-鿿豈-﫿]{{0,12}}?)\s*卷\s*[第之]?\s*([{_DIGITS}]{{1,5}})")      # 『book』穀部卷第十五
+_PART_ENDS = tuple("部例品上中下編篇類")
+_NO_NUMBER = re.compile(rf"({_TITLED})?\s*([㐀-鿿豈-﫿]{{1,12}}?)\s*卷\s*第\s*(?![{_DIGITS}])(.{{0,14}})")
+_IN_BRACKETS = re.compile(rf"\s*[(（\[〔]\s*([{_DIGITS}]{{1,5}})\s*[쪽면頁]?\s*[)）\]〕]\s*[.。]?\s*$")      # a contents that gives its pages as (215)
+_STROKES = re.compile(r"\s*[\[(（〔【]?\s*([\d一二三四五六七八九十廿卅]{1,3})\s*([畫画劃划획])\s*(?:[\])）〕】]|[\[(（〔【|丨].*)?\s*")
 _PARTICLE = re.compile(r"(?:에서|에게|으로|이라|이란|에|의|은|는|이|가|을|를|과|와|도|로|만|부터|까지|처럼)(?:는|도|만|의|부터|고)?(?=$|[\s,.)])")
 _MENTION = re.compile(rf"(?:참조|참고|參照|參考|이하|이상|앞|뒤|제\s*[{_DIGITS}]+\s*[호조항쪽]|제\s*[{_DIGITS}]+\s*[장절편권부](?:에|의|은|는|을|를|과|와|이)|중에서?|끝)(?=$|[\s,.)]|[가-힣])")
 _NUMBERED = re.compile(rf"[(（〔]?(?:第|제)?\s*(?:[{_DIGITS}]{{1,3}}|[①-⑳❶-❿㉠-㉻]|[가-하])\s*(?:[.,、·・)）〕:]|(?<=[①-⑳❶-❿㉠-㉻])|\s)\s*(?=\S)")
@@ -251,7 +260,14 @@ def named(title):
     match = _OF_BOOK.fullmatch(text)
     if match and (value := number(match[2])) is not None:
         return 1, VOLUME, value, "권", match[1]
+    match = _PARTED.fullmatch(text)
+    if match and (match[1] or match[2].endswith(_PART_ENDS)) and (value := number(match[3])) is not None:
+        return 1, VOLUME, value, "권", match[2] or match[1][1:-1]
     return None
+
+
+def _parted(title):
+    return not _OF_BOOK.fullmatch(title) and not _NAMED.match(title) and bool(_PARTED.fullmatch(title))
 
 
 def below_volume(rows):
@@ -316,7 +332,7 @@ def scan(record, names=()):
             whole, part = part, _cut(part, names)
             found = named(part)
             if found and (whole != part or len(part) <= 45 and not _SENTENCE.search(part) and not _LEADER.search(part) and (
-                    many == 1 or size < .8 * full or len(lengths) < 4) and (found[4] or many == 1 or k == 0)):
+                    many == 1 or size < .8 * full or len(lengths) < 4) and (found[4] and not _parted(part) or many == 1 or k == 0)):
                 title = _EDGE.sub("", part)
                 after = every[at + 1][0] if at + 1 < len(every) and part is parts[-1] or whole == parts[-1] and at + 1 < len(every) else ""
                 if whole == part and (not found[4] or re.search(r"[가-힣](?:과|와|의)$|\s및$", title)) and _WORD.search(after) and (
@@ -329,12 +345,24 @@ def scan(record, names=()):
 
 # ---- the contents and the index of the book -------------------------------------------------------------------------------
 
+def _paged(line):
+    """甲草(215) of a contents, as 甲草 … 215."""
+    return _IN_BRACKETS.sub(r" …… \1", line) if len(line) <= 60 else line
+
+
 def _entry(line):
     """[(title, printed page or None)] of a line of the contents."""
     out = []
+    line = _paged(line)
     for part in _split(line, True):
         tail = re.search(rf"[\s.·…:]*([{_DIGITS}]+(?:\s*[{_DIGITS}])*)\s*(?:[-–—―~～]\s*[{_DIGITS}\s]+)?\s*[쪽面]?\s*$", part)
         first = _LEADER.search(part)
+        apart = re.fullmatch(r"(.*卷\s*[第之]?\s*[一二三四五六七八九十百〇]+)[\s/／|·.]+(\d{1,4})\W*", part)      # 穀部卷第十五 215
+        if not first and apart and named(_EDGE.sub("", apart[1])):
+            out.append((_EDGE.sub("", apart[1]), int(apart[2])))
+            continue
+        if not first and _parted(_EDGE.sub("", part)):       # 穀部卷第十五: its number is no page
+            tail = None
         title = part[:first.start()] if first else part[:tail.start()] if tail else part
         out.append((_EDGE.sub("", title), number(tail[1]) if tail else None))
     return out
@@ -349,10 +377,18 @@ def lists(records, heads):
     """({page: [name of the contents or index that begins there]}, the pages the contents fill, [(title, printed page)] of them)."""
     starts, filled, rows = {}, set(), []
     pages = {r["pdf_page"]: r for r in records}
-    last, with_numbers, indexes = max(pages, default=0), False, []
+    last, with_numbers, indexes, bracketed = max(pages, default=0), False, [], None
     marks = {n: sum(1 for region in _lines(r) for t in region for part in _split(t, True) if named(part)) for n, r in pages.items()}
     for page in sorted(pages):
         lines = [t for region in _lines(pages[page]) for t in region if t]
+        begins = any(_is_contents(_EDGE.sub("", t)) for t in lines)
+        if begins or bracketed is not None and page - 1 in filled:      # a contents with its pages in brackets: they rise from page to page
+            told = [number(m[1]) for t in lines if (m := _IN_BRACKETS.search(t))]
+            rising = sum(b >= a for a, b in zip(told, told[1:]))
+            if len(told) >= 2 and rising >= .8 * (len(told) - 1) and told[0] >= (0 if begins else bracketed):
+                lines, bracketed = [_paged(t) for t in lines], max(told)
+            elif begins:
+                bracketed = None
         texts = [_tidy(title) for _level, title in heads.get(page) or ()] + lines
         plain = [_EDGE.sub("", t) for t in texts if len(_flat(t)) <= 24]
         count = marks[page]
@@ -412,8 +448,14 @@ def _from_contents(rows, found, total, texts):
     from statistics import median
     known = [(named(t), p) for t, p in found]
     known = [(n, p) for n, p in known if n]
-    entries_ = [(title, printed, name) for title, printed in rows if printed and (name := named(title)) and name[4]]
-    alike = lambda name: [p for n, p in known if n[1] == name[1] and _alike(n[4], name[4]) >= .75]
+    entries_ = []
+    for k, (title, printed) in enumerate(rows):
+        if (name := named(title)) and name[4]:
+            if not printed and name[1] == VOLUME:            # a volume without a page begins where its first entry does
+                printed = next((p for _t, p in itertools.takewhile(lambda r: not named(r[0]), rows[k + 1:]) if p), None)
+            if printed:
+                entries_.append((title, printed, name))
+    alike = lambda name: [p for n, p in known if n[1] == name[1] and _alike(n[4], name[4]) >= .75 and (name[1] != VOLUME or n[2] == name[2])]
     offsets = [min((p - printed for p in same), key=abs) for _t, printed, name in entries_ if (same := alike(name))]
     if len(offsets) < 3:
         return []
@@ -423,13 +465,76 @@ def _from_contents(rows, found, total, texts):
     out = []
     for title, printed, name in entries_:
         due = printed + shift
-        if not 1 <= due <= total or any(abs(p - due) <= 2 for p in alike(name)):
+        if not 1 <= due <= total or any(abs(p - due) <= 2 for p in alike(name)) or any(
+                n[1] == name[1] and _flat(n[4]) == _flat(name[4]) and abs(p - due) <= 2 for n, p in known):
             continue
-        lead = _flat(title)[:len(_flat(title)) - len(_flat(name[4]))]
+        lead = _flat(title)[:len(_flat(title)) - len(_flat(name[4]))] if _flat(title).endswith(_flat(name[4])) else _flat(name[4]) + "卷"
         near = [p for p in (due, due + 1, due - 1) if _flat(name[4]) in texts.get(p, "") or lead in texts.get(p, "")]
+        if not near and name[1] == VOLUME and len(offsets) >= 5:     # its title was not read; the volumes around it leave the place open
+            before = [p for n, p in known if n[1] == VOLUME and n[2] < name[2]]
+            after = [p for n, p in known if n[1] == VOLUME and n[2] > name[2]]
+            if before and after and max(before) < due < min(after) and due in texts:
+                near = [due]
         if near and not any(n[1] == name[1] and p == near[0] for n, p in known):
             out.append((title, near[0]))
     return out
+
+
+def _within(part, whole):
+    """Are these letters all in the other, in their order? 木部 of 花木部."""
+    rest = iter(whole)
+    return bool(part) and all(c in rest for c in part)
+
+
+def _mended(found, contents):
+    """The titles of the volumes, put right where a letter or the number was not read, by the contents and by the volumes around them.
+
+    ``found``: {page: [[level, title]]}, changed in place."""
+    listed = {}
+    for title, _page in contents:
+        name = named(title)
+        if name and name[1] == VOLUME and name[4]:
+            listed.setdefault(name[2], (title, _flat(name[4])))
+    for heads in found.values():                             # the title of the book on one line, the volume on the next
+        for k in range(len(heads) - 1, 0, -1):
+            (level, title), (_under, rest) = heads[k - 1], heads[k]
+            match = level != 1 and re.fullmatch(_TITLED, title) and (_PARTED.fullmatch(rest) or _NO_NUMBER.fullmatch(rest))
+            if match and not match[1] and match[2] and (match[2].endswith(_PART_ENDS) or any(_flat(match[2]) == part for _t, part in listed.values())):
+                heads[k - 1:k + 1] = [[level, title + rest]]
+    volumes = [(page, k, n) for page in sorted(found) for k, (_l, t) in enumerate(found[page]) if (n := named(t)) and n[1] == VOLUME]
+    sure = [(page, n[2]) for page, _k, n in volumes if n[2] in listed and _flat(n[4]) == listed[n[2]][1]]
+    if len(listed) < 3 or len(sure) < 2:
+        listed = {}
+        sure = [(page, n[2]) for page, _k, n in volumes]
+    if [v for _p, v in sure] != sorted(v for _p, v in sure):
+        return                                               # numbers that begin anew: nothing to go by
+    for page in sorted(found):
+        for head in found[page]:
+            title, name = head[1], named(head[1])
+            bare = None if name else _NO_NUMBER.fullmatch(title)
+            if not bare and (not name or name[1] != VOLUME or not listed or not (_PARTED.fullmatch(title) or _OF_BOOK.fullmatch(title))
+                             or name[2] in listed and _flat(name[4]) == listed[name[2]][1]):
+                continue
+            part = _flat(bare[2] if bare else name[4])
+            low = max((v for p, v in sure if p < page), default=0)
+            high = min((v for p, v in sure if p > page), default=max(listed, default=0) + 1)
+            fits = [v for v in range(low + 1, high) if v in listed and _within(part, listed[v][1])]
+            if name and name[2] in fits:
+                fits = [name[2]]
+            elif name and low < name[2] < high and name[2] not in listed:      # its number was read; the contents lost theirs
+                continue
+            if len(fits) == 1:
+                head[1] = listed[fits[0]][0]
+            elif bare and not listed and high - low == 2 and low < 99:
+                digits = "〇一二三四五六七八九"
+                value = low + 1
+                head[1] = f"{bare[1] or ''}{bare[2]}卷第" + (("" if value < 20 else digits[value // 10]) + "十" if value > 9 else "") + (digits[value % 10] if value % 10 else "")
+
+
+def strokes(title):
+    """二畫 over a part of an index, without what ran on behind it; "" of another title."""
+    match = _STROKES.fullmatch(title)
+    return match[1] + match[2] if match and number(match[1]) else ""
 
 
 # ---- the tree -------------------------------------------------------------------------------------------------------------
@@ -511,10 +616,16 @@ def rows_of(heads, total, records=()):
     return nested(ranked(heads, total, records))
 
 
+IN_INDEX = 99                              # rank of a part of the index: right under it, whatever stands around
+
+
 def nested(flat_rows):
     """[(rank, kind, title, page)] as [[depth, title, page, kind]]."""
     out, stack = [], []
     for k, (rank, kind, title, page) in enumerate(flat_rows):
+        if rank == IN_INDEX:
+            out.append([2 if any(r[3] == LIST for r in out) else 1, title, page, kind])
+            continue
         while stack and stack[-1] >= rank:
             stack.pop()
         out.append([len(stack) + 1, title, page, kind])
@@ -522,6 +633,11 @@ def nested(flat_rows):
         if kind not in (LIST, FRONT) and not (kind == BOOK and after == LIST):      # a preface has nothing below it
             stack.append(rank)
     return out
+
+
+class Ranked(list):
+    """The rows, with the pages its contents fill."""
+    contents = frozenset()
 
 
 def ranked(heads, total, records=()):
@@ -543,6 +659,10 @@ def ranked(heads, total, records=()):
         listed = [_flat(t) for _a, _l, t in here]
         for title, at in scan(pages[page], names) if page in pages else ():
             flat = _flat(title)
+            if _parted(title):                               # 『another book』卷三 under a passage tells where it is from
+                value, part = named(title)[2], _flat(named(title)[4])
+                if not any(n[1] == VOLUME and n[2] == value and _within(part, _flat(n[4])) for n in names) and not (at <= 10 and "第" in title):
+                    continue
             if not any(flat.startswith(x) or x.startswith(flat) for x in listed if named(title) and len(x) > 2):
                 here.append((at, 3, title))
         order, reached = [], -1
@@ -559,14 +679,48 @@ def ranked(heads, total, records=()):
             if _flat(ordered[k][1]) and _flat(ordered[k][1]) in _flat(ordered[k - 1][1]) and named(ordered[k - 1][1]) and not named(ordered[k][1]):
                 del ordered[k]
         found[page] = ordered
+    _mended(found, contents)
     first = min((p for p in found if any(named(t) for _l, t in found[p])), default=0)       # 0: a book without numbers has no front part to tell
     for title, page in _from_contents(contents, [(t, p) for p in found for _l, t in found[p]], total, texts):
         found.setdefault(page, []).insert(0, [3, title])
-    flat_rows, last = [], {}
+    flat_rows, last, reached = [], {}, None                  # reached: the strokes of the index we are in
+    order = sorted(pages)
+
+    def ahead(page, k):
+        """The strokes that follow this line in the same index."""
+        for p in order[order.index(page):]:
+            for line in [_EDGE.sub("", t) for region in _lines(pages[p]) for t in region][k + 1 if p == page else 0:]:
+                if _INDEX.fullmatch(line) and line in starts.get(p, ()):
+                    return
+                if part := strokes(line):
+                    yield number(_STROKES.fullmatch(part)[1])
+
     for page in sorted(set(found) | set(starts)):
-        flat_rows.extend((-1, LIST, name, page) for name in starts.get(page, ()))
-        for level, title in found.get(page) or ():
+        here, names_here = found.get(page) or (), list(starts.get(page, ()))
+        lines = [t for region in _lines(pages[page]) for t in region] if page in pages else []
+        inside = [_EDGE.sub("", t) for t in lines]
+        flat_rows.extend((-1, LIST, name, page) for name in names_here if name not in inside or not _INDEX.fullmatch(name))
+        if any(name not in inside and _INDEX.fullmatch(name) for name in names_here):
+            reached = 0
+        for k, line in enumerate(inside):                    # the parts of an index in the order they are printed
+            if line in names_here and _INDEX.fullmatch(line):
+                names_here.remove(line)
+                flat_rows.append((-1, LIST, line, page))
+                reached = 0
+            elif reached is not None and (part := strokes(line)):
+                count = number(_STROKES.fullmatch(part)[1])
+                if reached < count and not any(reached < n < count for n in ahead(page, k)):     # 二十 read for 十二: smaller ones follow
+                    flat_rows.append((IN_INDEX, ITEM, part, page))
+                    reached = count
+        if reached is not None and lines:
+            here = [h for h in here if not strokes(h[1])]
+        for level, title in here:
             title = _tidy(title)
+            if (part := strokes(title)) and reached is not None:
+                if (count := number(_STROKES.fullmatch(part)[1])) > reached:
+                    flat_rows.append((IN_INDEX, ITEM, part, page))
+                    reached = count
+                continue
             if len(title) > 40 and (short := re.match(r"(.{2,24}?)\s*[(（]", title)):      # a title with a long remark
                 title = short[1]
             name = named(title)
@@ -579,6 +733,7 @@ def ranked(heads, total, records=()):
                     flat_rows.append((-1, LIST, title, page))
                 continue
             if _INDEX.fullmatch(title):
+                reached = 0 if reached is None else reached
                 if not _same_index(title, [r[2] for r in flat_rows if r[1] == LIST and _INDEX.fullmatch(r[2])]):
                     flat_rows.append((-1, LIST, title, page))
                 continue
@@ -599,6 +754,8 @@ def ranked(heads, total, records=()):
                 continue
             if kind in (GROUP, ITEM) and page < first and level > 4:
                 continue
+            if level <= 3 and not re.search(r"\d\s*$", title):
+                reached = None                               # a chapter or an appendix behind the index
             key = kind, _flat(title)
             if name and flat_rows:                           # the name at the head of every page of a chapter is one chapter
                 before = next((r for r in reversed(flat_rows) if r[0] <= rank), None)
@@ -616,11 +773,13 @@ def ranked(heads, total, records=()):
         main = max((k for k in books if flat_rows[k][3] <= first), default=books[0]) if first else books[0]
         kept = [r for k, r in enumerate(flat_rows) if k == main or r[1] != BOOK or _alike(r[2], flat_rows[main][2]) < .7]
         flat_rows = [(1, FRONT, *r[2:]) if r[1] == BOOK and r is not flat_rows[main] else r for r in kept]
-    plain = [k for k, r in enumerate(flat_rows) if r[1] == ITEM and not _NUMBERED.match(r[2])]
+    plain = [k for k, r in enumerate(flat_rows) if r[1] == ITEM and r[0] != IN_INDEX and not _NUMBERED.match(r[2])]
     count = sum(r[1] in (VOLUME, CHAPTER, SECTION) and named(r[2]) is not None for r in flat_rows)
     if count >= 3 and len(plain) < max(20, 2 * count):       # a book of chapters; one of many entries (drugs, recipes) keeps them
         flat_rows = [r for k, r in enumerate(flat_rows) if k not in set(plain)]
-    return [r for r in flat_rows if r[1] == LIST or legible(r[2]) and not running_text(r[2])]
+    out = Ranked(r for r in flat_rows if r[1] == LIST or r[0] == IN_INDEX or legible(r[2]) and not running_text(r[2]))
+    out.contents = frozenset(filled)
+    return out
 
 
 def entries(heads, total, records=()):
@@ -659,6 +818,8 @@ def in_hangul(title):
         text = f"제{name[2]}권 {name[4]}".strip()
     elif name and (volume := _OF_BOOK.fullmatch(text)) and volume[2] not in "上中下":
         text = f"{volume[1]} 제{name[2]}권"
+    elif name and (volume := _PARTED.fullmatch(text)):
+        text = " ".join(filter(None, (volume[1], volume[2], f"제{name[2]}권")))
     elif not name:
         text = re.sub(rf"^(?:第|제)\s*([{_DIGITS}]{{1,3}})(?=[{_CHINESE}])(?![{_DIGITS}])", lambda m: f"제{number(m[1])}" if number(m[1]) else m[0], text)
         lead = re.match(rf"([(（]?)(第|제)?\s*([{_DIGITS}]{{1,3}})(?=\s*[.,、·・)）]|\s)\s*[,、·・]?", text)

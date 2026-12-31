@@ -188,14 +188,64 @@ def _rows(items):
     return rows
 
 
+def _agreed(rows, items, places, others):
+    """The headings without the lines of the contents, and with the names of the volumes and the parts of the index as the pages give them."""
+    filled = getattr(others, "contents", ())
+    begun, ended = {}, {}                                    # where the contents begins and ends on its page: a preface may stand
+    for k, (_node, role, text) in enumerate(items):          # before it, the first chapter behind it
+        if places[k] in filled:
+            if role == "차례 제목" or rules._is_contents(rules._EDGE.sub("", text)):
+                begun.setdefault(places[k], k)
+            if role.startswith("차례") or rules._entry(rules._paged(text))[0:1] and rules._entry(rules._paged(text))[0][1]:
+                ended[places[k]] = k
+    told_later = {rules._flat(title) for _r, _k, title, page in others if page not in filled}
+
+    def listed(row):
+        page, k = places[row[3]], row[3]
+        if page not in filled or row[1] in (LIST, BOOK) or k < begun.get(page, -1):
+            return False
+        return k <= ended.get(page, k) or rules._flat(row[2]) in told_later
+    rows = [r for r in rows if not listed(r)]
+    parts = [page for rank, _kind, _title, page in others if rank == rules.IN_INDEX]
+    if parts:
+        rows = [r for r in rows if r[1] == LIST or not rules.strokes(r[2]) or places[r[3]] is None or not min(parts) <= places[r[3]] <= max(parts)]
+    volumes = {}
+    for _rank, kind, title, page in others:
+        if kind == VOLUME and rules._parted(rules._tidy(title)):
+            volumes.setdefault(page, []).append(title)
+    out, done = [], set()
+    for row in rows:
+        page, title = places[row[3]], row[2]
+        told = volumes.get(page, ())
+        if len(told) == 1 and row[1] not in (LIST, BOOK):
+            whole, name = rules.named(rules._tidy(told[0])), rules.named(title)
+            broken = re.fullmatch(rules._TITLED, title) and told[0].startswith(title) or not name and rules._NO_NUMBER.fullmatch(title)
+            short = name and name[1] == VOLUME and rules._flat(title) != rules._flat(told[0]) and rules._within(rules._flat(name[4]), rules._flat(whole[4]))
+            if broken or short:
+                if page in done:
+                    continue
+                row = (1, VOLUME, told[0], *row[3:])
+            if row[1] == VOLUME:
+                done.add(page)
+        out.append(row)
+    return out
+
+
 def _with_missing(rows, items, places, others):
     """The headings with those the reading of the pages gives besides: a contents, an index, a volume, a chapter, a section or a numbered entry
     [(rank, kind, title, page)] that no paragraph of the document was set as."""
     if not others:
         return rows
     page_at = lambda row: places[row[3]]
-    out = list(rows)
+    out = _agreed(rows, items, places, others)
+    reached = -1
     for rank, kind, title, page in others:
+        if rank == rules.IN_INDEX:
+            place = next((k for k, at in enumerate(places) if at == page and k > reached and rules.strokes(items[k][2]) == title), None)
+            if place is not None:
+                reached = place
+                out.append((rank, kind, title, place, "본문"))
+            continue
         name = rules.named(title)
         numbered = kind == ITEM and bool(rules._NUMBERED.match(title))        # 1. 계피: only where the text itself has it
         if kind not in (LIST, BOOK) and not (name and kind in (VOLUME, CHAPTER, SECTION)) and not numbered or (
@@ -248,6 +298,9 @@ def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=
     taken = {mark.get("name") for node in nodes for mark in node.iter(HP + "bookmark")}
     stack, marks = [], []
     for k, (rank, kind, title, place, _role) in enumerate(rows):
+        if rank == rules.IN_INDEX:
+            marks.append((place, label(2, title, kind)))
+            continue
         while stack and stack[-1] >= rank:
             stack.pop()
         marks.append((place, label(len(stack) + 1, rules.in_hangul(title) if hangul else title, kind)))
