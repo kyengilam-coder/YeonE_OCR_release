@@ -129,6 +129,11 @@ class FrozenRuntime(unittest.TestCase):
             gui.App._start_update(app, info)
         self.assertIn("Setup", show.call_args.args[1])
         download.assert_not_called()
+        info.is_setup = True                                    # a copy of the folder Windows does not know as installed
+        with self.frozen(), mock.patch.object(gui, "is_registered_install", return_value=False):
+            self.assertFalse(gui.can_install_update(info))
+        with self.frozen(), mock.patch.object(gui, "is_registered_install", return_value=True):
+            self.assertTrue(gui.can_install_update(info))
         with self.frozen():
             (self.install / "_internal").rmdir()
             self.assertTrue(runtime.can_replace_executable())

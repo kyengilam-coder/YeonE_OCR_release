@@ -106,6 +106,13 @@ try {
         $Reinstalled.DisplayVersion -ne $ExpectedVersion) { throw 'Reinstalled registration mismatch.' }
     if ((Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash -ne $InstalledHash) { throw 'Reinstall changed the executable unexpectedly.' }
     $Checks.reinstall = $true
+    if ($TestPython) {
+        # The installed edition updates itself: the real helper, the real Setup, and the new window answers.
+        & $TestPython -B -X utf8 (Join-Path $RepoRoot 'tools\verify_installed_update.py') --app $AppPath --setup $Installer --version $ExpectedVersion --output (Join-Path $TestRoot 'self-update')
+        if ($LASTEXITCODE -ne 0) { throw 'The installed edition did not update itself.' }
+        if ((Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash -ne $InstalledHash) { throw 'Self-update changed the executable unexpectedly.' }
+        $Checks.self_update = $true
+    }
     if ((Get-FileHash -LiteralPath $FontPath -Algorithm SHA256).Hash -ne $FontExpectedHash) { throw 'Reinstall changed the shared PDF font.' }
     if ($TestPython) {
         & $TestPython (Join-Path $RepoRoot 'tools\verify_installed_local_first.py') --app $AppPath --output (Join-Path $TestRoot 'local-first')

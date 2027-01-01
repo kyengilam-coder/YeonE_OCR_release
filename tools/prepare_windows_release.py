@@ -140,6 +140,13 @@ def make_update_manifest(directory: Path, version: str) -> dict:
     # Preserve the exact schema consumed by the public 0.7.0 updater.
     manifest = {"schema_version": 1, "version": version, "asset_name": PORTABLE_NAME,
                 "sha256": sha256(asset), "size": asset.stat().st_size}
+    # Updaters up to 1.2.106 read past this entry; the installed edition of a later one installs from it.
+    installer = Path(directory) / f"YeonE_OCR-{version}-Setup-x64.exe"
+    if installer.is_file():
+        verify_executable(installer)
+        if installer.stat().st_size > MAX_PORTABLE_BYTES:
+            raise ValueError("Setup exceeds the updater's 512 MiB limit.")
+        manifest["setup"] = {"asset_name": installer.name, "sha256": sha256(installer), "size": installer.stat().st_size}
     (directory / "update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 

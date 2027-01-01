@@ -47,6 +47,15 @@ def release_data(version="0.8.0"):
     return release, manifest
 
 
+def with_setup(version="0.8.0", payload=PAYLOAD):
+    """A release whose manifest also names the Setup of the installed edition."""
+    release, manifest = release_data(version)
+    name = U.setup_name(version); digest = hashlib.sha256(payload).hexdigest()
+    release["assets"].append({"name": name, "browser_download_url": f"{U.RELEASE_ROOT}/download/v{version}/{name}", "size": len(payload), "digest": "sha256:" + digest})
+    manifest["setup"] = {"asset_name": name, "sha256": digest, "size": len(payload)}
+    return release, manifest
+
+
 def metadata(release, manifest):
     return mock.patch.object(U, "_open_url", side_effect=[Response(json.dumps(release).encode()), Response(json.dumps(manifest).encode())])
 
@@ -111,6 +120,27 @@ class ReleaseChecks(unittest.TestCase):
                 release, manifest = release_data(); change(release, manifest)
                 with metadata(release, manifest), self.assertRaises(U.UpdateError):
                     U.check_update("0.7.0")
+
+    def test_the_installed_edition_gets_the_setup_and_the_portable_one_its_file(self):
+        release, manifest = with_setup(payload=b"MZ-setup")
+        with metadata(release, manifest):
+            self.assertFalse(U.check_update("0.7.0").is_setup)
+        with metadata(release, manifest):
+            result = U.check_update("0.7.0", installed=True)
+        self.assertTrue(result.is_setup)
+        self.assertEqual((result.size, result.sha256), (8, hashlib.sha256(b"MZ-setup").hexdigest()))
+        release, manifest = release_data()                      # a release up to 1.2.106 names no Setup
+        with metadata(release, manifest):
+            self.assertFalse(U.check_update("0.7.0", installed=True).is_setup)
+
+    def test_a_setup_that_does_not_agree_with_the_release_is_refused(self):
+        for change in (lambda r, m: m["setup"].update(asset_name="YeonE_OCR-0.9.0-Setup-x64.exe"), lambda r, m: m.update(setup="x"),
+                       lambda r, m: m["setup"].update(sha256="0" * 64), lambda r, m: m["setup"].update(size=3),
+                       lambda r, m: r["assets"][2].update(browser_download_url="https://github.com/other/repo/releases/download/v0.8.0/" + U.setup_name("0.8.0")),
+                       lambda r, m: r["assets"].pop()):
+            release, manifest = with_setup(); change(release, manifest)
+            with metadata(release, manifest), self.assertRaises(U.UpdateError):
+                U.check_update("0.7.0", installed=True)
 
     def test_response_size_limit_applies_with_or_without_content_length(self):
         for has_header in (True, False):
@@ -220,6 +250,48 @@ class DownloadAndInstall(unittest.TestCase):
         self.assertNotIn("GOOGLE_API_KEY", seen["kwargs"]["env"])
         helper.terminate.assert_not_called()
 
+    def installed(self):
+        """(downloaded Setup, the program of an installed folder)"""
+        version = "0.8.0"; name = U.setup_name(version)
+        update = U.UpdateInfo(version, info().url, "", f"{U.RELEASE_ROOT}/download/v{version}/{name}", hashlib.sha256(PAYLOAD).hexdigest(), len(PAYLOAD))
+        with mock.patch.object(U, "_open_url", return_value=Response(PAYLOAD, update.exe_url)):
+            source = U.download_update(update)
+        self.assertEqual(source.name, name)
+        folder = self.root / "app"; (folder / "_internal").mkdir(parents=True)
+        target = folder / "YeonE_OCR.exe"; target.write_bytes(b"old app")
+        return source, target
+
+    def test_the_installed_edition_hands_its_setup_to_the_helper(self):
+        source, target = self.installed(); seen = {}
+        helper = mock.Mock(); helper.poll.return_value = None
+
+        def launch(command, **kwargs):
+            config = Path(command[command.index("-ConfigPath") + 1])
+            seen.update(data=json.loads(config.read_text(encoding="utf-8")), script=config.with_name("install.ps1").read_text(encoding="utf-8-sig"))
+            config.with_name("ready").write_text("ready", encoding="ascii")
+            return helper
+
+        with self.frozen(target), mock.patch("yeone_ocr.runtime.is_registered_install", return_value=True), mock.patch.object(U.subprocess, "Popen", side_effect=launch):
+            U.install_update(source, target, os.getpid())
+        self.assertEqual((seen["data"]["setup"], seen["data"]["target"], seen["data"]["version"]), (str(source), str(target.resolve()), "0.8.0"))
+        self.assertEqual(set(seen["data"]["messages"]), {"before", "busy", "setup", "start"})
+        self.assertIn("/SILENT", seen["script"])
+        self.assertEqual(target.read_bytes(), b"old app")
+        helper.terminate.assert_not_called()
+
+    def test_a_changed_setup_an_unregistered_folder_and_a_portable_file_are_not_installed(self):
+        source, target = self.installed(); portable = self.download()
+        with self.frozen(target), mock.patch.object(U.subprocess, "Popen") as launch:
+            with mock.patch("yeone_ocr.runtime.is_registered_install", return_value=False), self.assertRaisesRegex(U.UpdateError, "등록된 위치"):
+                U.install_update(source, target, os.getpid())
+            with mock.patch("yeone_ocr.runtime.is_registered_install", return_value=True):
+                with self.assertRaisesRegex(U.UpdateError, "Setup"):
+                    U.install_update(portable, target, os.getpid())
+                with self.assertRaises(U.UpdateError):          # the receipt now belongs to the portable file
+                    U.install_update(source, target, os.getpid())
+        launch.assert_not_called()
+        self.assertFalse(list((self.root / "updates").glob("install-*")))
+
     def test_failed_helper_handshake_leaves_original_and_cleans_staging(self):
         source = self.download(); target = self.root / "YeonE_OCR.exe"; target.write_bytes(b"old app")
         helper = mock.Mock(); helper.poll.return_value = None
@@ -315,6 +387,77 @@ File.Move(path + ".tmp", path); return 0;
 
     def test_exit_after_three_seconds_without_ready_rolls_back(self):
         self.run_helper(rollback=True, delayed_failure=True)
+
+    def run_setup(self, *, code=0, busy=False):
+        """The real helper with a harmless Setup that puts a new program into the folder."""
+        compiler = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+        if not compiler.exists():
+            self.skipTest(".NET Framework C# fixture compiler unavailable")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            root = Path(td).resolve(); app = root / "app [literal] 한글 $text"; (app / "_internal").mkdir(parents=True)
+            job = root / ("install-" + "1" * 32); job.mkdir()
+            downloads = root / "0.8.0"; downloads.mkdir()
+            target = app / "YeonE_OCR.exe"; setup = downloads / U.setup_name("0.8.0"); new = root / "new.exe"
+
+            def build(path, body):
+                source = path.with_suffix(".cs")
+                source.write_text("using System; using System.IO; using System.Threading; class Fixture { static int Main(string[] a) {" + body + "} }", encoding="utf-8-sig")
+                made = subprocess.run([str(compiler), "/nologo", "/target:winexe", "/out:" + str(path), str(source)], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(made.returncode, 0, made.stdout.decode(errors="replace"))
+                source.unlink()
+            build(target, "return 0;")
+            build(new, '''var p = Environment.GetEnvironmentVariable("YEONE_UPDATE_READY_FILE"); var t = Environment.GetEnvironmentVariable("YEONE_UPDATE_READY_TOKEN");
+if (String.IsNullOrEmpty(p)) return 2; File.WriteAllText(p + ".tmp", "{\\"token\\":\\"" + t + "\\",\\"version\\":\\"0.8.0\\"}"); File.Move(p + ".tmp", p); return 0;''')
+            build(setup, f'''if ({code} != 0) return {code}; foreach (var x in a) if (x.StartsWith("/DIR=")) {{
+File.Copy(Environment.GetEnvironmentVariable("YEONE_TEST_NEW"), Path.Combine(x.Substring(5), "YeonE_OCR.exe"), true); return 0; }} return 3;''')
+            original, expected = target.read_bytes(), new.read_bytes()
+            other = None
+            if busy:
+                engine = app / "engine.exe"; build(engine, "Thread.Sleep(60000); return 0;")
+                other = subprocess.Popen([str(engine)], creationflags=subprocess.CREATE_NO_WINDOW)
+            payload = setup.read_bytes()
+            update = U.UpdateInfo("0.8.0", info().url, "", f"{U.RELEASE_ROOT}/download/v0.8.0/{setup.name}", hashlib.sha256(payload).hexdigest(), len(payload))
+            parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=subprocess.CREATE_NO_WINDOW)
+            helper = None
+            try:
+                script = job / "install.ps1"; script.write_text(U._SETUP_SCRIPT, encoding="utf-8-sig")
+                config = job / "install.json"
+                settings = U.setup_configuration(target, setup, update, parent.pid, U._process_started(parent.pid), notify=False)
+                config.write_text(json.dumps({**settings, "busy_seconds": 1 if busy else 20}, ensure_ascii=False), encoding="utf-8")
+                helper = subprocess.Popen([str(U._powershell()), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script), "-ConfigPath", str(config)],
+                                          env={**os.environ, "YEONE_TEST_NEW": str(new)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                failed = lambda: (job / "error.txt").read_text(encoding="utf-8-sig") if (job / "error.txt").exists() else ""
+                deadline = time.monotonic() + 15
+                while not (job / "ready").exists() and helper.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue((job / "ready").exists(), failed())
+                self.assertEqual(target.read_bytes(), original, "Never install before the program has ended")
+                parent.terminate(); parent.wait(timeout=10)
+                result = helper.wait(timeout=60)
+                if code or busy:
+                    self.assertEqual(result, 1)
+                    self.assertTrue(failed().startswith("busy" if busy else "setup"), failed())
+                    self.assertTrue(setup.exists())             # to be run by hand
+                    self.assertEqual(target.read_bytes(), original)
+                    if other is not None:
+                        self.assertIsNone(other.poll(), "Never end another program of the folder")
+                else:
+                    self.assertEqual(result, 0, failed())
+                    self.assertEqual(target.read_bytes(), expected)
+                    self.assertFalse(job.exists()); self.assertFalse(setup.exists())
+            finally:
+                for process in (parent, helper, other):
+                    if process is not None and process.poll() is None:
+                        process.terminate(); process.wait(timeout=10)
+
+    def test_setup_waits_for_the_program_installs_and_restarts(self):
+        self.run_setup()
+
+    def test_a_failed_setup_is_reported_and_kept(self):
+        self.run_setup(code=5)
+
+    def test_setup_does_not_run_while_another_program_of_the_folder_runs(self):
+        self.run_setup(busy=True)
 
 
 if __name__ == "__main__":

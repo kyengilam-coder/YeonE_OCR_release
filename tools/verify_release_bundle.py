@@ -41,7 +41,8 @@ def _snapshot(directory, version, commit, *, sealed):
                  for name in sorted(names)}
     manifest = json.loads((directory / "update.json").read_text(encoding="utf-8"))
     wanted = {"schema_version": 1, "version": version, "asset_name": PORTABLE_NAME,
-              **artifacts[PORTABLE_NAME]}
+              **artifacts[PORTABLE_NAME],
+              "setup": {"asset_name": f"YeonE_OCR-{version}-Setup-x64.exe", **artifacts[f"YeonE_OCR-{version}-Setup-x64.exe"]}}
     if manifest != wanted:
         raise ValueError("Update manifest does not match the exact portable bytes and version.")
     checksums = {}

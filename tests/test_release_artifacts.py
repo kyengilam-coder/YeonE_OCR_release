@@ -266,6 +266,9 @@ def test_prepare_covers_every_published_payload_with_checksums(tmp_path, monkeyp
     result = release.prepare(output, repo)
     assert len(result["artifacts"]) == 6
     assert result["license_files"] == 4
+    setup = output / "YeonE_OCR-0.7.1-Setup-x64.exe"
+    assert json.loads((output / "update.json").read_text(encoding="utf-8"))["setup"] == {
+        "asset_name": setup.name, "sha256": hashlib.sha256(setup.read_bytes()).hexdigest(), "size": setup.stat().st_size}
     checksums = {}
     for line in (output / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
         digest, name = line.split("  ", 1)

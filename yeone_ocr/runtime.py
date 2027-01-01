@@ -12,6 +12,10 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+# AppId of packaging/YeonE_OCR.iss
+INSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{CDCDCE06-51D4-4AB5-B44D-B48133508FD9}_is1"
+
+
 def is_installed_bundle() -> bool:
     """폴더형 설치판의 실행 파일 하나만 교체하면 의존성이 어긋나므로 구분한다."""
     return is_frozen() and (Path(sys.executable).resolve().parent / "_internal").is_dir()
@@ -19,6 +23,19 @@ def is_installed_bundle() -> bool:
 
 def can_replace_executable() -> bool:
     return is_frozen() and sys.platform == "win32" and not is_installed_bundle()
+
+
+def is_registered_install() -> bool:
+    """Whether this folder is the one Windows knows as installed: a copy of it is not for Setup to update."""
+    if not is_installed_bundle() or sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INSTALL_KEY) as key:
+            location = winreg.QueryValueEx(key, "InstallLocation")[0]
+        return Path(location).resolve() == Path(sys.executable).resolve().parent
+    except (ImportError, OSError, TypeError, ValueError):
+        return False
 
 
 def system_program(name: str) -> str:

@@ -20,7 +20,7 @@ from .presets import (ALIASES, BUILTIN, DEFAULT_PRESET, PresetError, export_buil
                       resolve_preset, template_suggests)
 from .rule_library import rules_dir, ensure_examples, library_choices, save_rule
 from .book_output import LAYOUT_LABELS, select_template
-from .runtime import is_frozen, is_installed_bundle, can_replace_executable, safe_output_path, external_dll_search
+from .runtime import is_frozen, is_installed_bundle, is_registered_install, can_replace_executable, safe_output_path, external_dll_search
 from .gui_book_ocr import effective as book_option
 from .book_queue import BookQueue, NeedsAnswer
 from .state import (BOOK_DOCUMENT, BOOK_OCR, BOOK_SETTINGS, INTERNAL_DIR, LAST_COST, clean_book_values, has_flat_work, load_book_settings, public_root,
@@ -1435,6 +1435,11 @@ class CostDialog(tk.Toplevel):
         self.choice = choice; self.destroy()
 
 
+def can_install_update(info) -> bool:
+    """The portable edition replaces its one file; the installed one runs the Setup of the release."""
+    return can_replace_executable() or bool(getattr(info, "is_setup", False)) and is_registered_install()
+
+
 class UpdateDialog(tk.Toplevel):
     """조회만으로 설치하지 않는다. 새 판 확인 뒤 사용자가 설치·재시작을 고른다."""
     def __init__(self, app, info, can_install: bool):
@@ -1446,7 +1451,8 @@ class UpdateDialog(tk.Toplevel):
         body = ttk.Frame(self, padding=P(20)); body.pack(fill="both", expand=True)
         ttk.Label(body, text=f"새 버전 {info.version}을 사용할 수 있습니다.", style="Section.TLabel").pack(anchor="w")
         ttk.Label(body, text=f"현재 버전 {__version__}", style="PageHint.TLabel").pack(anchor="w", pady=(P(4), P(12)))
-        explanation = ("실행 파일을 내려받아 확인한 뒤 프로그램을 다시 시작합니다.\nAPI 키·설정·판독 기록은 그대로 유지됩니다."
+        explanation = (f"설치 파일(약 {max(1, round(info.size / 1e6))}MB)을 내려받아 확인한 뒤 프로그램을 닫고 설치합니다. 설치가 끝나면 다시 시작합니다.\nAPI 키·설정·판독 기록은 그대로 유지됩니다."
+                       if can_install and getattr(info, "is_setup", False) else "실행 파일을 내려받아 확인한 뒤 프로그램을 다시 시작합니다.\nAPI 키·설정·판독 기록은 그대로 유지됩니다."
                        if can_install else ("설치판은 릴리스 페이지의 Setup 설치파일로 업데이트하십시오.\nAPI 키·설정·판독 기록은 그대로 유지됩니다." if is_installed_bundle() else
                        "Python 소스로 실행 중입니다. 릴리스 페이지에서 Windows 실행 파일을\n내려받을 수 있습니다. 현재 소스 파일은 자동으로 교체하지 않습니다."))
         ttk.Label(body, text=explanation, wraplength=P(530), justify="left").pack(anchor="w")
@@ -8913,7 +8919,7 @@ class App(ResultNavigation, tk.Tk):
         def target():
             try:
                 from .updater import check_update
-                info = check_update(__version__)
+                info = check_update(__version__, installed=is_installed_bundle())
                 self.q.put(("update_check", info, ""))
             except Exception as exc:
                 self.q.put(("update_check", None, str(exc)))
@@ -8949,7 +8955,7 @@ class App(ResultNavigation, tk.Tk):
         info, self._update_pending = self._update_pending, None
         self._update_prompt_open = True
         try:
-            dialog = UpdateDialog(self, info, can_replace_executable())
+            dialog = UpdateDialog(self, info, can_install_update(info))
             self.wait_window(dialog)
             if dialog.install:
                 self._start_update(info)
@@ -8962,10 +8968,10 @@ class App(ResultNavigation, tk.Tk):
                 or (worker is not None and worker.is_alive())):
             self._update_pending = info
             return
-        if is_installed_bundle():
+        if is_installed_bundle() and not can_install_update(info):
             messagebox.showinfo(APP_NAME, "설치판은 릴리스 페이지에서 Setup 설치파일을 내려받아 업데이트하십시오.\n\n" + info.url)
             return
-        if not can_replace_executable():
+        if not can_install_update(info):
             messagebox.showinfo(APP_NAME, "소스 실행 환경에서는 자동 설치하지 않습니다. 릴리스 페이지에서 실행 파일을 내려받으십시오.\n\n" + info.url)
             return
         try:

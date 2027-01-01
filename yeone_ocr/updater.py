@@ -1,4 +1,4 @@
-"""Windows 실행 파일 업데이트. 공개 릴리스의 해시를 확인한 뒤, 현재 프로세스 종료 후 교체한다.
+"""Windows 실행 파일 업데이트. 공개 릴리스의 해시를 확인한 뒤, 현재 프로세스 종료 후 교체한다(설치판은 Setup 설치파일을 실행한다).
 
 소스 실행에서도 버전 확인·다운로드는 가능하다. 설치는 frozen Windows 실행 파일만 지원한다.
 다운로드·보관 파일은 LOCALAPPDATA/YeonE_OCR/updates 에만 두며 사용자 설정은 건드리지 않는다.
@@ -29,6 +29,7 @@ REPOSITORY_API_URL = f"https://api.github.com/repos/{REPOSITORY}"
 RELEASE_ROOT = f"https://github.com/{REPOSITORY}/releases"
 ASSET_NAME = "YeonE_OCR-Windows-x64.exe"
 MANIFEST_NAME = "update.json"
+BUSY_SECONDS = 60                            # an engine of the closed program may take a while to end
 MAX_API_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_EXE_BYTES = 512 * 1024 * 1024
@@ -51,6 +52,15 @@ class UpdateInfo:
     exe_url: str
     sha256: str
     size: int
+
+    @property
+    def is_setup(self) -> bool:
+        """This file installs the whole folder of the installed edition."""
+        return self.exe_url.endswith("-Setup-x64.exe")
+
+
+def setup_name(version: str) -> str:
+    return f"YeonE_OCR-{version}-Setup-x64.exe"
 
 
 def _version(value: str) -> tuple[int, int, int]:
@@ -102,7 +112,7 @@ def _open_url(url: str):
         prefix = RELEASE_ROOT + "/download/"
         remainder = url[len(prefix):] if url.startswith(prefix) else ""
         parts = remainder.split("/")
-        if len(parts) != 2 or not _VERSION.fullmatch(parts[0]) or parts[1] not in (ASSET_NAME, MANIFEST_NAME):
+        if len(parts) != 2 or not _VERSION.fullmatch(parts[0]) or parts[1] not in (ASSET_NAME, MANIFEST_NAME, setup_name(_canonical_version(parts[0]))):
             raise UpdateError("지정된 GitHub 저장소의 릴리스 파일만 받을 수 있습니다.")
     _safe_url(url, initial=url)
     request = Request(url, headers={"User-Agent": "YeonE-OCR-Updater", "Accept": "application/vnd.github+json" if url in (API_URL, REPOSITORY_API_URL) else "application/octet-stream",
@@ -164,7 +174,7 @@ def _validate_info(info: UpdateInfo) -> str:
     if not isinstance(info.url, str) or not info.url.startswith(prefix):
         raise UpdateError("업데이트 릴리스 주소가 올바르지 않습니다.")
     tag = info.url[len(prefix):]
-    if _canonical_version(tag) != version or info.exe_url != f"{RELEASE_ROOT}/download/{tag}/{ASSET_NAME}":
+    if _canonical_version(tag) != version or info.exe_url not in [f"{RELEASE_ROOT}/download/{tag}/{name}" for name in (ASSET_NAME, setup_name(version))]:
         raise UpdateError("업데이트 버전과 다운로드 주소가 맞지 않습니다.")
     if not isinstance(info.sha256, str) or not _HASH.fullmatch(info.sha256):
         raise UpdateError("업데이트 SHA-256 정보가 올바르지 않습니다.")
@@ -172,8 +182,10 @@ def _validate_info(info: UpdateInfo) -> str:
     return version
 
 
-def check_update(current_version: str) -> UpdateInfo | None:
-    """고정 공개 저장소의 최신 정식판만 확인한다. 같은·이전 버전과 미공개판은 설치하지 않는다."""
+def check_update(current_version: str, *, installed: bool = False) -> UpdateInfo | None:
+    """고정 공개 저장소의 최신 정식판만 확인한다. 같은·이전 버전과 미공개판은 설치하지 않는다.
+
+    ``installed``: 설치판이면 Setup 설치파일을 고른다. 릴리스에 그 정보가 없으면(1.2.106 이하) 포터블 정보를 그대로 돌려준다."""
     current = _version(current_version)
     try:
         try:
@@ -189,7 +201,6 @@ def check_update(current_version: str) -> UpdateInfo | None:
         if _version(tag) <= current:
             return None
         version = _canonical_version(tag)
-        exe = _asset(release, ASSET_NAME, tag)
         manifest_asset = _asset(release, MANIFEST_NAME, tag)
         _valid_size(manifest_asset.get("size"), MAX_MANIFEST_BYTES)
         manifest = _read_json(manifest_asset["browser_download_url"], MAX_MANIFEST_BYTES)
@@ -200,8 +211,14 @@ def check_update(current_version: str) -> UpdateInfo | None:
         for key in ("repository", "repo"):
             if key in manifest and manifest[key] != REPOSITORY:
                 raise UpdateError("업데이트 정보에 다른 저장소가 지정되어 있습니다.")
+        chosen = manifest
+        if installed and "setup" in manifest:
+            chosen = manifest["setup"]
+            if not isinstance(chosen, dict) or chosen.get("asset_name") != setup_name(version):
+                raise UpdateError("릴리스와 설치 파일 정보가 일치하지 않습니다.")
+        exe = _asset(release, chosen["asset_name"], tag)
         info = UpdateInfo(version=version, url=f"{RELEASE_ROOT}/tag/{tag}", notes=str(release.get("body") or "")[:32000],
-                          exe_url=exe["browser_download_url"], sha256=manifest.get("sha256"), size=manifest.get("size"))
+                          exe_url=exe["browser_download_url"], sha256=chosen.get("sha256"), size=chosen.get("size"))
         _validate_info(info)
         if _valid_size(exe.get("size")) != info.size:
             raise UpdateError("릴리스와 업데이트 파일 크기가 일치하지 않습니다.")
@@ -264,7 +281,7 @@ def download_update(info: UpdateInfo) -> Path:
     """정확한 크기와 SHA-256 을 확인한 파일만 실행 파일 이름으로 저장한다."""
     version = _validate_info(info)
     folder = _update_dir() / version
-    path = folder / ASSET_NAME
+    path = folder / info.exe_url.rsplit("/", 1)[1]
     temporary = None
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -296,23 +313,7 @@ def download_update(info: UpdateInfo) -> Path:
             temporary.unlink(missing_ok=True)
 
 
-# 고정 코드와 JSON 자료를 분리한다. 경로·릴리스 내용은 PowerShell 코드에 삽입하지 않는다.
-_HELPER_SCRIPT = r'''param([Parameter(Mandatory=$true)][string]$ConfigPath)
-$ErrorActionPreference = 'Stop'
-$configuration = $null
-$guard = $null
-$replaced = $false
-$parentExited = $false
-$success = $false
-$target = $null
-$backup = $null
-$staged = $null
-$application = $null
-$preserveBackup = $false
-$ready = Join-Path $PSScriptRoot 'ready'
-$applicationReady = Join-Path $PSScriptRoot 'application-ready'
-
-function File-Hash([string]$Path) {
+_HELPER_FUNCTIONS = r'''function File-Hash([string]$Path) {
     $algorithm = [System.Security.Cryptography.SHA256]::Create()
     $stream = $null
     try {
@@ -339,7 +340,25 @@ function Start-Application([string]$Path, [bool]$RequireReady = $false) {
     }
     return [System.Diagnostics.Process]::Start($start)
 }
-try {
+'''
+
+# 고정 코드와 JSON 자료를 분리한다. 경로·릴리스 내용은 PowerShell 코드에 삽입하지 않는다.
+_HELPER_SCRIPT = r'''param([Parameter(Mandatory=$true)][string]$ConfigPath)
+$ErrorActionPreference = 'Stop'
+$configuration = $null
+$guard = $null
+$replaced = $false
+$parentExited = $false
+$success = $false
+$target = $null
+$backup = $null
+$staged = $null
+$application = $null
+$preserveBackup = $false
+$ready = Join-Path $PSScriptRoot 'ready'
+$applicationReady = Join-Path $PSScriptRoot 'application-ready'
+
+''' + _HELPER_FUNCTIONS + r'''try {
     $configFull = [System.IO.Path]::GetFullPath($ConfigPath)
     if ([System.IO.Path]::GetDirectoryName($configFull) -ne $PSScriptRoot) { throw 'Configuration path mismatch' }
     $configuration = Get-Content -LiteralPath $configFull -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -441,6 +460,109 @@ try {
 if ($success) { exit 0 } else { exit 1 }
 '''
 
+# The installed edition is a folder: its own Setup replaces it while no program of that folder runs, and the new version must answer.
+_SETUP_SCRIPT = r'''param([Parameter(Mandatory=$true)][string]$ConfigPath)
+$ErrorActionPreference = 'Stop'
+$configuration = $null
+$lock = $null
+$application = $null
+$parentExited = $false
+$stage = 'before'
+$success = $false
+$target = $null
+$setup = $null
+$ready = Join-Path $PSScriptRoot 'ready'
+$applicationReady = Join-Path $PSScriptRoot 'application-ready'
+
+''' + _HELPER_FUNCTIONS + r'''try {
+    $configFull = [System.IO.Path]::GetFullPath($ConfigPath)
+    if ([System.IO.Path]::GetDirectoryName($configFull) -ne $PSScriptRoot) { throw 'Configuration path mismatch' }
+    $configuration = Get-Content -LiteralPath $configFull -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($configuration.schema_version -ne 1) { throw 'Configuration version mismatch' }
+    if ([string]$configuration.ready_token -notmatch '^[0-9a-f]{64}$') { throw 'Readiness token mismatch' }
+    $target = [System.IO.Path]::GetFullPath([string]$configuration.target)
+    $setup = [System.IO.Path]::GetFullPath([string]$configuration.setup)
+    $folder = [System.IO.Path]::GetDirectoryName($target)
+    if ([System.IO.Path]::GetFileName($setup) -notmatch '^YeonE_OCR-[0-9]+\.[0-9]+\.[0-9]+-Setup-x64\.exe$') { throw 'Setup name mismatch' }
+    if (-not (Test-Path -LiteralPath (Join-Path $folder '_internal') -PathType Container)) { throw 'Target is not an installed folder' }
+    if ((Get-Item -LiteralPath $target).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Target is a link' }
+    if ((Get-Item -LiteralPath $setup).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Setup is a link' }
+    # Nothing may write to the checked file until it has run.
+    $lock = [System.IO.File]::Open($setup, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    if ($lock.Length -ne [long]$configuration.size -or (File-Hash $setup) -ne $configuration.sha256) { throw 'Setup integrity check failed' }
+    $parent = $null
+    try { $parent = [System.Diagnostics.Process]::GetProcessById([int]$configuration.parent_pid) } catch [System.ArgumentException] { }
+    if ($null -ne $parent -and $parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -ne [string]$configuration.parent_started) {
+        $parent.Dispose(); $parent = $null
+    }
+    Set-Content -LiteralPath $ready -Value 'ready' -Encoding ASCII
+    if ($null -ne $parent) { $parent.WaitForExit(); $parent.Dispose() }
+    $parentExited = $true
+    # Another window, or an engine at work: never end it, and never install over it.
+    $inside = $folder.TrimEnd('\') + '\'
+    $deadline = [DateTime]::UtcNow.AddSeconds([int]$configuration.busy_seconds)
+    while ($true) {
+        $running = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) })
+        if ($running.Count -eq 0) { break }
+        if ([DateTime]::UtcNow -ge $deadline) { $stage = 'busy'; throw ('Programs of the folder are running: ' + (($running | ForEach-Object { $_.ProcessName }) -join ', ')) }
+        Start-Sleep -Milliseconds 300
+    }
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $setup
+    $start.Arguments = '/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /SP- /CURRENTUSER /DIR="' + $folder.TrimEnd('\') + '" /LOG="' + (Join-Path $PSScriptRoot 'setup.log') + '"'
+    $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($setup)
+    $start.UseShellExecute = $false
+    $stage = 'setup'
+    $process = [System.Diagnostics.Process]::Start($start)
+    $process.WaitForExit()
+    $code = $process.ExitCode
+    $process.Dispose()
+    if ($code -ne 0) { throw "Setup ended with code $code" }
+    $stage = 'start'
+    $application = Start-Application $target $true
+    if ($null -eq $application) { throw 'Restart did not create a process' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(180)
+    $confirmed = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $applicationReady) {
+            try {
+                $acknowledgment = Get-Content -LiteralPath $applicationReady -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ([string]$acknowledgment.token -eq [string]$configuration.ready_token) { $confirmed = $true; break }
+            } catch { }  # still being written
+        }
+        if ($application.HasExited) { throw 'Updated program exited before the interface was ready' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $confirmed) { throw 'Startup readiness timed out' }
+    if ([string]$acknowledgment.version -ne [string]$configuration.version) { throw ('Version after setup: ' + [string]$acknowledgment.version) }
+    $success = $true
+} catch {
+    $failure = $_.Exception.Message
+    try { Set-Content -LiteralPath (Join-Path $PSScriptRoot 'error.txt') -Value ($stage + ': ' + $failure) -Encoding UTF8 } catch { }
+    if ($parentExited) {
+        if ($stage -eq 'before' -or $stage -eq 'busy') {       # nothing has changed: back to the version that was open
+            try {
+                $oldApplication = Start-Application $target
+                if ($null -ne $oldApplication) { $oldApplication.Dispose() }
+            } catch { }
+        }
+        if ($configuration.notify) {
+            try { [void](New-Object -ComObject WScript.Shell).Popup([string]$configuration.messages.$stage, 0, 'YeonE_OCR', 48) } catch { }
+        }
+    }
+} finally {
+    if ($null -ne $application) { $application.Dispose() }
+    if ($null -ne $lock) { $lock.Dispose() }
+    if ($success) {
+        foreach ($file in @($setup, (Join-Path ([System.IO.Path]::GetDirectoryName($setup)) 'verified.json'), (Join-Path $PSScriptRoot 'setup.log'), $ready, $applicationReady, $ConfigPath, $PSCommandPath)) {
+            try { Remove-Item -LiteralPath $file -Force } catch { }
+        }
+        try { Remove-Item -LiteralPath $PSScriptRoot } catch { }
+    }
+}
+if ($success) { exit 0 } else { exit 1 }
+'''
+
 
 def _process_started(pid: int) -> str:
     from ctypes import wintypes
@@ -466,50 +588,28 @@ def _powershell() -> Path:
     return Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 
-def install_update(downloaded: Path, target_exe: Path, current_pid: int) -> None:
-    """검증된 실행 파일의 교체 도우미를 시작한다. 성공 반환 후에만 GUI 를 정상 종료해야 한다."""
-    if sys.platform != "win32" or not getattr(sys, "frozen", False):
-        raise UpdateError("자동 설치는 Windows 실행 파일 배포판에서만 지원합니다.")
-    from .runtime import is_installed_bundle
-    if is_installed_bundle():
-        raise UpdateError("폴더형 설치판은 실행 파일 하나만 교체할 수 없습니다. 릴리스 페이지에서 Setup 설치파일을 내려받아 업데이트하십시오.")
-    target = Path(target_exe).resolve()
-    if target != Path(sys.executable).resolve() or target.suffix.lower() != ".exe" or current_pid != os.getpid():
-        raise UpdateError("현재 실행 중인 프로그램만 업데이트할 수 있습니다.")
-    if Path(downloaded).is_symlink() or Path(target_exe).is_symlink():
-        raise UpdateError("바로가기·링크 파일은 자동 교체하지 않습니다.")
-    source = Path(downloaded).resolve()
-    root = _update_dir()
-    if source.name != ASSET_NAME or source.parent.parent != root or source.is_symlink():
-        raise UpdateError("검증된 업데이트 폴더의 실행 파일이 아닙니다.")
-    job = None; staged = None; helper = None; handed_off = False
+def _verified(source: Path) -> UpdateInfo:
+    """What was checked when this file was downloaded, if the file is still the same."""
+    receipt_path = source.parent / "verified.json"
+    if receipt_path.stat().st_size > MAX_MANIFEST_BYTES:
+        raise UpdateError("업데이트 검증 기록이 너무 큽니다.")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 1 or receipt.get("repository") != REPOSITORY:
+        raise UpdateError("업데이트 검증 기록이 올바르지 않습니다.")
+    info = UpdateInfo(version=receipt.get("version"), url=receipt.get("url"), notes="", exe_url=receipt.get("exe_url"),
+                      sha256=receipt.get("sha256"), size=receipt.get("size"))
+    if _validate_info(info) != source.parent.name or info.exe_url.rsplit("/", 1)[1] != source.name or not _verify_file(source, info.sha256, info.size):
+        raise UpdateError("다운로드 이후 실행 파일이 바뀌었습니다. 업데이트를 다시 받아 주십시오.")
+    return info
+
+
+def _start_helper(job: Path, script_text: str, configuration: dict) -> None:
+    """Start the helper and return once it waits for this program to end; otherwise nothing of it is left."""
+    helper = None; handed_off = False
     try:
-        receipt_path = source.parent / "verified.json"
-        if receipt_path.stat().st_size > MAX_MANIFEST_BYTES:
-            raise UpdateError("업데이트 검증 기록이 너무 큽니다.")
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 1 or receipt.get("repository") != REPOSITORY:
-            raise UpdateError("업데이트 검증 기록이 올바르지 않습니다.")
-        info = UpdateInfo(version=receipt.get("version"), url=receipt.get("url"), notes="", exe_url=receipt.get("exe_url"),
-                          sha256=receipt.get("sha256"), size=receipt.get("size"))
-        if _validate_info(info) != source.parent.name or not _verify_file(source, info.sha256, info.size):
-            raise UpdateError("다운로드 이후 실행 파일이 바뀌었습니다. 업데이트를 다시 받아 주십시오.")
-        identifier = uuid.uuid4().hex
-        staged = target.with_name(f".YeonE_OCR-update-{identifier}.exe")
-        backup = target.with_name(f".YeonE_OCR-backup-{identifier}.exe")
-        with source.open("rb") as inp, staged.open("xb") as out:
-            shutil.copyfileobj(inp, out, length=1024 * 1024)
-            out.flush(); os.fsync(out.fileno())
-        if not _verify_file(staged, info.sha256, info.size):
-            raise UpdateError("설치 준비 파일의 해시가 맞지 않습니다.")
-        original_hash, _ = _hash_file(target)
-        job = root / ("install-" + identifier); job.mkdir()
         script = job / "install.ps1"; config = job / "install.json"
-        script.write_text(_HELPER_SCRIPT, encoding="utf-8-sig")
-        _write_json(config, {"schema_version": 1, "target": str(target), "staged": str(staged), "backup": str(backup),
-                             "parent_pid": current_pid, "parent_started": _process_started(current_pid),
-                             "sha256": info.sha256, "size": info.size, "original_sha256": original_hash,
-                             "ready_token": uuid.uuid4().hex + uuid.uuid4().hex})
+        script.write_text(script_text, encoding="utf-8-sig")
+        _write_json(config, configuration)
         environment = os.environ.copy()
         for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
             environment.pop(key, None)
@@ -518,7 +618,7 @@ def install_update(downloaded: Path, target_exe: Path, current_pid: int) -> None
                                    "-File", str(script), "-ConfigPath", str(config)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
-                                  close_fds=True, cwd=str(root), env=environment)
+                                  close_fds=True, cwd=str(job.parent), env=environment)
         deadline = time.monotonic() + HELPER_READY_TIMEOUT
         while time.monotonic() < deadline:
             if helper.poll() is not None:
@@ -528,10 +628,6 @@ def install_update(downloaded: Path, target_exe: Path, current_pid: int) -> None
                 return
             time.sleep(0.05)
         raise UpdateError("업데이트 도우미의 준비 확인 시간이 지났습니다. 프로그램을 종료하지 않고 다시 시도하십시오.")
-    except UpdateError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise UpdateError("업데이트를 설치할 준비가 되지 않았습니다. 실행 파일 폴더의 쓰기 권한을 확인하십시오.") from exc
     finally:
         # 준비 확인에 성공한 도우미는 부모가 끝날 때까지 기다리며 자기 파일을 정리한다.
         if not handed_off:
@@ -541,12 +637,74 @@ def install_update(downloaded: Path, target_exe: Path, current_pid: int) -> None
                     helper.wait(timeout=5)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-            if staged is not None:
-                staged.unlink(missing_ok=True)
-            if job is not None:
-                for name in ("install.ps1", "install.json", "ready"):
-                    (job / name).unlink(missing_ok=True)
-                try:
-                    job.rmdir()
-                except OSError:
-                    pass                                # 실패 원인 error.txt 는 남겨 진단할 수 있게 한다.
+            for name in ("install.ps1", "install.json", "ready"):
+                (job / name).unlink(missing_ok=True)
+            try:
+                job.rmdir()
+            except OSError:
+                pass                                # 실패 원인 error.txt 는 남겨 진단할 수 있게 한다.
+
+
+def setup_configuration(target: Path, setup: Path, info: UpdateInfo, parent_pid: int, parent_started: str, *, notify: bool = True) -> dict:
+    again = f"받은 설치 파일을 직접 실행해 다시 설치해 주십시오. 설정과 판독 기록은 그대로입니다.\n\n{setup}"
+    return {"schema_version": 1, "target": str(target), "setup": str(setup), "version": info.version, "sha256": info.sha256, "size": info.size,
+            "parent_pid": parent_pid, "parent_started": parent_started, "ready_token": uuid.uuid4().hex + uuid.uuid4().hex,
+            "busy_seconds": BUSY_SECONDS, "notify": notify,
+            "messages": {"before": "업데이트를 설치하지 않았습니다. 쓰던 버전을 다시 엽니다.",
+                         "busy": "연어OCR의 다른 창이나 OCR 엔진이 아직 실행 중이어서 업데이트를 설치하지 않았습니다.\n\n모두 닫고 「업데이트 확인」을 다시 누르십시오.",
+                         "setup": "업데이트 설치를 마치지 못했습니다. " + again,
+                         "start": "업데이트를 설치했지만 새 버전이 열린 것을 확인하지 못했습니다. 연어OCR을 직접 열어 보고, 열리지 않으면 " + again}}
+
+
+def install_update(downloaded: Path, target_exe: Path, current_pid: int) -> None:
+    """검증된 파일의 교체·설치 도우미를 시작한다. 성공 반환 후에만 GUI 를 정상 종료해야 한다."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        raise UpdateError("자동 설치는 Windows 실행 파일 배포판에서만 지원합니다.")
+    from .runtime import is_installed_bundle, is_registered_install
+    installed = is_installed_bundle()
+    target = Path(target_exe).resolve()
+    if target != Path(sys.executable).resolve() or target.suffix.lower() != ".exe" or current_pid != os.getpid():
+        raise UpdateError("현재 실행 중인 프로그램만 업데이트할 수 있습니다.")
+    if Path(downloaded).is_symlink() or Path(target_exe).is_symlink():
+        raise UpdateError("바로가기·링크 파일은 자동 교체하지 않습니다.")
+    source = Path(downloaded).resolve()
+    root = _update_dir()
+    if installed and source.name != setup_name(source.parent.name):
+        raise UpdateError("폴더형 설치판은 실행 파일 하나만 교체할 수 없습니다. 릴리스 페이지에서 Setup 설치파일을 내려받아 업데이트하십시오.")
+    if source.name != (setup_name(source.parent.name) if installed else ASSET_NAME) or source.parent.parent != root:
+        raise UpdateError("검증된 업데이트 폴더의 실행 파일이 아닙니다.")
+    if installed and not is_registered_install():
+        raise UpdateError("설치된 위치가 Windows에 등록된 위치와 다릅니다. 릴리스 페이지의 Setup 설치파일로 업데이트하십시오.")
+    staged = None; handed_off = False
+    try:
+        info = _verified(source)
+        identifier = uuid.uuid4().hex
+        job = root / ("install-" + identifier)
+        if installed:
+            configuration = setup_configuration(target, source, info, current_pid, _process_started(current_pid))
+            job.mkdir()
+            _start_helper(job, _SETUP_SCRIPT, configuration)
+            handed_off = True
+            return
+        staged = target.with_name(f".YeonE_OCR-update-{identifier}.exe")
+        backup = target.with_name(f".YeonE_OCR-backup-{identifier}.exe")
+        with source.open("rb") as inp, staged.open("xb") as out:
+            shutil.copyfileobj(inp, out, length=1024 * 1024)
+            out.flush(); os.fsync(out.fileno())
+        if not _verify_file(staged, info.sha256, info.size):
+            raise UpdateError("설치 준비 파일의 해시가 맞지 않습니다.")
+        original_hash, _ = _hash_file(target)
+        configuration = {"schema_version": 1, "target": str(target), "staged": str(staged), "backup": str(backup),
+                         "parent_pid": current_pid, "parent_started": _process_started(current_pid),
+                         "sha256": info.sha256, "size": info.size, "original_sha256": original_hash,
+                         "ready_token": uuid.uuid4().hex + uuid.uuid4().hex}
+        job.mkdir()
+        _start_helper(job, _HELPER_SCRIPT, configuration)
+        handed_off = True
+    except UpdateError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise UpdateError("업데이트를 설치할 준비가 되지 않았습니다. 실행 파일 폴더의 쓰기 권한을 확인하십시오.") from exc
+    finally:
+        if not handed_off and staged is not None:
+            staged.unlink(missing_ok=True)
