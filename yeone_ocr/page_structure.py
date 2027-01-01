@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import re
 from statistics import median
 
-from . import page_entries
+from . import index_cells, page_entries
 from .bilingual import is_korean, is_original
 from .line_places import _align, _width, level_lines
 from .word_gaps import Words
@@ -58,6 +58,7 @@ class Line:
     listed: bool = False        # the contents of the book names a chapter so
     small: bool = False         # read as small type
     told: tuple = ()            # (paragraph of the reading it stood in, does that go on from the page before)
+    sign: str = ""              # the strokes over a group of an index, as the picture shows them
 
     @property
     def flat(self):
@@ -913,7 +914,7 @@ def _headings(groups, edges, big, pitch):
 
 # ---------------------------------------------------------------- the whole book
 
-VERSION = "page-structure-v7"
+VERSION = "page-structure-v8"
 _LEVELS = ("약재명", "항목", "소제목")
 RUNNING = re.compile(r"^(?:[-–—]?\s*\d{1,4}\s*[-–—]?\s*(?P<a>\D{2,20})|(?P<b>\D{2,20}?)\s*[-–—]?\s*\d{1,4}\s*[-–—]?)$")
 
@@ -948,8 +949,13 @@ def plan(pages, book_title="", vertical=()):
             continue
         lines, notes = page_entries.footnotes(lines)
         listed = before if last == number - 1 else ""
-        _set_apart(lines, listed)
-        if is_list(lines, listed):
+        cells = index_cells.arrange(lines, Group, INDEX, listed, lambda texts: join_lines(texts, words))
+        if not cells:
+            _set_apart(lines, listed)
+        if cells:                                            # names and numbers in boxes of their own
+            kind, groups, columns = "색인", cells, cells[-1].columns
+            before, last = kind, number
+        elif is_list(lines, listed):
             kind, groups = _list_groups(lines, before if last == number - 1 else "")
             before, last = kind, number
             columns = 2 if any(g.columns == 2 for g in groups) else 1
@@ -1255,6 +1261,11 @@ def _measured(record, texts, load_image, cache, words=(), covered=()):
         left = ["" if i in inside else line for i, line in enumerate(lines)]
         found = (_placed(record, [(i, line) for (i, _t), line in zip(texts, left)], image.size) if engine else
                  measure(_photoless(image) if photo else image, left, "vertical" if vertical else "horizontal"))
+        if engine and index_cells.may_be(left):
+            for line in found:
+                if index_cells.is_sign(line.text):
+                    y0, x0, y1, x1 = line.page_box
+                    line.sign = index_cells.sign_of(image, (x0 * width / 1000, y0 * height / 1000, x1 * width / 1000, y1 * height / 1000))
     for line in found:
         if line.page_box and not engine:
             x0, y0, x1, y1 = line.page_box

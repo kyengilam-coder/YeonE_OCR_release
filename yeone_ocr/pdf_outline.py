@@ -93,7 +93,7 @@ def keep_document(folder, prints, rows, marks=None):
     _keep(folder, _saved(folder), {"made": DOCUMENT, "text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
 
 
-DOCUMENT = 3                               # of the rows of a document; those of an earlier version are not taken for its PDF
+DOCUMENT = 4                               # of the rows of a document; those of an earlier version are not taken for its PDF
 
 
 def _keep(folder, pages, document):
@@ -324,6 +324,17 @@ def _cut(title, names):
     return title
 
 
+def _opens_volume(lines):
+    """The title of a volume at the head of a page that lists its entries, 『book』玉部上品卷第三 over 1. 甲石 2. 乙石 …; "" of another page.
+
+    It is no contents, though it looks like one: no line gives a page, and none calls it a contents."""
+    lines = [t for t in lines if t]
+    title = next((t for t in (_EDGE.sub("", t) for t in lines[:3]) if (name := named(t)) and name[1] == VOLUME), "")
+    if not title or sum(len(_LISTED.findall(t)) for t in lines) < 5 or any(_is_contents(_EDGE.sub("", t)) or _CONTENTS_LINE.match(t) for t in lines):
+        return ""
+    return title if len({named(part)[:3] for t in lines for part in _split(t, True) if named(part)}) == 1 else ""
+
+
 def scan(record, names=()):
     """[(title, how far down the text)] of the lines with the name of a volume, a chapter or a section.
 
@@ -333,14 +344,16 @@ def scan(record, names=()):
     full = lengths[int(len(lengths) * .8)] if lengths else 0
     every = [(line, k, len(lines)) for lines in regions for k, line in enumerate(lines)]
     out, before = [], 0
+    opening = _opens_volume([line for line, _k, _many in every])     # its title is longer than the lines of the list under it
     for at, (line, k, many) in enumerate(every):
         size = len(_flat(line))
         parts = _split(line)
         for part in parts:
             whole, part = part, _cut(part, names)
             found = named(part)
+            opens = at < 3 and _EDGE.sub("", part) == opening
             if found and (whole != part or len(part) <= 45 and not _SENTENCE.search(part) and not _LEADER.search(part) and (
-                    many == 1 or size < .8 * full or len(lengths) < 4) and (found[4] and not _parted(part) or many == 1 or k == 0)):
+                    opens or many == 1 or size < .8 * full or len(lengths) < 4) and (opens or found[4] and not _parted(part) or many == 1 or k == 0)):
                 title = _EDGE.sub("", part)
                 after = every[at + 1][0] if at + 1 < len(every) and part is parts[-1] or whole == parts[-1] and at + 1 < len(every) else ""
                 if whole == part and (not found[4] or re.search(r"[가-힣](?:과|와|의)$|\s및$", title)) and _WORD.search(after) and (
@@ -399,6 +412,7 @@ def lists(records, heads):
     starts, filled, rows = {}, set(), []
     pages = {r["pdf_page"]: r for r in records}
     last, with_numbers, indexes, bracketed = max(pages, default=0), False, [], None
+    opening = set()                                          # the pages of a list at the head of a volume
     marks = {n: sum(1 for region in _lines(r) for t in region for part in _split(t, True) if named(part)) for n, r in pages.items()}
     for page in sorted(pages):
         lines = [t for region in _lines(pages[page]) for t in region if t]
@@ -424,6 +438,10 @@ def lists(records, heads):
         early = page <= max(30, last * .15)
         contents = next((t for t in plain if _is_contents(t)), None)
         goes_on = page - 1 in filled
+        if (not goes_on or with_numbers) and listed < 2 and not any(_is_contents(_EDGE.sub("", t)) for t in lines) and (
+                _opens_volume(lines) or page - 1 in opening and not count and sum(len(_LISTED.findall(t)) for t in lines) >= 2):
+            opening.add(page)                                # an edit called it a contents for its many entries
+            continue
         if contents and not goes_on and count + listed < 2 and prose > 8 and not any(_is_contents(t) for _l, t in heads.get(page) or ()):
             contents = None                                  # the word alone, in a page of text
         if contents and not goes_on and count + listed < 2 and prose > 3 and not any(_is_contents(_EDGE.sub("", t)) for t in lines):

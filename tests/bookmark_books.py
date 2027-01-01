@@ -117,9 +117,26 @@ def _problems():
     return Book("문제집", "문제 번호, 정답, 참고문헌이 책갈피로 들어갔다", pages, {p: [[2, t]] for t, p in chapters.items()}, chapters=chapters, never=("쓰시오", "정답 ③", "김갑동", "의 정의"))
 
 
+def _lists_of_volumes():
+    """Each volume opens with its title over a list of its herbs, of one page or two, which the AI's edit calls a contents."""
+    parts, herbs = ["玉石部上品", "玉石部中品", "草部上品", "草部下品"], [a + b for a in "甲乙丙丁戊己庚辛" for b in "草木花石水火"]
+    title = lambda k: f"《靑山本草》 {parts[k]}卷第{'一二三四'[k]}"
+    at = lambda k: 3 + k * 6
+    of = lambda k: list(enumerate(herbs, 1))[k * 12:k * 12 + 12]
+    pages = [reading(1, "靑山本草", BODY), reading(2, "目錄", *(f"{title(k)} …… {at(k)}" for k in range(4)))]
+    for k in range(4):
+        first = of(k)[:8] if k % 2 else of(k)
+        pages.append(reading(at(k), regions=[[title(k), "太常少卿校正醫書官臣某等奉敕修", *(f"{n}. {t}本經" for n, t in first)]]))
+        pages.append(reading(at(k) + 1, regions=[[f"{n}. {t}本經" for n, t in of(k)[8:]] + ["右合十二種"]]) if k % 2 else reading(at(k) + 1, BODY))
+        pages += [reading(at(k) + 2 + j, *(f"{n}. {t} 味甘，平，無毒。主寒熱，安五臟" for n, t in of(k)[j * 3:j * 3 + 3])) for j in range(4)]
+    heads = {2: [[3, "차례"]], **{at(k): [[3, "차례"]] for k in range(4)}, **{at(k) + 1: [[3, "차례"]] for k in (1, 3)}}
+    return Book("권머리목록", "권 제목 아래에 약재 목록이 있는 쪽이 모두 목차가 되고 권 이름이 사라졌다", pages, heads, [], {k + 1: at(k) for k in range(4)},
+                entries={f"{n}. {t}": (at(k) + 2 + (n - 1) % 12 // 3, k + 1) for k in range(4) for n, t in of(k)}, contents=2, listed=(2,), never=("太常", "右合"))
+
+
 BOOKS = [
     _two_columns("두단목차", "두 단 목차의 줄과 통계표가 권으로 들어가고, 번호 항목이 빠지고, 획수가 색인과 같은 단계였다"),
     _two_columns("적은원본", "원본에 권제1과 색인만 있으면 권만 채우고 그 아래를 비워 두었다", _stub()),
     _two_columns("표가든원본", "예전 판이 통계표의 줄로 만든 권 책갈피가 원본에 남아 있으면 진짜 권을 막았다",
                  _stub([1, "권제2 조운부8112", 1, BOLD], [1, "권제3 용마부", 1, BOLD], [1, "권제4 초부", 1, BOLD])),
-    _herbal(), _brackets(), _ordinary(), _years(), _contents_behind(), _asked_again(), _problems()]
+    _herbal(), _brackets(), _ordinary(), _years(), _contents_behind(), _asked_again(), _problems(), _lists_of_volumes()]
