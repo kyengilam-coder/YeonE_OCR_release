@@ -141,6 +141,12 @@ def editor_choice(app, requested=None):
     return _label_key(AI_PLAN_LABELS, held("v_local_ai_plan", "local_ai_plan", "auto")) or "auto"
 
 
+def outline_options(app, use=True):
+    """Options of a PDF made alone: the AI of the settings arranges its bookmarks."""
+    editor = editor_choice(app) if use else "off"
+    return ["--hwpx-editor-ai", editor] if editor != "off" else []
+
+
 def editor_blocked(app):
     """Why the AI may not edit under the settings of the reading, or ""."""
     from .gui import OCR_STRATEGY_LABELS, _label_key

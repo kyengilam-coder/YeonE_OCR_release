@@ -253,7 +253,8 @@ def export_records(app, pdf_only=False, folder=None, *, precise=False, ai_layout
     precision_option = ['--mixed-line-recheck'] if precise else []
     if pdf_only:
         out = next_document_path(out_dir, app.pdf(), '.pdf')
-        app.start(['textlayer', app.pdf(), '--work', str(folder), '--out', str(out)] + app._pages() + precision_option,
+        from .gui_hwpx_layout import outline_options
+        app.start(['textlayer', app.pdf(), '--work', str(folder), '--out', str(out)] + app._pages() + precision_option + outline_options(app),
                   '정밀 재인식 문자 PDF 만들기' if precise else '기존 OCR로 문자 PDF 만들기', open_after=out)
         return
     app._env_need_key = False

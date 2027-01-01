@@ -61,8 +61,10 @@ def headings(record):
         for region, (role, *_rest) in zip(groups, structure["groups"]):
             if role in LEVELS and (title := _title(_region_text(region))):
                 out.append([LEVELS[role], title])
-        if structure.get("kind") in LISTS:                   # the list, not its entries
-            out = [h for h in out if h[0] == 3][:1] or [[3, LISTS[structure["kind"]]]]
+        if (kind := structure.get("kind")) in LISTS:         # the list, not its entries
+            first = [h for h in out if h[0] == 3][:1] or [[3, LISTS[kind]]]
+            # An AI calls a page a contents for its many short entries; if it is none (lists), its headings are wanted.
+            out = first if LISTS[kind] == "색인" else first + [h for h in out if h not in first]
         return out
     for region in regions:
         if region.get("kind") == "제목" and (title := _title(region.get("title_text") or _region_text(region))):
@@ -83,17 +85,17 @@ def line_marks(records):
     return {str(r["pdf_page"]): [zlib.crc32(_flat(t).encode("utf-8", "replace")) & 0xffffff for region in _lines(r) for t in region if _flat(t)] for r in records}
 
 
-def keep_document(folder, prints, rows, marks=None):
+def keep_document(folder, prints, rows, marks=None, ai=False):
     """Remember the bookmarks a document got, [[depth, title, page, kind]]: the PDF of the same reading takes the same.
     A document of some pages does not take the place of the whole book's."""
     pages = {str(n): digest for n, digest in prints.items()}
     old = _saved(folder, "document").get("text")
     if isinstance(old, dict) and set(pages) < set(old):
         return
-    _keep(folder, _saved(folder), {"made": DOCUMENT, "text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
+    _keep(folder, _saved(folder), {"made": DOCUMENT, "ai": bool(ai), "text": pages, "lines": marks or {}, "rows": [list(r) for r in rows]})
 
 
-DOCUMENT = 4                               # of the rows of a document; those of an earlier version are not taken for its PDF
+DOCUMENT = 5                               # of the rows of a document; those of an earlier version are not taken for its PDF
 
 
 def _keep(folder, pages, document):
@@ -407,12 +409,54 @@ def _is_contents(title):
     return bool(CONTENTS.fullmatch(re.sub(r"\s", "", title)) or _LIST_NAME.fullmatch(title.strip()))
 
 
+def _prints(lines, test):
+    """Does a line of the page, or two that follow each other, say this name by itself? A word within the text does not count."""
+    lines = [_EDGE.sub("", t) for t in lines]
+    return any(map(test, lines)) or any(len(a) + len(b) <= 12 and test(a + b) for a, b in zip(lines, lines[1:]))
+
+
+_TOLD = re.compile(r"(?:^|[^\d\s:：;；~～,，\-–/])[\s.·・…․‥]*[(（\[〔]?\s*(\d{1,4})\s*[)）\]〕]?\s*[쪽면頁]?\s*$")
+_BRACKETED = re.compile(r"\s*[\[【〔(（][^\]】〕)）]*[\]】〕)）]\s*")
+_INDEXED = re.compile(r"[^\d]{1,24}?[\s.·・…․‥]*[(（]?\d{1,4}(?:\s*[,，、.\s]\s*\d{1,4})*[)）]?\s*")
+
+
+def _echoes(lines, later, page):
+    """How many lines of the page stand again by themselves on later pages, as the entries of a contents do over their text?"""
+    names = {_flat(re.sub(r"[\d\s.·・…․‥()（）\[\]〔〕]+$", "", _LEADER.split(t, maxsplit=1)[0])) for t in lines}
+    return sum(1 for name in names if 2 <= len(name) <= 24 and not name.isdigit() and later.get(name, 0) > page + 1)
+
+
+def _lists_entries(lines, page, later, count, prose):
+    """Does the text itself show entries of a contents: pages that rise, names of chapters, or titles that come again behind it?"""
+    lines = [t for t in lines if _flat(t)]
+    if prose > max(2, .25 * len(lines)):
+        return False
+    told = [int(m[1]) for t in lines if (m := _TOLD.search(t))]
+    rising = sum(a <= b for a, b in zip(told, told[1:]))
+    if (len(told) >= 3 and len(told) >= .25 * len(lines) or len(told) == 2 and len(lines) <= 3) and rising >= .6 * (len(told) - 1) or count >= 3:
+        return True
+    return (again := _echoes(lines, later, page)) >= 4 and again >= .35 * len(lines)
+
+
+def _indexes_entries(lines):
+    """Does the text itself show entries of an index: its strokes, or short names with their pages?"""
+    lines = [t for t in lines if _flat(t)]
+    entries_ = sum(bool(_INDEXED.fullmatch(t)) for t in lines)
+    return any(strokes_in(t) for t in lines) and entries_ >= 3 or entries_ >= max(12, .6 * len(lines))
+
+
 def lists(records, heads):
     """({page: [name of the contents or index that begins there]}, the pages the contents fill, [(title, printed page)] of them)."""
     starts, filled, rows = {}, set(), []
     pages = {r["pdf_page"]: r for r in records}
     last, with_numbers, indexes, bracketed = max(pages, default=0), False, [], None
     opening = set()                                          # the pages of a list at the head of a volume
+    alone = {n: [t for region in _lines(r) for t in region if t] for n, r in pages.items()}
+    titled = any(_prints(t, _is_contents) and n <= max(30, last * .15) for n, t in alone.items())       # the book prints the title of its contents
+    indexed = any(n > last / 3 and _prints(t, _INDEX.fullmatch) for n, t in alone.items())
+    later = {}                                               # the last page on which a short line stands by itself
+    for n in sorted(pages):
+        later.update((_flat(t), n) for t in alone[n] if 2 <= len(_flat(t)) <= 24)
     marks = {n: sum(1 for region in _lines(r) for t in region for part in _split(t, True) if named(part)) for n, r in pages.items()}
     for page in sorted(pages):
         lines = [t for region in _lines(pages[page]) for t in region if t]
@@ -436,8 +480,9 @@ def lists(records, heads):
         prose = sum(1 for t in lines if len(_flat(t)) >= 16 and not _LEADER.search(t) and not re.search(rf"[{_DIGITS}]{{2,}}|[{_DIGITS}]\s*$", t)
                     and not any(named(part) for part in _split(t, True)))
         early = page <= max(30, last * .15)
-        contents = next((t for t in plain if _is_contents(t)), None)
+        contents = next((t for t in plain if _is_contents(t)), None) or ("목차" if early and _prints(lines, _is_contents) else None)
         goes_on = page - 1 in filled
+        close = any(n in filled for n in range(page - 3, page))
         if (not goes_on or with_numbers) and listed < 2 and not any(_is_contents(_EDGE.sub("", t)) for t in lines) and (
                 _opens_volume(lines) or page - 1 in opening and not count and sum(len(_LISTED.findall(t)) for t in lines) >= 2):
             opening.add(page)                                # an edit called it a contents for its many entries
@@ -449,10 +494,22 @@ def lists(records, heads):
         if not contents and max(count, marks.get(page + 1, 0)) >= 4 and early:
             contents = next((t for t in lines if _CONTENTS_LINE.match(t)), None)       # the first entry ran on behind the title
             contents = contents and "목차"
-        more = goes_on and (in_brackets or listed >= 2 and listed > prose or count >= 2 and not prose and not with_numbers or count >= 5 and prose <= 2)
+        elif contents:                                       # a name is no proof, whether an edit gave it or the page prints it
+            shown = _lists_entries(lines, page, later, count, prose)
+            if not _prints(lines, _is_contents):             # only an edit called it so: a list of works, of names, an index, a preface
+                contents = contents if shown and early and not indexes and (close or not titled and not filled) else None
+            elif not goes_on and not shown and (prose > 3 or page > last / 2):
+                after = [t for region in _lines(pages[page + 1]) for t in region if t] if page + 1 in pages else []
+                if not _lists_entries(after, page + 1, later, marks.get(page + 1, 0), sum(len(_flat(t)) >= 16 and not _LEADER.search(t) for t in after)):
+                    contents = None
+        more = goes_on and not any(_INDEX.fullmatch(_EDGE.sub("", t)) for t in lines[:2]) and (in_brackets or listed >= 2 and listed > prose or count >= 2 and not prose and not with_numbers or count >= 5 and prose <= 2)
         if contents or more or count >= 5 and early and listed >= 3 and prose <= 2:
             other = contents and re.match(rf"\s*{_FIGURES}", contents)
-            if not goes_on or other:
+            untitled = not other and not _prints(lines, _is_contents)
+            near = [n for n in range(page - 3, page) if n in filled]
+            if untitled and near and not goes_on:            # a page between was read badly: still the same contents
+                filled.update(n for n in range(near[-1] + 1, page) if not marks.get(n, 0) and n not in starts)
+            elif not goes_on or other:
                 starts.setdefault(page, []).append(contents if other else "목차")
             filled.add(page)
             with_numbers = with_numbers and goes_on or listed >= 2
@@ -464,9 +521,16 @@ def lists(records, heads):
             continue
         if page > last / 3 or len(pages) < 12:
             for index in dict.fromkeys(t for t in plain if _INDEX.fullmatch(t)):
+                if not _prints(lines, lambda t: _flat(t) == _flat(index)) and (
+                        indexed and _flat(index) == "색인" or page < last * .6 or not _indexes_entries(lines)):
+                    continue                                 # only an edit called it an index
                 if not _same_index(index, indexes):          # its name stands again at the head of every page
                     starts.setdefault(page, []).append(index)
                     indexes.append(index)
+    for page in sorted(starts):                              # its first page was found before the one that bears the title
+        if starts[page] == ["목차"] and not _prints([t for region in _lines(pages[page]) for t in region], _is_contents) and any(
+                starts.get(n, [""])[0] == "목차" for n in range(page + 1, page + 5)):
+            del starts[page]
     return starts, filled, rows
 
 
@@ -526,6 +590,32 @@ def _from_contents(rows, found, total, texts):
         if near and not any(n[1] == name[1] and p == near[0] for n, p in known):
             out.append((title, near[0]))
     return out
+
+
+def _sisters(found, contents, pages, entries_):
+    """Put in the heading 5. …, where the contents lists 4. 5. 6. and only the two beside it were found: its line stands between them.
+
+    ``found``: {page: [[level, title]]}, changed in place; ``entries_``: {page: [(number, title)]} of the entries that run through the book."""
+    known = {}
+    for rows in entries_.values():
+        for value, title in rows:
+            known.setdefault(value, []).append(title)
+    told = [(*r, t) for t, _page in contents if (r := _running(t)) and len(_flat(r[1])) >= 4]
+    heads = [(page, level, *r) for page in sorted(found) for level, t in found[page] if (r := _running(t))]
+    for (low, before, _a), (value, name, _b), (high, after, _c) in zip(told, told[1:], told[2:]):
+        if not low + 1 == value == high - 1 or any(_alike(re.sub(r"^\W*\d+", "", t), name) >= .7 for t in known.get(value, ())):
+            continue
+        like = lambda number_, text: [h for h in heads if h[2] == number_ and _alike(h[3], text) >= .7]
+        first, last = like(low, before), like(high, after)
+        if len(first) != 1 or len(last) != 1 or first[0][0] > last[0][0] or any(first[0][0] <= h[0] <= last[0][0] for h in like(value, name)):
+            continue
+        place = next(((page, t) for page in range(first[0][0], last[0][0] + 1) if page in pages for region in _lines(pages[page]) for t in region
+                      if (r := _running(t)) and r[0] == value and _alike(r[1], name) >= .7), None)
+        if place:
+            page, line = place
+            text = _flat("".join(t for region in _lines(pages[page]) for t in region))
+            here, at = found.setdefault(page, []), text.find(_flat(line))
+            here.insert(next((k for k, h in enumerate(here) if text.find(_flat(h[1])[:12]) > at), len(here)), [first[0][1], _tidy(line)])
 
 
 def _of_table(title):
@@ -871,8 +961,64 @@ def nested(flat_rows):
             stack.pop()
         out.append([len(stack) + 1, title, page, kind])
         after = next((r[1] for r in flat_rows[k + 1:] if r[1] != FRONT), None)
-        if kind not in (LIST, FRONT) and not (kind == BOOK and after == LIST):      # a preface has nothing below it
+        if holds(rank, kind, after):
             stack.append(rank)
+    return out
+
+
+ARRANGED = 10                              # times its level: rank of a heading an AI gave its place (arranged)
+
+
+def holds(rank, kind, after):
+    """May anything stand below this row? A preface has nothing below it, unless an AI that saw the whole book says so."""
+    return kind != LIST and (rank >= ARRANGED or kind != FRONT and not (kind == BOOK and after == LIST))
+
+
+def arranged(rows, others, organize, contents=(), heads=None):
+    """The rows [(rank, kind, title, place, …)] with the levels an AI gives them in view of the whole book (ai_outline), or as they are.
+
+    ``others``: headings that were left out, in the same form, which it may take in; ``organize`` takes [(level, kind, title, place)] and
+    the printed contents, and gives the levels, or None. ``heads``: {page: [[level, title]]} in the order of each page."""
+    rows = list(rows)
+    if not organize or len(rows) < 3:
+        return rows
+    depth = [r[0] for r in nested([r[:4] for r in rows])]
+    names, used = {n: [_flat(_tidy(t)) for _l, t in found] for n, found in (heads or {}).items()}, Counter()
+
+    def spot(row):
+        """Which heading of its page the row is; the same name may stand there twice."""
+        key = row[3], _flat(row[2])
+        at = [k for k, name in enumerate(names.get(row[3], ())) if name == key[1]]
+        used[key] += 1
+        return at[min(used[key], len(at)) - 1] if at else -1
+    spots = [spot(r) for r in rows]
+    every = [(r, d, s) for r, d, s in zip(rows, depth, spots)]
+    for row in others:                                       # before the first row that stands behind it
+        here = spot(row)
+        at = next((k for k, (r, _d, s) in enumerate(every) if r[3] > row[3] or r[3] == row[3] and s > here >= 0), len(every))
+        every.insert(at, (row, 0, here))
+    levels = organize([(d, r[1], r[2], r[3]) for r, d, _s in every], [t for t in contents if _flat(t)])
+    if levels is None:
+        return rows
+    return [r if r[1] == LIST or r[0] == IN_INDEX else (ARRANGED * level, *r[1:]) for (r, _d, _s), level in zip(every, levels) if level or r[1] == LIST or r[0] == IN_INDEX]
+
+
+def left_out(heads, rows, filled=()):
+    """[(rank, kind, title, page)] of the headings of the pages that are not among the rows."""
+    have = {(r[3], _flat(r[2])) for r in rows}
+    there = Counter((r[3], _flat(r[2])) for r in rows)
+    out, seen = [], Counter(_flat(t) for rows_ in heads.values() for _l, t in rows_)
+    for page in sorted(heads):
+        for level, title in heads[page] if page not in filled else ():
+            title = _tidy(title)
+            flat = _flat(title)
+            if there[page, flat]:
+                there[page, flat] -= 1
+                continue
+            if len(flat) < 2 or seen[flat] > 3 or _is_contents(title) or _INDEX.fullmatch(title) or strokes(title) or not legible(title) or running_text(title) or (
+                    any(p == page and other != flat and (flat in other or other in flat) for p, other in have if other)):
+                continue
+            out.append((level, CHAPTER if level <= 3 else GROUP if level == 4 else ITEM, title, page))
     return out
 
 
@@ -899,6 +1045,8 @@ def _book_title(found):
 
 class Ranked(list):
     """The rows, with the pages its contents fill."""
+    checked = False                                          # were the lists held against the text of the pages?
+    told = ()                                                # the titles in its printed contents
     contents = running = lists = early = frozenset()             # lists: pages that list the entries of a volume before their text
 
 
@@ -979,6 +1127,7 @@ def ranked(heads, total, records=(), form=None):
     ours = [(level, page, r[0]) for page, rows in found.items() for level, t in rows if (r := _running(t)) and where.get(r[0]) == page]
     if sum(level < 4 for level, _p, _v in ours) > .3 * len(where):            # the document has them as its chapters
         running, only_lists, where = {}, set(), {}
+    _sisters(found, contents, pages, running)
     again = {_grouped(t) for page, rows in found.items() if page not in only_lists for _l, t in rows}
     for page in only_lists:                                  # the groups of the list stand again over the entries themselves
         found[page] = [h for h in found.get(page, ()) if named(h[1]) or not ((r := _running(h[1])) and r[0] in where or _grouped(h[1]) in again)]
@@ -1052,10 +1201,12 @@ def ranked(heads, total, records=(), form=None):
                     if last.get("list", (-9,))[0] < page - 1:
                         flat_rows.append((-1, LIST, title, page))
                     last["list"] = page,
-                elif page not in starts and not any(p in filled for p in (page - 1, page)) and _flat(title) in texts.get(page, ""):
+                elif page not in starts and not any(p in filled for p in (page - 1, page)) and re.match(rf"\s*{_FIGURES}", title) and _prints(lines, lambda t: _flat(t) == _flat(title)):
                     flat_rows.append((-1, LIST, title, page))
                 continue
             if _INDEX.fullmatch(title):
+                if pages and title not in starts.get(page, ()) and not _prints(lines, lambda t: _flat(t) == _flat(title)):
+                    continue
                 reached = 0 if reached is None else reached
                 if not _same_index(title, [r[2] for r in flat_rows if r[1] == LIST and _INDEX.fullmatch(r[2])]):
                     flat_rows.append((-1, LIST, title, page))
@@ -1106,9 +1257,15 @@ def ranked(heads, total, records=(), form=None):
     count = sum(r[1] in (VOLUME, CHAPTER, SECTION) and named(r[2]) is not None for r in flat_rows)
     if count >= 3 and len(plain) < max(20, 2 * count):       # a book of chapters; one of many entries (drugs, recipes) keeps them
         flat_rows = [r for k, r in enumerate(flat_rows) if k not in set(plain)]
+    often = {}                                               # 校注 or [校注] under every entry is a label, no place to jump to
+    for title, page in [(r[2], r[3]) for r in flat_rows if len(_flat(r[2])) <= 4] + [(t, p) for p, rows in found.items() for _l, t in rows if _BRACKETED.fullmatch(t)]:
+        often.setdefault(_flat(title), set()).add(page)
+    flat_rows = [r for r in flat_rows if r[1] not in (ITEM, GROUP) or r[0] == IN_INDEX or named(r[2]) or _running(r[2]) or len(often.get(_flat(r[2]), ())) < 5]
     out = Ranked(r for r in without_text(flat_rows) if r[1] == LIST or r[0] == IN_INDEX or legible(r[2]) and not running_text(r[2]))
     out.contents, out.lists = frozenset(filled), frozenset(only_lists)
     out.early = early
+    out.told = [t for t, _p in contents]
+    out.checked = bool(pages)
     out.running = frozenset((page, title) for page, rows in running.items() for _v, title in rows)
     return out
 
@@ -1602,10 +1759,11 @@ def with_lists(own, starts):
     return own
 
 
-def make(records, doc, folder, load_image, title="", stop=lambda: False, policy="auto"):
+def make(records, doc, folder, load_image, title="", stop=lambda: False, policy="auto", organize=None):
     """(rows, where from): "원본", "제목", "쪽" or, in place of poor ones of the original, "새로".
 
-    The original's own bookmarks stay where they are any good; a contents or an index they lack is added."""
+    The original's own bookmarks stay where they are any good; a contents or an index they lack is added.
+    ``organize``: an AI that arranges those made here (arranged)."""
     try:
         own = doc.get_toc(simple=False)
     except Exception:
@@ -1616,7 +1774,8 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False, policy=
     heads, rest = {}, []
     for record in records:
         found = _heads(saved.get(str(record["pdf_page"])), prints[record["pdf_page"]])
-        if found is not None:
+        # A page an earlier version only kept as "contents", though it does not call itself one, may have headings.
+        if found is not None and not (found == [[3, "차례"]] and not any(_is_contents(_EDGE.sub("", t)) for region in _lines(record) for t in region)):
             heads[record["pdf_page"]] = found
         else:
             rest.append(record)
@@ -1642,7 +1801,12 @@ def make(records, doc, folder, load_image, title="", stop=lambda: False, policy=
         own = stocked(filled_in(own, records, rows, listed | set(starts)), own, rows)
     if whole:
         return with_lists(own, lists(records, heads)[0]), "원본"
-    rows = filled_up(ours() if rows is None else rows, total)
+    rows = ours() if rows is None else rows
+    if organize and not (_saved(folder, "document").get("ai") and _of_document(folder, prints, records) is not None):
+        _starts, filled, told = lists(records, heads)
+        flat_rows = [(IN_INDEX if r[3] == ITEM and strokes(r[1]) else ARRANGED * r[0] if r[3] != LIST else -1, r[3], r[1], r[2]) for r in rows]
+        rows = nested(arranged(flat_rows, left_out({n: h for n, h in heads.items() if n <= total}, flat_rows, filled), organize, [t for t, _p in told], heads))
+    rows = filled_up(rows, total)
     own = [row for row in _without_tables(own, rows, lists(records, heads)[1]) if 1 <= row[2] <= total]
     if any(not _useless(row[1]) for row in own):
         found = [r for r in rows if r[3] != PAGE]

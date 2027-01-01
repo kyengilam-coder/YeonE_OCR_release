@@ -206,6 +206,14 @@ def _agreed(rows, items, places, others):
             return False
         return k <= ended.get(page, k) or rules._flat(row[2]) in told_later
     rows = [r for r in rows if not listed(r)]
+    if getattr(others, "checked", False):                    # a contents or an index the text of its page does not bear out is none
+        lists_ = [(page, bool(rules._is_contents(title))) for _r, kind, title, page in others if kind == LIST]
+
+        def borne_out(row):
+            page, contents = places[row[3]], bool(rules._is_contents(row[2]))
+            return page is None or contents and page in filled or any(c == contents and abs(p - page) <= 1 for p, c in lists_) or (
+                not contents and row[4] in _LISTS and not re.fullmatch("색인", row[2]))
+        rows = [r for r in rows if r[1] != LIST or borne_out(r)]
     early = getattr(others, "early", ())
     rows = [r for r in rows if r[1] != VOLUME or (places[r[3]], rules._flat(r[2])) not in early]
     parts = [page for rank, _kind, _title, page in others if rank == rules.IN_INDEX]
@@ -301,11 +309,11 @@ def _with_missing(rows, items, places, others):
     return out
 
 
-def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=None):
+def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=None, organize=None):
     """Name the headings of the document as a tree. Returns the kinds of the bookmarks set.
 
     ``page_of``: the page of the original a paragraph came from; ``others``: the headings found on the pages themselves
-    (pdf_outline.ranked); ``kept`` takes the finished list, for the PDF of the same book."""
+    (pdf_outline.ranked); ``kept`` takes the finished list, for the PDF of the same book; ``organize``: an AI that arranges it."""
     items = [(node, role, text) for node in nodes if (text := _text(node)) and (role := role_of(node)) is not None]
     # A heading of a page that kept its first look has a bookmark that names it, and no style of ours.
     if any(role in _LEVELS for _node, role, _text_ in items):
@@ -314,6 +322,13 @@ def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=
     rows = rules.without_text(_with_missing(_rows(items), items, places, others))
     if not rows:
         return []
+    if organize:
+        filled, used = getattr(others, "contents", ()), {r[3] for r in rows}
+        spare = {k: [[_LEVELS[role], text]] for k, (_node, role, text) in enumerate(items)
+                 if role in _LEVELS and role not in _LISTS and k not in used and places[k] not in filled and len(text) <= LONGEST}
+        spare = [(*r, items[r[3]][1]) for r in rules.left_out(spare, [r[:4] for r in rows])]
+        on_page = lambda entries: [(d, kind, title, places[k] or 0) for d, kind, title, k in entries]
+        rows = rules.arranged(rows, spare, lambda entries, contents: organize(on_page(entries), contents), getattr(others, "told", ()))
     if kept is not None and all(places[r[3]] is not None for r in rows):
         kept.extend(rules.nested([(rank, kind, title, places[place]) for rank, kind, title, place, _role in rows]))
     for node, role, text in items:
@@ -333,7 +348,7 @@ def arrange(nodes, role_of, hangul, page_of=lambda _node: None, others=(), kept=
             stack.pop()
         marks.append((place, label(len(stack) + 1, rules.in_hangul(title) if hangul else title, kind)))
         after = next((r[1] for r in rows[k + 1:] if r[1] != FRONT), None)
-        if kind not in (LIST, FRONT) and not (kind == BOOK and after == LIST):
+        if rules.holds(rank, kind, after):
             stack.append(rank)
     unique = []
     for place, name in marks:

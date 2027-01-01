@@ -555,7 +555,7 @@ def apply(staged, candidate, originals, trace, args, stop, log, client, report, 
         kept = []
         kinds = hwpx_outline.arrange(nodes,lambda node: style(node).removeprefix("출판 ") if style(node).startswith("출판 ") else "",
                                      pdf_outline.korean(all_records.values()),lambda node: source.get(id(node)),
-                                     getattr(args,"_page_headings",None) or (),kept)
+                                     getattr(args,"_page_headings",None) or (),kept,getattr(args,"_outline_ai",None))
         args._bookmarks = kept
         if kinds:
             parts.update(name for name in doc.archive.roots if name!=doc.header_name)

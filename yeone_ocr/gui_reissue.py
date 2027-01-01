@@ -96,6 +96,7 @@ def options(app, choice):
 def make(app, folder, choice):
     """Start the documents of the open book. False when something stands in the way (the user was told)."""
     from .gui import App, template_ok, preset_ok
+    from .gui_hwpx_layout import outline_options
     from .output_names import next_document_path
     if app.running or not app._need_pdf() or not App._result_editors_ready(app, app.pdf()):
         return False
@@ -103,7 +104,8 @@ def make(app, folder, choice):
     pages = [] if choice.whole else app._pages()
     if choice.format == "pdf":
         out = next_document_path(out_dir, app.pdf(), ".pdf")
-        app.start(["textlayer", app.pdf(), "--work", str(folder), "--out", str(out), "--bookmarks", choice.bookmarks] + pages,
+        app.start(["textlayer", app.pdf(), "--work", str(folder), "--out", str(out), "--bookmarks", choice.bookmarks] + pages
+                  + outline_options(app, choice.ai and choice.bookmarks != "original"),
                   "기존 OCR로 문자 PDF 만들기", open_after=out)
         return True
     if not App._corrections_ok(app):
@@ -172,6 +174,7 @@ class ReissueDialog(tk.Toplevel):
         kept = vars(app).get("cfg", {}).get("pdf_bookmarks", "auto")
         self.bookmarks = tk.StringVar(self, POLICIES.get(kept, POLICIES["auto"]))
         ttk.Combobox(marks, textvariable=self.bookmarks, values=list(POLICIES.values()), state="readonly", width=36).pack(side="left", padx=(P(8), 0))
+        self.bookmarks.trace_add("write", lambda *_: self.refresh())
         self.where = text("", "MUTED"); put(self.where, 12, sticky="ew")
         buttons = tk.Frame(body, bg=app.colors["PANEL"]); put(buttons, 16, sticky="ew")
         app._btn(buttons, "여러 책 한꺼번에…", self._many, style="Link.TButton", lock=False).pack(side="left")
@@ -234,9 +237,14 @@ class ReissueDialog(tk.Toplevel):
         found, hwpx = self.found, self.format.get() != "pdf"
         new = hwpx and (not self.reason or self.fresh.get())
         self._show(self.l_look, hwpx); self._show(self.c_fresh, hwpx and bool(self.reason))
-        self._show(self.l_ai, new); self._show(self.c_ai, new and self.editor != "off")
+        outline = not hwpx and self.choice().bookmarks != "original"           # a PDF alone: only its bookmarks are for the AI
+        self._show(self.l_ai, new or outline); self._show(self.c_ai, (new or outline) and self.editor != "off")
+        self.c_ai.configure(text="AI가 책 전체를 보고 책갈피를 정리" if outline else "AI가 문단·제목·원문·책갈피를 나눠 편집")
         self._show(self.marks, self.format.get() != "hwpx")
-        if self.editor == "off":
+        if outline:
+            self.l_ai.configure(text=f"AI 책갈피 정리는 쓰지 않습니다({self._why_off}). PC에서만 정리합니다." if self.editor == "off" else
+                                "AI 책갈피 정리 · 책의 제목과 목차가 구독 AI로 전송됩니다. 본문은 보내지 않습니다." if self.ai.get() else "이번에는 AI 없이 PC에서만 책갈피를 정리합니다.")
+        elif self.editor == "off":
             self.l_ai.configure(text=f"AI 편집은 쓰지 않습니다({self._why_off}). PC에서만 편집하며 사용량이 들지 않습니다.")
         else:
             saved = found and found.get("saved_ai")
@@ -295,7 +303,7 @@ class ReissueDialog(tk.Toplevel):
         paths = filedialog.askopenfilenames(parent=self, title="다시 출력할 책의 원본 PDF 고르기 (여러 권 선택 가능)", filetypes=[("PDF", "*.pdf")]) or ()
         if not paths:
             return
-        ai = "AI 편집을 쓰는 책은 구독 사용량이 듭니다.\n" if choice.format != "pdf" and self.editor != "off" and choice.ai else ""
+        ai = "AI 편집이나 책갈피 정리를 쓰는 책은 구독 사용량이 듭니다.\n" if (choice.format != "pdf" or choice.bookmarks != "original") and self.editor != "off" and choice.ai else ""
         words = (f"고른 {len(paths)}권을 {FORMATS[choice.format]}로 차례로 다시 만듭니다.\n\n"
                  f"책마다 읽은 쪽을 모두 출력합니다. 판독 기록이 없는 책은 건너뜁니다. 책을 다시 읽지는 않습니다.\n{ai}")
         if choice.format == "pdf":

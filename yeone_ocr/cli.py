@@ -1945,6 +1945,37 @@ def _ai_editor(work, args):
     return run
 
 
+def _ai_outline(work, args, total):
+    """The AI that arranges the bookmarks of the whole book, or None (ai_outline)."""
+    choice = getattr(args, "hwpx_editor_ai", None) or "off"
+    if choice == "off":
+        return None
+
+    def run(entries, contents):
+        from . import subscriptions
+        from .ai_outline import levels
+        try:
+            plan, reason = subscriptions.pick(choice, prefer="claude")
+            if not plan:
+                log(f"AI 책갈피 정리 · 쓸 수 있는 구독 계정이 없어 PC에서만 정리합니다. {reason}")
+                return None
+            client = subscriptions.Session(plan, requested=choice, api=None, should_stop=CANCEL.is_set, log=log)
+            log(f"AI 책갈피 정리 · 책 전체의 제목과 목차를 {subscriptions.NAMES[plan]} 구독에 보내 단계를 정합니다. 제목의 글자와 쪽은 바꾸지 않습니다.")
+            found, sent = levels(entries, client, "sonnet" if plan == "claude" else subscriptions.model(plan), contents=contents,
+                                 title=Path(args.pdf).stem, total=total, cache=work.dir / "ai-editor", stop=CANCEL.is_set)
+        except Exception as exc:                         # the bookmarks are made without it
+            if not CANCEL.is_set():
+                log(f"주의: AI 책갈피 정리 · 답을 쓰지 못해 PC에서 정리합니다. {str(exc)[:120] or type(exc).__name__}")
+            return None
+        fixed = [new for (old, *_rest), new in zip(entries, found) if old != new]
+        args._outline_arranged = True
+        log(f"AI 책갈피 정리 · 단계 바꿈 {sum(1 for (old, *_r), new in zip(entries, found) if old and new and old != new)}개 · 새로 넣음 "
+            f"{sum(1 for (old, *_r), new in zip(entries, found) if new and not old)}개 · 뺌 {sum(1 for (old, *_r), new in zip(entries, found) if old and not new)}개"
+            + (f" · 새로 보낸 요청 {sent}회" if sent else " · 저장된 답 재사용") if fixed else "AI 책갈피 정리 · 바꿀 곳이 없습니다.")
+        return found
+    return run
+
+
 def _structured_records(work, doc, records, args, *, ask=True):
     """Paragraphs, headings, contents and index entries of the AI-read pages and the vertical ones, from the printed lines' places."""
     from .page_structure import eligible, structure_records
@@ -2314,7 +2345,8 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             args.hwpx_auto_layout = args.hwpx_publication = False
             log("세로쓰기 · 줄의 위치를 아는 쪽이 없어 편집 정교화 없이 만듭니다.")
     typeset = False
-    args._bookmarks = args._page_headings = None
+    args._bookmarks = args._page_headings = args._outline_ai = None
+    args._outline_arranged = False
     if (not interim and edit_document and layout == 'flow' and not auto_layout and not template
             and getattr(args, 'hwpx_publication', False) and getattr(args, 'hwpx_auto_layout', False)):
         from .automatic_output import applicable
@@ -2341,6 +2373,7 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
                                                             pdf_outline.document_form(normalization_options(args)))
             except Exception:                              # the document has its own headings
                 args._page_headings = ()
+            args._outline_ai = _ai_outline(work, args, len(doc))
             for record in records:
                 if any("letters" not in figure for figure in record.get("_page_figures") or ()):
                     settle_regions(record)
@@ -2681,7 +2714,7 @@ def build_outputs(work: Work, doc, records: list[dict], args, interim: bool = Fa
             + (" — 검수 등급과 미확정 한자 선택은 본문 색상으로 표시" if not args.no_highlight else " — 검수 색상 끔"))
     if not interim:
         if getattr(args, "_bookmarks", None):
-            pdf_outline.keep_document(work.dir, prints, args._bookmarks, line_marks)
+            pdf_outline.keep_document(work.dir, prints, args._bookmarks, line_marks, args._outline_arranged)
         review_counts['missing_styles'] = len(missing_styles)
         if hard and (look := _source_look(work, doc, as_read, args, document_stem, note_evidence is not None)):
             written.append(look)
@@ -2994,7 +3027,7 @@ def make_textlayer(args, work: Work, pages: list[int], out: str | Path | None = 
         from . import pdf_outline
         try:
             outline, source = pdf_outline.make([records[n] for n in todo], doc, work.dir, lambda n: _load_page_image(work, doc, n, dpi)[0],
-                                               Path(args.pdf).stem, CANCEL.is_set, getattr(args, "bookmarks", None) or "auto")
+                                               Path(args.pdf).stem, CANCEL.is_set, getattr(args, "bookmarks", None) or "auto", _ai_outline(work, args, len(doc)))
         except InterruptedError:
             log("중지: 검색 가능한 PDF 만들기를 멈췄습니다. 판독 기록은 보존되어 다시 실행할 수 있습니다.")
             return 130
@@ -3956,6 +3989,8 @@ def build_parser():
     p = sub.add_parser("textlayer", help="검색 가능한 PDF: 판독 기록의 글을 원본 PDF에 보이지 않는 글자층으로 넣어 새 PDF로 저장"); common(p); mixed_recheck(p)
     p.add_argument("--out", help="저장할 PDF 경로(기본 결과 폴더 out/<이름> - YYMMDD_HHMMSS.pdf)")
     bookmark_policy(p)
+    p.add_argument("--hwpx-editor-ai", choices=("auto", "claude", "chatgpt", "gemini", "off"), default="off",
+                   help="책갈피의 단계를 구독 AI가 책 전체의 제목과 목차를 보고 정함(제목의 글자와 쪽은 그대로). 기본은 끔")
     p.add_argument("--keep-old-layer", action="store_true",
                    help="원본에 있던 숨은 글자층(다른 OCR)을 지우지 않고 둠. 기본은 판독 기록이 있는 쪽에서 지운다(검색이 두 번 걸리지 않게)")
     p.set_defaults(fn=cmd_textlayer)
